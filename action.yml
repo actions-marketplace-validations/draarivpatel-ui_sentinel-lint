@@ -1,6 +1,6 @@
 name: sentinel-lint
-description: Zero-dependency security policy linter with SARIF 2.1.0 output
-author: sentinel-lint contributors
+description: Find security mistakes in GitHub Actions, MCP configs, AI agent instructions and containers
+author: Aariv Patel and sentinel-lint contributors
 branding:
   icon: shield
   color: blue

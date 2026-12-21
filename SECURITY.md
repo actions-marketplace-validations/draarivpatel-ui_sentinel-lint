@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 0.4.x | Yes |
-| 0.3.x and earlier | No |
+| 0.5.x | Yes |
+| 0.4.x and earlier | No |
 
 The project is pre 1.0. Security fixes land on `main` and are released as a
 patch version. There are no long lived release branches.

@@ -24,7 +24,7 @@ jobs:
       - name: checkout
         uses: actions/checkout@v4
       - name: sentinel-lint
-        uses: draarivpatel-ui/sentinel-lint@v0.4.0
+        uses: draarivpatel-ui/sentinel-lint@v0.5.0
         with:
           path: .
           fail-on: high
@@ -55,7 +55,7 @@ jobs:
         uses: actions/checkout@v4
       - name: sentinel-lint
         id: sentinel
-        uses: draarivpatel-ui/sentinel-lint@v0.4.0
+        uses: draarivpatel-ui/sentinel-lint@v0.5.0
         with:
           path: .
           format: sarif
@@ -106,7 +106,7 @@ Example using outputs:
 ```yaml
 - name: sentinel-lint
   id: sentinel
-  uses: draarivpatel-ui/sentinel-lint@v0.4.0
+  uses: draarivpatel-ui/sentinel-lint@v0.5.0
   with:
     fail-on: none
 - name: print count
@@ -121,7 +121,7 @@ spaces. Flags that would override the dedicated action inputs, such as
 
 ```yaml
 - name: sentinel-lint
-  uses: draarivpatel-ui/sentinel-lint@v0.4.0
+  uses: draarivpatel-ui/sentinel-lint@v0.5.0
   with:
     args: --exclude 'generated/**' --exclude 'vendor/**' --max-findings 50
 ```
@@ -135,7 +135,25 @@ Every completed scan appends a compact markdown table to
 `GITHUB_STEP_SUMMARY`. Finding text is escaped before it is written so file
 names and plugin messages cannot inject HTML or break the table.
 
+## SARIF details
+
+The log is SARIF 2.1.0 and lists every rule under `tool.driver.rules`.
+
+| sentinel-lint severity | SARIF level |
+| ---------------------- | ----------- |
+| `critical`, `error` | `error` |
+| `warning` | `warning` |
+| `info` | `note` |
+
+Every result has a stable `partialFingerprints` hash that does not change when a
+finding moves down a file. Rule metadata includes CWE and OWASP taxonomy tags,
+precision, security severity, documentation links and remediation text.
+
 ## Security properties
+
+- A configuration file in the workspace can load plugins, and plugins are code.
+  Use the `pull_request` trigger with a read only token and no secrets. Do not
+  use `pull_request_target`.
 
 - Input expressions are assigned to environment variables in `action.yml` and
   are never interpolated into a shell script.

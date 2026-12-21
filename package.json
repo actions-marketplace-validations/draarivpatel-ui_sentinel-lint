@@ -1,6 +1,6 @@
 {
   "name": "sentinel-lint",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Plugin-first, zero-dependency security policy linter and SARIF 2.1.0 scanner for repositories, GitHub Actions, MCP configurations, AI agent instructions and containers.",
   "repository": {
     "type": "git",
@@ -69,6 +69,6 @@
     "ajv-formats": "3.0.1",
     "fast-check": "4.10.3"
   },
-  "author": "sentinel-lint contributors",
+  "author": "Aariv Patel and sentinel-lint contributors",
   "private": false
 }

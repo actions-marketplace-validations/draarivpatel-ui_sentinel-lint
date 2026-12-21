@@ -1,0 +1,25 @@
+name: False positive
+description: A rule reported something that is safe
+labels: [false-positive]
+body:
+  - type: input
+    id: rule
+    attributes:
+      label: Rule id
+      placeholder: actions/unpinned-action
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: The lines that were reported
+      description: Use the smallest sample you can. Remove real credentials first.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it is safe
+    validations:
+      required: true

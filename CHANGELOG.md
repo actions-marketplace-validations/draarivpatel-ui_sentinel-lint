@@ -4,6 +4,23 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-20
+
+### Added
+
+- Added `repo/committed-dotenv`, which reports dotenv files that hold real looking values. Contributed by [@stackdev-ash](https://github.com/stackdev-ash) in [#17](https://github.com/draarivpatel-ui/sentinel-lint/pull/17).
+- Added a code of conduct, plus issue forms for bugs and false positives.
+
+### Changed
+
+- Documented that a configuration file in the scanned project can load plugins, and how to scan a project you do not trust.
+- Rewrote the README around a quick start, with a logo and a real scan. Configuration and plugin reference moved to `docs/configuration.md` and `docs/plugins.md`.
+- Updated the GitHub Marketplace description.
+
+### Upgrade impact
+
+- `repo/committed-dotenv` can report new warnings in repositories that were clean under 0.4.0. A warning fails the command line default threshold, but not the `high` default of the GitHub Action. No other rule changed.
+
 ## [0.4.0] - 2026-12-05
 
 ### Added
@@ -43,5 +60,6 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.2.0...v0.4.0
