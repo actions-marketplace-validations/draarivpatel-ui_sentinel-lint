@@ -26,7 +26,7 @@ sentinel-lint finds the security mistakes that hide in configuration: GitHub
 Actions workflows, MCP manifests, AI agent instruction files, Dockerfiles and
 Compose files. It tells you what is wrong, where it is and how to fix it.
 
-It ships **32 security rules**, runs offline and has no runtime dependencies.
+It ships **35 security rules**, runs offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -84,12 +84,13 @@ To see findings in the Security tab of your repository, follow the
 | GitHub Actions | 7 | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target` |
 | AI agent instructions | 4 | Hidden Unicode, remote shell installers, instructions that leak keys |
 | Containers | 7 | Root users, privileged mode, mounted Docker sockets, `curl` piped to a shell |
-| MCP manifests | 7 | Plaintext credentials, unpinned packages, whole-disk file access |
+| MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
 | Source hygiene | 6 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection |
+| Supply chain | 2 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json` |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 32 rules</b></summary>
+<summary><b>See all 35 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
@@ -115,6 +116,7 @@ To see findings in the Security tab of your repository, follow the
 | [`mcp/cross-server-toxic-flow`](docs/rules.md#mcpcross-server-toxic-flow) | error | External content MCP server shares a client with an unmitigated privileged server |
 | [`mcp/unpinned-npx-package`](docs/rules.md#mcpunpinned-npx-package) | warning | `npx` package without an exact version |
 | [`mcp/shell-metacharacter-arg`](docs/rules.md#mcpshell-metacharacter-arg) | error | Server argument a shell would interpret |
+| [`mcp/shell-command-wrapper`](docs/rules.md#mcpshell-command-wrapper) | error | Server command launches a shell instead of a program |
 | [`mcp/broad-filesystem-root`](docs/rules.md#mcpbroad-filesystem-root) | error | Filesystem server rooted at `/` or `~` |
 | [`mcp/insecure-remote-url`](docs/rules.md#mcpinsecure-remote-url) | error | Remote MCP endpoint over plain HTTP |
 | [`mcp/invalid-config`](docs/rules.md#mcpinvalid-config) | warning | Manifest that is not valid JSON |
@@ -125,6 +127,8 @@ To see findings in the Security tab of your repository, follow the
 | [`repo/child-process-injection`](docs/rules.md#repochild-process-injection) | error | `exec` command built from interpolated data |
 | [`repo/missing-security-policy`](docs/rules.md#repomissing-security-policy) | warning | No `SECURITY.md` disclosure policy |
 | [`repo/committed-dotenv`](docs/rules.md#repocommitted-dotenv) | warning | Dotenv file containing non-placeholder values |
+| [`supply-chain/lifecycle-script`](docs/rules.md#supply-chainlifecycle-script) | error | Install lifecycle script runs risky command |
+| [`supply-chain/git-url-dependency`](docs/rules.md#supply-chaingit-url-dependency) | warning | Dependency resolved from a git URL, HTTP tarball, `file:` path or GitHub shorthand |
 
 </details>
 

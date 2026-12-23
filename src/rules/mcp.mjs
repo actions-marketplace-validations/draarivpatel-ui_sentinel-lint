@@ -435,6 +435,52 @@ const crossServerToxicFlow = defineRule({
   },
 });
 
+const SHELL_WRAPPERS = new Set([
+  'sh',
+  'bash',
+  'zsh',
+  'cmd',
+  'cmd.exe',
+  'cmd.cmd',
+  'powershell',
+  'powershell.exe',
+  'pwsh',
+  'pwsh.exe',
+]);
+
+const shellCommandWrapper = defineRule({
+  id: 'mcp/shell-command-wrapper',
+  title: 'MCP server launches a shell instead of a direct program',
+  category: 'mcp',
+  severity: 'error',
+  cwe: 'CWE-78',
+  docsUrl: DOCS + 'mcpshell-command-wrapper',
+  rationale:
+    'Launching an MCP server through a shell (such as sh, bash, zsh, cmd, powershell or pwsh) forces the shell to interpret arguments and environment values. A direct program invocation avoids an unnecessary command interpreter boundary.',
+  fix: 'Set "command" to the actual executable or interpreter (for example "node" or "python3") and pass its script and flags in "args".',
+  match: isMcpConfigFile,
+  check(ctx) {
+    const parsed = tryParseJson(ctx.text);
+    if (!parsed.ok) return [];
+
+    const findings = [];
+    for (const server of getMcpServers(parsed.root)) {
+      const commandEntry = getMember(server.node, 'command');
+      const command = commandEntry === null ? null : stringValue(commandEntry.value);
+      if (command === null) continue;
+      const base = path.basename(command.replace(/\\/g, '/')).toLowerCase();
+      if (!SHELL_WRAPPERS.has(base)) continue;
+
+      findings.push({
+        line: commandEntry.value.line,
+        column: commandEntry.value.column,
+        message: `MCP server "${serverName(server)}" launches shell "${safeEvidenceLabel(command, 48)}". Start the target program directly instead of wrapping it in a shell.`,
+      });
+    }
+    return findings;
+  },
+});
+
 const invalidConfig = defineRule({
   id: 'mcp/invalid-config',
   title: 'MCP configuration is not valid JSON',
@@ -462,6 +508,7 @@ export const mcpRules = Object.freeze([
   plaintextSecret,
   unpinnedNpx,
   shellMetacharacters,
+  shellCommandWrapper,
   broadFilesystemRoot,
   insecureRemoteUrl,
   crossServerToxicFlow,

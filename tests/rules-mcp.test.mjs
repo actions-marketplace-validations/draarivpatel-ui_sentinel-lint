@@ -297,3 +297,29 @@ test('mcp/insecure-remote-url allows a TLS endpoint in arguments', async (t) => 
   );
   assert.equal(byRule(result, 'mcp/insecure-remote-url').length, 0);
 });
+
+test('mcp/shell-command-wrapper flags shell launchers', async (t) => {
+  for (const command of ['sh', 'bash', 'zsh', 'cmd', 'cmd.exe', 'powershell', 'powershell.exe', 'pwsh', '/bin/bash', 'C:\\\\Windows\\\\System32\\\\cmd.exe']) {
+    const result = await scanTree(
+      t,
+      manifest(`      "command": "${command}",
+      "args": ["-c", "node server.js"]`),
+    );
+    const findings = byRule(result, 'mcp/shell-command-wrapper');
+    assert.equal(findings.length, 1, command);
+    assert.equal(findings[0].line, 4, command);
+    assert.equal(findings[0].severity, 'error', command);
+    assert.match(findings[0].message, /launches shell/);
+  }
+});
+
+test('mcp/shell-command-wrapper allows direct interpreters and binaries', async (t) => {
+  for (const command of ['node', 'python3', 'npx', '/usr/local/bin/my-mcp-server', 'my-bash-helper']) {
+    const result = await scanTree(
+      t,
+      manifest(`      "command": "${command}",
+      "args": ["server.js"]`),
+    );
+    assert.equal(byRule(result, 'mcp/shell-command-wrapper').length, 0, command);
+  }
+});
