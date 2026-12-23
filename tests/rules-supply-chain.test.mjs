@@ -97,10 +97,14 @@ test('supply-chain/git-url-dependency flags git URLs, HTTP tarballs, file paths,
     '    "from-git-proto": "git://github.com/example-org/other.git",',
     '    "from-http": "http://example.com/pkg-1.0.0.tgz",',
     '    "from-https": "https://example.com/pkg-1.0.0.tgz",',
-    '    "from-shorthand": "example-org/example-pkg"',
+    '    "from-shorthand": "example-org/example-pkg",',
+    '    "from-scp-ssh": "git@github.com:example-org/scp-pkg.git",',
+    '    "from-ssh-url": "ssh://git@github.com/example-org/ssh-pkg.git",',
+    '    "from-gist": "gist:11081aaa281"',
     '  },',
     '  "devDependencies": {',
-    '    "local-lib": "file:../local-lib"',
+    '    "local-lib": "file:../local-lib",',
+    '    "relative-lib": "../relative-lib"',
     '  },',
     '  "optionalDependencies": {',
     '    "opt-shorthand": "example-org/opt-pkg#v1.2.3"',
@@ -115,7 +119,7 @@ test('supply-chain/git-url-dependency flags git URLs, HTTP tarballs, file paths,
   const result = await scanTree(t, { 'apps/web/package.json': pkg });
   const findings = byRule(result, 'supply-chain/git-url-dependency');
 
-  assert.equal(findings.length, 8);
+  assert.equal(findings.length, 12);
   assert.equal(findings[0].severity, 'warning');
   assert.equal(findings[0].cwe, 'CWE-1357');
   assert.equal(findings[0].line, 4);
@@ -123,9 +127,13 @@ test('supply-chain/git-url-dependency flags git URLs, HTTP tarballs, file paths,
   assert.match(findings[0].message, /from-git/);
   assert.match(findings[2].message, /from-http/);
   assert.match(findings[4].message, /from-shorthand/);
-  assert.match(findings[5].message, /local-lib/);
-  assert.match(findings[6].message, /opt-shorthand/);
-  assert.match(findings[7].message, /peer-git/);
+  assert.match(findings[5].message, /from-scp-ssh.*git URL/);
+  assert.match(findings[6].message, /from-ssh-url.*git URL/);
+  assert.match(findings[7].message, /from-gist.*repository shorthand/);
+  assert.match(findings[8].message, /local-lib/);
+  assert.match(findings[9].message, /relative-lib.*local file path/);
+  assert.match(findings[10].message, /opt-shorthand/);
+  assert.match(findings[11].message, /peer-git/);
 });
 
 test('supply-chain/git-url-dependency ignores semver ranges and workspace protocol', async (t) => {

@@ -677,14 +677,17 @@ evaluation with a reviewed script checked into the repository.
 Severity: `warning` | CWE: CWE-1357 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`
 
 Flags entries in `dependencies`, `devDependencies`, `optionalDependencies` and
-`peerDependencies` that resolve from `git://`, `git+`, `http://`, `https://`,
-`file:` or a repository shorthand such as `owner/repo` instead of a registry
-semver version.
+`peerDependencies` that resolve from `git://`, `git+`, `git@`, `ssh://`,
+`http://`, `https://`, `file:`, a relative path such as `../lib`, or a
+repository shorthand such as `owner/repo`, `github:owner/repo` or `gist:<id>`
+instead of a registry semver version.
 
 ```json
 {
   "dependencies": {
     "bad-git": "git+https://github.com/example/pkg.git#main",
+    "bad-ssh": "git@github.com:example/pkg.git",
+    "bad-gist": "gist:11081aaa281",
     "bad-http": "http://example.com/pkg.tgz",
     "bad-shorthand": "example/pkg",
     "good-semver": "^1.4.2",

@@ -102,16 +102,27 @@ function classifyUnpinnedSource(spec) {
   if (trimmed.length === 0) return null;
 
   const lower = trimmed.toLowerCase();
-  if (lower.startsWith('git+') || lower.startsWith('git://') || lower.startsWith('git:')) {
+  if (
+    lower.startsWith('git+') ||
+    lower.startsWith('git://') ||
+    lower.startsWith('git:') ||
+    lower.startsWith('git@') ||
+    lower.startsWith('ssh://')
+  ) {
     return 'git URL';
   }
   if (lower.startsWith('http://') || lower.startsWith('https://')) {
     return 'HTTP URL';
   }
-  if (lower.startsWith('file:')) {
+  if (lower.startsWith('file:') || trimmed.startsWith('./') || trimmed.startsWith('../')) {
     return 'local file path';
   }
-  if (lower.startsWith('github:') || lower.startsWith('gitlab:') || lower.startsWith('bitbucket:')) {
+  if (
+    lower.startsWith('github:') ||
+    lower.startsWith('gitlab:') ||
+    lower.startsWith('bitbucket:') ||
+    lower.startsWith('gist:')
+  ) {
     return 'repository shorthand';
   }
   if (GITHUB_SHORTHAND_RE.test(trimmed)) {
