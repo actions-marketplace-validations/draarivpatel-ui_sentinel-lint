@@ -372,3 +372,135 @@ test('k8s/allow-privilege-escalation uses manifest globs and caps findings', asy
   assert.deepEqual(await escalationFindings(t, text, 'config/a.yaml'), []);
   assert.equal((await escalationFindings(t, Array(105).fill(text).join('---\n'))).length, 100);
 });
+
+const ROOT_RULE = 'k8s/run-as-root-user';
+async function rootFindings(t, text, file = 'k8s/root.yaml') {
+  return byRule(await scanTree(t, { [file]: text }), ROOT_RULE);
+}
+
+test('k8s/run-as-root-user checks every supported workload pod context', async (t) => {
+  for (const [kind, path] of [
+    ['Pod', ['spec']],
+    ...['Deployment', 'DaemonSet', 'StatefulSet', 'Job'].map((kind) => [kind, ['spec', 'template', 'spec']]),
+    ['CronJob', ['spec', 'jobTemplate', 'spec', 'template', 'spec']],
+  ]) {
+    const lines = [`kind: ${kind}`];
+    path.forEach((key, i) => lines.push(`${'  '.repeat(i)}${key}:`));
+    const pad = '  '.repeat(path.length);
+    lines.push(`${pad}securityContext:`, `${pad}  runAsUser: 0`);
+    const findings = await rootFindings(t, lines.join('\n'));
+    assert.equal(findings.length, 1, kind);
+    assert.equal(findings[0].line, lines.length);
+    assert.equal(findings[0].column, pad.length + 3);
+    assert.equal(findings[0].cwe, 'CWE-250');
+    assert.match(findings[0].message, /runAsUser: 0/);
+  }
+});
+
+test('k8s/run-as-root-user checks container, init and ephemeral contexts and flow YAML', async (t) => {
+  for (const name of ['containers', 'initContainers', 'ephemeralContainers']) {
+    const text = `kind: Pod\nspec:\n  ${name}:\n  - name: app\n    securityContext: {runAsNonRoot: false}\n`;
+    const findings = await rootFindings(t, text);
+    assert.deepEqual(findings.map((f) => [f.line, f.column]), [[5, 23]]);
+    assert.match(findings[0].message, /runAsNonRoot: false/);
+    const flow = `kind: Pod\nspec: {${name}: [{securityContext: {runAsUser: 0}}]}\n`;
+    assert.equal((await rootFindings(t, flow)).length, 1);
+    assert.equal((await rootFindings(t, `kind: Pod\nspec:\n  ${name}: [{securityContext: {runAsUser: 0}}]\n`)).length, 1);
+  }
+});
+
+test('k8s/run-as-root-user ignores safe values, comments, strings and wrong scopes', async (t) => {
+  const text = `kind: Pod
+metadata:
+  securityContext: {runAsUser: 0}
+spec:
+  runAsUser: 0
+  securityContext:
+    runAsUser: 1000
+    runAsNonRoot: true
+    nested: {runAsUser: 0}
+  containers:
+  - name: app
+    env: [{name: NOTE, value: 'securityContext: {runAsUser: 0}'}]
+    command: |
+      securityContext:
+        runAsUser: 0
+    securityContext: {runAsUser: "0", runAsNonRoot: "false"}
+  # securityContext: {runAsUser: 0}
+---
+kind: ConfigMap
+spec: {securityContext: {runAsUser: 0}}
+`;
+  assert.deepEqual(await rootFindings(t, text), []);
+  assert.deepEqual(await rootFindings(t, 'kind: Pod\nspec: {securityContext: {runAsUser: 0}}', 'config/pod.yaml'), []);
+});
+
+test('k8s/run-as-root-user preserves explicit pod and container settings across overrides', async (t) => {
+  // An explicit unsafe pod default remains visible even if a container overrides it.
+  const text = `kind: Pod
+spec:
+  securityContext: {runAsUser: 0}
+  containers:
+  - name: safe
+    securityContext: {runAsUser: 1000, runAsNonRoot: true}
+  - name: root
+    securityContext: {runAsUser: 0}
+---
+kind: Pod
+spec:
+  securityContext: {runAsUser: 1000, runAsNonRoot: true}
+  containers:
+  - securityContext: {runAsNonRoot: false}
+`;
+  assert.deepEqual((await rootFindings(t, text)).map((f) => f.line), [3, 8, 14]);
+});
+
+test('k8s/run-as-root-user handles Lists, late kinds, anchors and a bounded result', async (t) => {
+  const text = `kind: List
+items:
+- spec: {securityContext: {runAsUser: &root !!int 0}}
+  kind: Pod
+- kind: ConfigMap
+  spec: {securityContext: {runAsUser: 0}}
+- kind: Pod
+  spec: {securityContext: {runAsNonRoot: &off !!bool false}}
+`;
+  assert.deepEqual((await rootFindings(t, text)).map((f) => f.line), [3, 8]);
+  const repeated = 'kind: Pod\nspec: {securityContext: {runAsUser: 0}}\n---\n'.repeat(105);
+  const first = await rootFindings(t, repeated);
+  assert.equal(first.length, 100);
+  assert.deepEqual(await rootFindings(t, repeated), first);
+});
+
+
+test('k8s/host-network-enabled ignores an unnamed nested flow mapping', async (t) => {
+  assert.deepEqual(await hostPositions(t, 'kind: Pod\nspec: {{hostNetwork: true}}\n'), []);
+});
+
+test('k8s/allow-privilege-escalation ignores unsupported ReplicaSets', async (t) => {
+  assert.deepEqual(await escalationFindings(t, 'kind: ReplicaSet\nspec:\n  template:\n    spec:\n      containers:\n      - name: app\n        securityContext: {allowPrivilegeEscalation: true}\n'), []);
+});
+
+
+test('k8s/run-as-root-user detects bare numeric zero spellings', async (t) => {
+  for (const value of ['0', '+0', '-0', '00', '0.0', '-0.00', '0_0', '0x0', '0x0_0', '0o0', '0b0', '+0b0_0', '&root !!int 0x0_0']) {
+    const text = `kind: Pod\nspec:\n  securityContext:\n    runAsUser: ${value}\n`;
+    assert.equal((await rootFindings(t, text)).length, 1, value);
+  }
+  for (const value of ['10', '1_0', '0.5', '0x1', '0o1', '0b1', '0x', '0x_', '"0"', "'0'", '!!str 0', '!!int "0"', '*root']) {
+    const text = `kind: Pod\nspec:\n  securityContext:\n    runAsUser: ${value}\n`;
+    assert.deepEqual(await rootFindings(t, text), [], value);
+  }
+});
+
+test('k8s/run-as-root-user ignores unsupported ReplicaSets', async (t) => {
+  assert.deepEqual(await rootFindings(t, 'kind: ReplicaSet\nspec:\n  template:\n    spec:\n      securityContext: {runAsUser: 0}\n      containers:\n      - securityContext: {runAsUser: 0}\n'), []);
+});
+
+test('k8s/run-as-root-user requires container list items', async (t) => {
+  for (const name of ['containers', 'initContainers', 'ephemeralContainers']) {
+    assert.deepEqual(await rootFindings(t, `kind: Pod\nspec:\n  ${name}:\n    securityContext:\n      runAsUser: 0\n`), []);
+    assert.deepEqual(await rootFindings(t, `kind: Pod\nspec: {${name}: {securityContext: {runAsUser: 0}}}\n`), []);
+    assert.equal((await rootFindings(t, `kind: Pod\nspec:\n  ${name}:\n  - securityContext:\n      runAsUser: 0\n`)).length, 1);
+  }
+});

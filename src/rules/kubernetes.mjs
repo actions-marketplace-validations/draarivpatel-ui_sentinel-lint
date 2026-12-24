@@ -151,7 +151,9 @@ function flowEntries(value) {
       key = scalar;
     } else if (token === '{' || token === '[') {
       const name = key === null ? null : yamlScalar(key[0]);
-      open.push(token === '[' ? (name === null ? '[]' : `${name}.[]`) : name);
+      // Anonymous sequence items are transparent; an unnamed nested mapping is not.
+      const sequenceItem = open.at(-1)?.endsWith('[]');
+      open.push(token === '[' ? (name === null ? '[]' : `${name}.[]`) : (name ?? (sequenceItem ? null : '?')));
       key = null;
     } else if (token === '}' || token === ']') {
       open.pop();
@@ -188,7 +190,7 @@ function scanPodSpecBooleans(ctx, accepts, message) {
     const value = raw.replace(BOOLEAN_PROPERTIES_RE, '');
     if (key === 'kind' && (path === '' || path === 'items')) {
       kinds.set(path === '' ? 0 : item, yamlScalar(value));
-    } else if (accepts.key(key) && /^true$/i.test(value)) {
+    } else if (accepts.value ? accepts.value(key, raw) : accepts.key(key) && /^true$/i.test(value)) {
       enabled.push({ path, key, line, column, item });
     }
   };
@@ -310,6 +312,32 @@ export const allowPrivilegeEscalationRule = defineRule({
   },
 });
 
+export const runAsRootUserRule = defineRule({
+  id: 'k8s/run-as-root-user',
+  title: 'Kubernetes security context allows root execution',
+  category: 'k8s',
+  severity: 'error',
+  cwe: 'CWE-250',
+  docsUrl: `${DOCS}k8srun-as-root-user`,
+  rationale: 'Running workloads as root gives a compromised process unnecessary privileges and increases the impact of a container escape.',
+  fix: 'Set runAsNonRoot: true and choose a nonzero runAsUser in the pod or container securityContext.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    return scanPodSpecBooleans(ctx, {
+      value: (key, raw) => {
+        const value = raw.replace(/^(?:(?:&\S+|!!bool|!!int)\s+)+/, '');
+        return (key === 'runAsUser' && /^[-+]?0(?:[0_]*(?:\.0+)?|[xob][0_]*0)$/.test(value))
+          || (key === 'runAsNonRoot' && /^false$/i.test(value));
+      },
+      path: (spec, path, kind) => ESCALATION_KINDS.has(kind) && (
+        path === `${spec}.securityContext` || [...CONTAINER_KEYS].some(
+          (container) => path === `${spec}.${container}.[].securityContext`,
+        )
+      ),
+    }, (key) => `This securityContext sets ${key}: ${key === 'runAsUser' ? '0' : 'false'}, allowing root execution. Set runAsNonRoot: true and use a nonzero runAsUser.`);
+  },
+});
+
 export const kubernetesRules = Object.freeze([
-  privilegedContainerRule, hostNetworkEnabledRule, allowPrivilegeEscalationRule,
+  privilegedContainerRule, hostNetworkEnabledRule, allowPrivilegeEscalationRule, runAsRootUserRule,
 ]);

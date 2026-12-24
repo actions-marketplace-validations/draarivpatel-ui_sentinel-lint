@@ -90,7 +90,7 @@ function readDockerParserDirective(line, state) {
   return true;
 }
 
-function collectDockerInstructionResult(text) {
+export function collectDockerInstructionResult(text) {
   const lines = textLines(text);
   if (lines.length > 0 && lines[0].startsWith('\ufeff')) lines[0] = lines[0].slice(1);
   const state = { done: false, seen: new Set(), escapeToken: '\\', reliable: true };
@@ -144,7 +144,7 @@ export function collectDockerInstructions(text) {
   return collectDockerInstructionResult(text).instructions;
 }
 
-function parseFromInstruction(text) {
+export function parseFromInstruction(text) {
   const tokens = text.trim().split(/\s+/).filter(Boolean);
   while (tokens.length > 0 && tokens[0].startsWith('--')) tokens.shift();
   if (tokens.length === 0) return { image: null, alias: null };
@@ -155,7 +155,7 @@ function parseFromInstruction(text) {
   return { image: tokens[0], alias };
 }
 
-function extractDockerBuilderFlags(line, escapeToken) {
+export function extractDockerBuilderFlags(line, escapeToken) {
   const flags = [];
   let index = 0;
   while (index < line.length) {
@@ -216,7 +216,7 @@ function extractDockerBuilderFlags(line, escapeToken) {
   return { flags, rest: '' };
 }
 
-function copyFromValue(text, escapeToken) {
+export function copyFromValue(text, escapeToken) {
   const { flags } = extractDockerBuilderFlags(text, escapeToken);
   let value = null;
   let seen = false;
