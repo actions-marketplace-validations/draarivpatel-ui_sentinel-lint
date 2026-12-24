@@ -16,7 +16,7 @@ const SEVERITY_RANK = Object.freeze({
   critical: 3,
 });
 
-const RULE_ID_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\/[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+export const RULE_ID_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\/[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const CWE_PATTERN = /^CWE-\d{1,5}$/;
 const SCOPES = Object.freeze(['file', 'repo']);
 

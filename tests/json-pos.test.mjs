@@ -4,6 +4,7 @@ import {
   JsonDocumentError,
   getEntries,
   getMember,
+  getMembers,
   jsonToValue,
   parseJsonDocument,
   stringValue,
@@ -147,7 +148,8 @@ test('jsonToValue keeps a prototype key as an own property', () => {
   assert.equal({}.polluted, undefined);
 });
 
-test('duplicate keys resolve to the first entry', () => {
+test('duplicate keys resolve to the last entry, as in JSON.parse', () => {
   const root = parseJsonDocument('{"a": 1, "a": 2}');
-  assert.equal(getMember(root, 'a').value.value, 1);
+  assert.equal(getMember(root, 'a').value.value, 2);
+  assert.deepEqual(getMembers(root, 'a').map((entry) => entry.value.value), [1, 2]);
 });

@@ -35,6 +35,7 @@ export {
   jsonToValue,
   JsonDocumentError,
   getMember,
+  getMembers,
   getEntries,
   stringValue,
   walkJson,

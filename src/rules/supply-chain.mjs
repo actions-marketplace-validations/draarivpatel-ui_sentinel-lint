@@ -13,7 +13,7 @@ import {
   parseJsonDocument,
   stringValue,
 } from '../json-pos.mjs';
-import { safeEvidenceLabel } from './helpers.mjs';
+import { reportFindingLimit, safeEvidenceLabel } from './helpers.mjs';
 
 const DOCS = 'docs/rules.md#';
 const LIFECYCLE_SCRIPTS = new Set(['preinstall', 'install', 'postinstall']);
@@ -21,7 +21,7 @@ const OWASP_INTEGRITY = 'A08:2021-Software and Data Integrity Failures';
 
 const SHELL_PIPE_PATTERN = /(?<!\|)\|(?!\|)/;
 const FETCH_TOOL_PATTERN = /\b(?:curl|wget)\b/i;
-const NODE_EVAL_PATTERN = /\bnode\s+(?:-[A-Za-z0-9-]+\s+)*(?:-e|--eval)\b/i;
+const NODE_EVAL_PATTERN = /\bnode\s+(?:-[A-Za-z0-9-]+\s+)*(?:-e|--eval|-p|--print|-pe)\b/i;
 const EXTERNAL_SCRIPT_PATTERN = /(?:^|[\s;&"'`])(?:\.\.\/|\/(?:tmp|var|opt|etc|usr|home|root)\/|~\/|https?:\/\/)/i;
 
 function classifyLifecycleRisk(command) {
@@ -43,6 +43,17 @@ function classifyLifecycleRisk(command) {
   return null;
 }
 
+/** The parsed manifest, or null when package managers cannot read it either. */
+function parseManifest(ctx) {
+  try {
+    return parseJsonDocument(ctx.text);
+  } catch (error) {
+    if (!(error instanceof JsonDocumentError)) throw error;
+    if (error.limit) ctx.diagnostic?.('json-depth-limit', `${ctx.path}: ${error.message}; the file was not checked`);
+    return null;
+  }
+}
+
 export const lifecycleScriptRule = defineRule({
   id: 'supply-chain/lifecycle-script',
   title: 'Package install lifecycle script runs a risky command',
@@ -59,13 +70,8 @@ export const lifecycleScriptRule = defineRule({
     'Remove unnecessary install scripts, replace remote fetches or inline eval with a checked-in script under the repository, and review lifecycle hooks before installing with --ignore-scripts when possible.',
   appliesTo: ['**/package.json'],
   check(ctx) {
-    let root;
-    try {
-      root = parseJsonDocument(ctx.text);
-    } catch (error) {
-      if (error instanceof JsonDocumentError) return [];
-      throw error;
-    }
+    const root = parseManifest(ctx);
+    if (root === null) return [];
 
     const scripts = getMember(root, 'scripts');
     if (scripts === null || scripts.value.type !== 'object') return [];
@@ -146,13 +152,8 @@ export const gitUrlDependencyRule = defineRule({
   fix: 'Publish the package to a registry and pin an exact semver version backed by a lockfile with integrity hashes.',
   appliesTo: ['**/package.json'],
   check(ctx) {
-    let root;
-    try {
-      root = parseJsonDocument(ctx.text);
-    } catch (error) {
-      if (error instanceof JsonDocumentError) return [];
-      throw error;
-    }
+    const root = parseManifest(ctx);
+    if (root === null) return [];
 
     const findings = [];
     for (const section of DEPENDENCY_SECTIONS) {
@@ -160,10 +161,13 @@ export const gitUrlDependencyRule = defineRule({
       if (sectionEntry === null || sectionEntry.value.type !== 'object') continue;
 
       for (const entry of getEntries(sectionEntry.value)) {
-        if (findings.length >= MAX_FINDINGS_PER_FILE) return findings;
         const spec = stringValue(entry.value);
         const sourceKind = classifyUnpinnedSource(spec);
         if (sourceKind === null) continue;
+        if (findings.length >= MAX_FINDINGS_PER_FILE) {
+          reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+          return findings;
+        }
 
         const depName = safeEvidenceLabel(entry.key, 64);
         findings.push({
@@ -179,6 +183,11 @@ export const gitUrlDependencyRule = defineRule({
 });
 
 const NPMRC_ENTRY_RE = /^([ \t]*)([^=\s;#]+)[ \t]*=[ \t]*(.*)$/;
+
+/** npm turns these words and every spelling of zero into false. */
+function isNpmrcFalse(value) {
+  return ['false', 'null', 'undefined'].includes(value.toLowerCase()) || (value !== '' && Number(value) === 0);
+}
 
 /**
  * Value of an .npmrc entry without its trailing comment and quotes. npm's ini
@@ -205,16 +214,26 @@ export const npmrcStrictSslOffRule = defineRule({
   appliesTo: ['**/.npmrc'],
   check(ctx) {
     const findings = [];
-    const lines = ctx.text.split(/\r?\n/);
+    // npm ends a line at a lone carriage return too. It counts for the entry
+    // but not for the line number, which follows the editor.
+    const lines = ctx.text.split('\n').flatMap((text, line) => {
+      let column = 0;
+      return text.split('\r').map((part) => {
+        const entry = { text: part, line: line + 1, column };
+        column += part.length + 1;
+        return entry;
+      });
+    });
     for (let index = 0; index < lines.length; index += 1) {
-      if (findings.length >= MAX_FINDINGS_PER_FILE) break;
-      const match = NPMRC_ENTRY_RE.exec(lines[index]);
+      // One over the limit is enough to know that there are more.
+      if (findings.length > MAX_FINDINGS_PER_FILE) break;
+      const match = NPMRC_ENTRY_RE.exec(lines[index].text);
       if (match === null) continue;
-      const key = match[2];
+      const key = match[2].replace(/^(["'])(.*)\1$/, '$2');
       const value = npmrcValue(match[3]);
-      const position = { line: index + 1, column: match[1].length + 1 };
+      const position = { line: lines[index].line, column: lines[index].column + match[1].length + 1 };
 
-      if (key === 'strict-ssl' && value.toLowerCase() === 'false') {
+      if (key === 'strict-ssl' && isNpmrcFalse(value)) {
         findings.push({
           ...position,
           message: 'strict-ssl=false turns off TLS certificate verification for npm. Remove it, or set cafile for a private certificate authority.',
@@ -229,7 +248,8 @@ export const npmrcStrictSslOffRule = defineRule({
         });
       }
     }
-    return findings;
+    if (findings.length > MAX_FINDINGS_PER_FILE) reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+    return findings.slice(0, MAX_FINDINGS_PER_FILE);
   },
 });
 

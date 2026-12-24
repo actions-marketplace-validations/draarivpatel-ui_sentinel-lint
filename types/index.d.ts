@@ -1,5 +1,5 @@
 /**
- * Type definitions for sentinel-lint 0.5.0.
+ * Type definitions for sentinel-lint 0.5.1.
  *
  * The package ships no JavaScript build step, so these declarations are the
  * contract for editor and TypeScript consumers. They are hand maintained and
@@ -28,6 +28,8 @@ export interface ScannedFile {
   ext: string;
   size: number;
   text: string;
+  /** Set when this file is a symbolic link: the path whose text it has. */
+  linkTarget?: string;
 }
 
 export interface FindingRelatedLocation {
@@ -189,6 +191,11 @@ export interface Diagnostic {
   ruleId?: string;
 }
 
+export interface WalkDiagnostic extends Diagnostic {
+  /** True when a file or directory that belongs to the scan was not read. */
+  incomplete?: boolean;
+}
+
 export interface WalkStats {
   directoriesVisited: number;
   filesVisited: number;
@@ -205,7 +212,7 @@ export interface WalkResult {
   root: string;
   rootType: 'file' | 'directory';
   files: ScannedFile[];
-  diagnostics: Diagnostic[];
+  diagnostics: WalkDiagnostic[];
   stats: WalkStats;
 }
 
@@ -220,6 +227,7 @@ export interface ScanSummary {
   suppressed: number;
   ruleErrors: number;
   diagnostics: number;
+  complete: boolean;
   bySeverity: Record<Severity, number>;
   durationMs: number;
 }
@@ -230,6 +238,10 @@ export interface ScanResult {
   findings: Finding[];
   diagnostics: Diagnostic[];
   diagnosticsTruncated: number;
+  /** False when a finding may be missing because something was not checked. */
+  complete: boolean;
+  /** The first 100 reasons why the scan is incomplete. */
+  incomplete: Diagnostic[];
   stats: ScanStats;
   summary: ScanSummary;
   rules: Rule[];
@@ -407,6 +419,12 @@ export declare function getMember(objectNode: JsonNode | null, key: string): {
   keyColumn: number;
   value: JsonNode;
 } | null;
+export declare function getMembers(objectNode: JsonNode | null, key: string): {
+  key: string;
+  keyLine: number;
+  keyColumn: number;
+  value: JsonNode;
+}[];
 export declare function getEntries(objectNode: JsonNode | null): {
   key: string;
   keyLine: number;
@@ -466,6 +484,7 @@ export declare const EXIT_CODES: Readonly<{
   findings: 1;
   usage: 2;
   internal: 3;
+  incomplete: 4;
 }>;
 
 export declare function parseArgv(argv: string[]): CliOptions;

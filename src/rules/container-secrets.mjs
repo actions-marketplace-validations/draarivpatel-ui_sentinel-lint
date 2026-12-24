@@ -20,18 +20,75 @@ import {
   isPlaceholderSecret,
   isSecretishName,
   looksLikePathOrEndpoint,
+  reportFindingLimit,
   safeEvidenceLabel,
 } from './helpers.mjs';
 
 const MAX_FINDINGS_PER_FILE = 100;
 const MAX_SHELL_DEPTH = 5;
-// Bounds the work on stages that inherit or copy from each other. Real files
-// stay far below it.
+// Bounds the work on stages that copy from each other and on long paths. Real
+// files stay far below it.
 const MAX_WORK = 2_000_000;
 // Linux accepts no longer path, so a longer one is not followed.
 const MAX_PATH_LENGTH = 4096;
+// More file writes or removals in one RUN are generated input, not a build a
+// person wrote. The scan is marked incomplete when they are not followed.
+const MAX_EVENTS_PER_RUN = 1000;
 // Secrets tracked for one value. Only the first is named in a message.
 const MAX_SOURCES = 100;
+
+/**
+ * A map that shares the finished state of a base stage until this stage first
+ * changes it. Long chains of empty FROM stages no longer copy the same state.
+ */
+class CopyOnWriteMap {
+  constructor(base, onCopy) {
+    this.map = base === null ? new Map() : base.map;
+    this.shared = base !== null;
+    this.onCopy = onCopy;
+  }
+
+  own() {
+    if (this.shared) {
+      this.map = new Map(this.map);
+      this.shared = false;
+      this.onCopy(this.map.size);
+    }
+    return this.map;
+  }
+
+  get size() {
+    return this.map.size;
+  }
+
+  get(key) {
+    return this.map.get(key);
+  }
+
+  set(key, value) {
+    this.own().set(key, value);
+  }
+
+  delete(key) {
+    return this.own().delete(key);
+  }
+
+  keys() {
+    return this.map.keys();
+  }
+
+  values() {
+    return this.map.values();
+  }
+
+  entries() {
+    return this.map.entries();
+  }
+
+  [Symbol.iterator]() {
+    return this.map[Symbol.iterator]();
+  }
+}
 
 // AUTH on its own names a secret only at the end, unlike AUTH_DOMAIN or AUTHOR.
 const NOT_A_SECRET_RE = /auth(?!(?:orization)?$)|tokeniz(?:er|ation)|max_?tokens|access_?key_?id/gi;
@@ -42,10 +99,14 @@ function namesSecret(name) {
   return !DESCRIBES_A_SECRET_RE.test(name) && isSecretishName(name.replace(NOT_A_SECRET_RE, ''));
 }
 
+/** True for a path, a URL or a flag. */
+function isPlainSetting(value) {
+  return looksLikePathOrEndpoint(value) || /^(?:true|false|yes|no|on|off|0|1)$/i.test(value.trim());
+}
+
 /** False for values that cannot be a credential, such as a flag or a path. */
 function mayBeSecretValue(name, value) {
-  if (isPlaceholderSecret(value) || looksLikePathOrEndpoint(value)) return false;
-  if (/^(?:true|false|yes|no|on|off|0|1)$/i.test(value.trim())) return false;
+  if (isPlaceholderSecret(value) || isPlainSetting(value)) return false;
   return !/^\d+$/.test(value.trim()) || /pass|secret/i.test(name);
 }
 
@@ -161,8 +222,11 @@ function tokenize(text, shell) {
  * directory that is not known. A part that is not known keeps its $NAME, and so
  * does a secret, because the path is printed in messages.
  */
-function resolvePath(cwd, raw, variables) {
-  if (raw.length > MAX_PATH_LENGTH) return null;
+function resolvePath(cwd, raw, variables, spend) {
+  if (raw.length > MAX_PATH_LENGTH) {
+    spend(raw.length);
+    return null;
+  }
   let length = 0;
   const text = raw
     .replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)([^A-Za-z0-9_${}][^${}]*)?\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (whole, braced, modifier, plain) => {
@@ -177,13 +241,19 @@ function resolvePath(cwd, raw, variables) {
     .replace(/^~(?=\/|$)/, '/root');
   const absolute = /^[/$]/.test(text);
   if (length > MAX_PATH_LENGTH || (cwd === null && !absolute)) return null;
-  // cwd is already in this form, so only the new part is read.
-  let path = absolute || cwd === '/' ? '' : cwd;
-  for (const segment of text.split('/')) {
-    if (segment === '..') path = path.slice(0, Math.max(0, path.lastIndexOf('/')));
-    else if (segment !== '' && segment !== '.') path += `/${segment}`;
+  // Normalizing no longer concatenates one segment at a time, but the length
+  // still counts against the work limit before the path is kept.
+  if (!spend(Math.max(1, text.length + (absolute || cwd === null ? 0 : cwd.length)))) return null;
+  const parts = [];
+  if (!absolute && cwd !== null && cwd !== '/') {
+    for (const segment of cwd.split('/')) if (segment !== '') parts.push(segment);
   }
-  return path.length > MAX_PATH_LENGTH ? null : path || '/';
+  for (const segment of text.split('/')) {
+    if (segment === '..') parts.pop();
+    else if (segment !== '' && segment !== '.') parts.push(segment);
+  }
+  const path = `/${parts.join('/')}`;
+  return path.length > MAX_PATH_LENGTH ? null : path;
 }
 
 /** Match one path segment against * and ?, without backtracking blowup. */
@@ -251,10 +321,22 @@ function union(sets) {
  * Read the shell text of one RUN and list, in order, the files a secret is
  * written to and the paths that are removed.
  */
-function shellEvents(text, workdir, variables, shadowed) {
+function shellEvents(text, workdir, variables, shadowed, spend) {
   const events = [];
   const atExit = [];
   const locals = new Map([...shadowed].map((name) => [name, NO_SOURCES]));
+  let eventCount = 0;
+  let capped = false;
+  const hasEventRoom = () => {
+    if (eventCount < MAX_EVENTS_PER_RUN) return true;
+    capped = true;
+    return false;
+  };
+  const addEvent = (sink, event) => {
+    if (!hasEventRoom()) return;
+    eventCount += 1;
+    sink.push(event);
+  };
 
   const evaluate = (script, startDirectory, depth, sink) => {
     if (depth > MAX_SHELL_DEPTH) return NO_SOURCES;
@@ -271,8 +353,9 @@ function shellEvents(text, workdir, variables, shadowed) {
         ...word.subs.map((sub) => evaluate(sub, cwd, depth + 1, [])),
       ]);
     const write = (path, sources) => {
-      const resolved = sources.size > 0 ? resolvePath(cwd, path, variables) : null;
-      if (resolved !== null) sink.push({ type: 'write', path: resolved, sources });
+      if (sources.size === 0 || !hasEventRoom()) return;
+      const resolved = resolvePath(cwd, path, variables, spend);
+      if (resolved !== null) addEvent(sink, { type: 'write', path: resolved, sources });
     };
 
     const finish = (operator) => {
@@ -295,13 +378,14 @@ function shellEvents(text, workdir, variables, shadowed) {
           if (assignment !== null) locals.set(assignment[1], secretsIn(word));
         }
       } else if (name === 'cd') {
-        if (operands.length > 0) cwd = resolvePath(cwd, operands[0].text, variables);
+        if (operands.length > 0) cwd = resolvePath(cwd, operands[0].text, variables, spend);
       } else if (name === 'rm' || name === 'unlink' || name === 'shred') {
         // After || the removal only happens when the build step failed.
         if (!afterOr) {
           for (const word of operands) {
-            const path = resolvePath(cwd, word.text, variables);
-            if (path !== null) sink.push({ type: 'remove', path });
+            if (!hasEventRoom()) break;
+            const path = resolvePath(cwd, word.text, variables, spend);
+            if (path !== null) addEvent(sink, { type: 'remove', path });
           }
         }
       } else if (name === 'trap') {
@@ -338,6 +422,7 @@ function shellEvents(text, workdir, variables, shadowed) {
 
     const tokens = tokenize(script, true);
     for (let index = 0; index < tokens.length; index += 1) {
+      if (capped || !spend(1)) return NO_SOURCES;
       const token = tokens[index];
       if (token.operator === undefined) {
         const first = command.words.length === 0 && !token.quoted;
@@ -366,7 +451,7 @@ function shellEvents(text, workdir, variables, shadowed) {
   };
 
   evaluate(text, workdir, 0, events);
-  return [...events, ...atExit];
+  return { events: [...events, ...atExit], capped };
 }
 
 function jsonArguments(text) {
@@ -451,6 +536,12 @@ function readStages(instructions) {
   return { stages, named, globals };
 }
 
+/** An argument without a usable default gets its value from the build command. */
+function argumentIsSecret(name, value) {
+  if (value === null || (isPlaceholderSecret(value) && !isPlainSetting(value))) return namesSecret(name);
+  return (namesSecret(name) && mayBeSecretValue(name, value)) || findTokenMatches(value).length > 0;
+}
+
 const REMEDY = 'Use RUN --mount=type=secret instead.';
 
 function findLayerSecrets(ctx) {
@@ -459,26 +550,41 @@ function findLayerSecrets(ctx) {
   const findings = [];
   const publishedArguments = new Set();
   let work = 0;
+  // Every stage can declare the same global argument again, so each is read once.
+  const globalSecrets = new Map();
+  const globalIsSecret = (name, value) => {
+    if (!globalSecrets.has(name)) globalSecrets.set(name, argumentIsSecret(name, value));
+    return globalSecrets.get(name);
+  };
+  let workLimited = false;
+  let eventLimited = false;
   const spend = (amount) => {
+    if (workLimited) return false;
     work += amount;
-    return work <= MAX_WORK;
+    if (work <= MAX_WORK) return true;
+    workLimited = true;
+    return false;
+  };
+  const copyState = (size) => {
+    spend(size);
   };
   // Long paths and patterns take longer to compare, so they cost more.
   const below = (pattern, path, hiddenNeedsDot) =>
     spend(1 + (((pattern.length + 16) * path.length) >> 8)) ? pathBelow(pattern, path, hiddenNeedsDot) : null;
 
   for (const stage of stages) {
+    if (workLimited || eventLimited) break;
     const base = stage.base;
-    const inherits = base !== null && spend(base.variables.size + base.files.size);
     // Each variable has its value when known and the secrets it can contain.
-    stage.variables = new Map(inherits ? base.variables : []);
+    stage.variables = new CopyOnWriteMap(base?.variables ?? null, copyState);
     // Files that hold a secret at this point of the stage, by path.
-    stage.files = new Map(inherits ? base.files : []);
+    stage.files = new CopyOnWriteMap(base?.files ?? null, copyState);
     stage.workdir = base?.workdir ?? '/';
     const { variables, files } = stage;
 
-    const report = (instruction, message, sources, related) => {
-      for (const source of sources) source.reported = true;
+    // Every secret of the finding is reported, also those past the limit of a union.
+    const report = (instruction, message, found, related) => {
+      for (const sources of new Set(found)) for (const source of sources) source.reported = true;
       findings.push({
         line: instruction.line,
         column: instruction.column,
@@ -497,13 +603,7 @@ function findLayerSecrets(ctx) {
           if (known !== undefined && (known.env || known.sources.size > 0)) continue;
           const value = ownValue ?? globals.get(name) ?? null;
           let sources = secretsOf(refs);
-          // Every stage can declare the same global argument again.
-          const readable = value !== null && (ownValue !== null || spend(value.length));
-          const secret =
-            !readable || isPlaceholderSecret(value)
-              ? namesSecret(name)
-              : (namesSecret(name) && mayBeSecretValue(name, value)) || findTokenMatches(value).length > 0;
-          if (sources.size === 0 && secret) {
+          if (sources.size === 0 && (ownValue === null ? globalIsSecret(name, value) : argumentIsSecret(name, value))) {
             const source = { name, instruction, reported: false };
             sources = new Set([source]);
             if (stage.published) publishedArguments.add(source);
@@ -529,19 +629,21 @@ function findLayerSecrets(ctx) {
         report(
           instruction,
           `ENV stores the secret "${safeEvidenceLabel(found.name)}"${origin} in the image, where anyone who can pull it can read it. ${REMEDY}`,
-          union(resolved.map((entry) => entry.sources)),
+          resolved.map((entry) => entry.sources),
         );
       },
       WORKDIR(instruction) {
         const [word] = tokenize(instruction.text, false);
-        if (word !== undefined) stage.workdir = resolvePath(stage.workdir, word.text, variables);
+        if (word !== undefined) stage.workdir = resolvePath(stage.workdir, word.text, variables, spend);
       },
       RUN(instruction) {
         const { flags, rest } = extractDockerBuilderFlags(instruction.text, escapeToken);
         const mounts = readMounts(flags);
-        const targets = mounts.targets.map((target) => resolvePath(stage.workdir, target, variables)).filter((target) => target !== null);
+        const targets = mounts.targets.map((target) => resolvePath(stage.workdir, target, variables, spend)).filter((target) => target !== null);
         const left = new Map();
-        for (const event of shellEvents(runScript(rest), stage.workdir, variables, mounts.variables)) {
+        const shell = shellEvents(runScript(rest), stage.workdir, variables, mounts.variables, spend);
+        eventLimited ||= shell.capped;
+        for (const event of shell.events) {
           if (event.type === 'write') {
             const mounted = spend(targets.length) && targets.some((target) => below(target, event.path) !== null);
             if (!mounted) left.set(event.path, event.sources);
@@ -559,7 +661,7 @@ function findLayerSecrets(ctx) {
         report(
           instruction,
           `RUN writes the secret "${label(sources)}" to ${safeEvidenceLabel(path)} and leaves it in this image layer, even if a later instruction deletes it. ${REMEDY}`,
-          union([...left.values()]),
+          left.values(),
         );
       },
       COPY(instruction) {
@@ -573,13 +675,13 @@ function findLayerSecrets(ctx) {
         if (target === undefined) return;
         const excluded = flags.filter((flag) => flag.startsWith('--exclude=')).map((flag) => flag.split('=')[1].split('/').pop()).filter(Boolean);
         if (!spend(words.length * source.files.size * (excluded.length + 1))) return;
-        const directory = resolvePath(stage.workdir, target, variables);
+        const directory = resolvePath(stage.workdir, target, variables, spend);
         if (directory === null) return;
         const intoDirectory = words.length > 1 || /(?:^|\/)\.{0,2}$/.test(target) || directory === stage.workdir;
 
         let found = null;
         for (const word of words) {
-          const pattern = resolvePath('/', word, variables);
+          const pattern = resolvePath('/', word, variables, spend);
           if (pattern === null) continue;
           for (const [path, file] of source.files) {
             const remainder = below(pattern, path);
@@ -601,7 +703,7 @@ function findLayerSecrets(ctx) {
         report(
           instruction,
           `COPY --from brings ${safeEvidenceLabel(path)} into the image, and a build stage wrote the secret "${label(file.sources)}" to it. Delete the file in the build stage first or copy only what the image needs.`,
-          file.sources,
+          [file.sources],
           [
             {
               file: ctx.path,
@@ -615,6 +717,7 @@ function findLayerSecrets(ctx) {
     };
 
     for (const instruction of stage.instructions) {
+      if (workLimited || eventLimited) break;
       if (Object.hasOwn(visit, instruction.instruction)) visit[instruction.instruction](instruction);
     }
   }
@@ -627,7 +730,15 @@ function findLayerSecrets(ctx) {
       message: `Build argument "${safeEvidenceLabel(name)}" looks like a secret, and docker history shows the values of build arguments. ${REMEDY}`,
     });
   }
-  return findings.sort((left, right) => left.line - right.line).slice(0, MAX_FINDINGS_PER_FILE);
+  if (eventLimited) {
+    ctx.diagnostic?.('container-secret-work-limit', `${ctx.path}: too many file writes or removals in one RUN; later container instructions were not analyzed`);
+  }
+  if (workLimited) {
+    ctx.diagnostic?.('container-secret-work-limit', `${ctx.path}: container secret scan work limit reached; later Dockerfile instructions were not analyzed`);
+  }
+  const ordered = findings.sort((left, right) => left.line - right.line);
+  if (ordered.length > MAX_FINDINGS_PER_FILE) reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+  return ordered.slice(0, MAX_FINDINGS_PER_FILE);
 }
 
 const secretInLayer = defineRule({

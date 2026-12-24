@@ -42,6 +42,9 @@ outputs:
   exit-code:
     description: sentinel-lint exit code
     value: ${{ steps.sentinel.outputs.exit-code }}
+  scan-complete:
+    description: true when every file and rule could be checked, false when the scan ended incomplete
+    value: ${{ steps.sentinel.outputs.scan-complete }}
 
 runs:
   using: composite

@@ -141,7 +141,7 @@ test('isSecretishName matches credential vocabulary', () => {
 });
 
 test('findTokenMatches finds a synthetic GitHub token', () => {
-  const token = `ghp_${'A'.repeat(36)}`;
+  const token = `ghp_u8jzPde0IgxLd6GncfBAepfJBd0Kh8oOOL8d`;
   const matches = findTokenMatches(`const key = "${token}";`);
   assert.equal(matches.length, 1);
   assert.equal(matches[0].kind, 'GitHub token');

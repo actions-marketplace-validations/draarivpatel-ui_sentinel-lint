@@ -332,6 +332,5 @@ masking helpers the other JavaScript rules use.
 
 ---
 
-When all twenty are implemented the built in pack grows from 15 to 35 rules.
-Update the README counts and the rule table in the same pull request that adds
-the last one.
+When one of the twenty is implemented, update the README counts and the rule
+table in the same pull request.

@@ -4,7 +4,8 @@ import { parseJsonDocument } from '../src/json-pos.mjs';
 import { analyzeShellTaint, internals as shellInternals } from '../src/rules/expression-taint.mjs';
 import { buildMcpToxicGraph, filesystemServerArgumentScope, internals as mcpGraphInternals, packageIdentity } from '../src/rules/mcp-graph.mjs';
 import { correlateChainEvidence } from '../src/rules/correlation.mjs';
-import { collectPullRequestTargetTriggers, indexWorkflowSteps, indexYamlAnchors, MAX_WORKFLOW_CHARACTERS, MAX_WORKFLOW_LINES } from '../src/rules/workflow-steps.mjs';
+import { readYaml } from '../src/rules/yaml-reader.mjs';
+import { collectPullRequestTargetTriggers, indexWorkflowSteps, MAX_WORKFLOW_CHARACTERS, MAX_WORKFLOW_LINES } from '../src/rules/workflow-steps.mjs';
 import { collectPullRequestTargetCheckoutEvidence, collectRunBlocks } from '../src/rules/actions.mjs';
 import { formatSarif } from '../src/reporters/sarif.mjs';
 import { formatJson } from '../src/reporters/json.mjs';
@@ -644,9 +645,10 @@ jobs:
   assert.equal(byRule(result, CHAIN).length, 0);
 });
 
-test('regression L1783: repeated unmatched shell openers reach the work limit once', () => {
+test('regression L1783: repeated unmatched shell openers reach a limit once', () => {
   const repeated = analyzeShellTaint(`${'$(echo'.repeat(12000)}`, []);
-  assert.equal(repeated.diagnostics.some((entry) => entry.code === 'shell-parser-work-limit'), true);
+  // Each of them once. All of them make the scan incomplete.
+  assert.deepEqual(repeated.diagnostics.map((entry) => entry.code), ['shell-parser-depth-limit', 'shell-parser-unread', 'shell-parser-work-limit']);
   const braced = analyzeShellTaint(`${'${TAINTED'.repeat(12000)}`, []);
   assert.equal(braced.diagnostics.some((entry) => entry.code === 'shell-parser-work-limit'), true);
 });
@@ -1878,9 +1880,8 @@ test('regression round8: ambiguity widens shell detection without narrowing comm
 });
 
 test('regression round8: parser work bounds remove credit instead of throwing', () => {
-  const yamlIndex = indexYamlAnchors(Array.from({ length: MAX_WORKFLOW_LINES + 1 }, (_, index) => `key-${index}: value`));
-  assert.equal(yamlIndex.complete, false);
-  assert.equal(yamlIndex.diagnostics.some((diagnostic) => diagnostic.code === 'workflow-parser-work-limit'), true);
+  const steps = indexWorkflowSteps(Array.from({ length: MAX_WORKFLOW_LINES + 1 }, () => 'k: v'));
+  assert.equal(steps.diagnostics.some((diagnostic) => diagnostic.code === 'workflow-parser-work-limit'), true);
 
   const args = ['run', ...Array.from({ length: 80 }, (_, index) => `--unknown-${index}`), 'git-mcp-server', 'server'].map((value) => ({ value }));
   const launch = mcpGraphInternals.launchDetails('docker', args);
@@ -1966,16 +1967,16 @@ jobs:
           ref: \${{ github.event.pull_request.head.sha }}
 `;
   const lines = workflow.split('\n');
-  const indexed = indexYamlAnchors(lines);
-  assert.equal(indexed.definitions.some((definition) => definition.name === 'co' && definition.uncertain !== true), true);
+  const anchors = readYaml(lines.join('\n')).anchors;
+  assert.equal(anchors.some((anchor) => anchor.name === 'co'), true);
   assert.equal(collectPullRequestTargetCheckoutEvidence(lines).length, 1);
 
-  const sibling = indexYamlAnchors([
+  const sibling = readYaml([
     '      - name: x',
     '        uses: &checkout actions/checkout@v4',
     '      - uses: *checkout',
-  ]);
-  assert.equal(sibling.definitions.some((definition) => definition.name === 'checkout' && definition.uncertain !== true), true);
+  ].join('\n'));
+  assert.equal(sibling.anchors.some((anchor) => anchor.name === 'checkout'), true);
 });
 
 test('regression round9: yaml sequence entry anchors are indexed for both readers', () => {
@@ -1985,22 +1986,22 @@ test('regression round9: yaml sequence entry anchors are indexed for both reader
     '    echo real',
     'run: *deploy',
   ];
-  const indexed = indexYamlAnchors(lines);
-  assert.equal(indexed.definitions.some((definition) => definition.name === 'deploy'), true);
+  const anchors = readYaml(lines.join('\n')).anchors;
+  assert.equal(anchors.some((anchor) => anchor.name === 'deploy'), true);
   assert.deepEqual(collectRunBlocks(lines), [{ startLine: 2, endLine: 3 }]);
 });
 
 test('regression round9: yaml character cap stops at the actual cutoff line', () => {
-  const indexed = indexYamlAnchors(['a: &x 123456789', 'b: *x'], { maxCharacters: 5 });
-  assert.equal(indexed.complete, false);
-  assert.equal(indexed.diagnostics.some((diagnostic) => diagnostic.code === 'workflow-parser-work-limit'), true);
-  assert.equal(indexed.definitions.length, 0);
+  const limited = readYaml('a: 1\nb: &x 2\n', { maxCharacters: 5 });
+  assert.equal(limited.truncated, true);
+  assert.equal(limited.anchors.length, 0);
+  assert.equal(readYaml('a: 1\nb: &x 2\n', { maxCharacters: 13 }).truncated, false);
 });
 
-test('regression round9: actions yaml reader surfaces shared index diagnostics', () => {
-  const diagnostics = [];
-  collectRunBlocks(['run: echo one', 'run: echo two'], { maxLines: 1, diagnostics });
-  assert.equal(diagnostics.some((diagnostic) => diagnostic.code === 'workflow-parser-work-limit'), true);
+test('regression round9: the yaml line limit is reported and keeps the lines before it', () => {
+  const limited = readYaml('run: echo one\nrun: echo two\n', { maxLines: 1 });
+  assert.equal(limited.truncated, true);
+  assert.equal(limited.documents[0].entries.length, 1);
 });
 
 test('regression round9: image trust narrowing is explicit while verified image controls remain', () => {
@@ -2178,10 +2179,10 @@ jobs:
         shell: *default-shell
 `;
   const lines = workflow.split('\n').slice(0, -1);
-  const indexed = indexYamlAnchors(lines);
-  const deployDefinitions = indexed.definitions.filter((definition) => definition.name === 'deploy');
+  const anchors = readYaml(lines.join('\n')).anchors;
+  const deployDefinitions = anchors.filter((anchor) => anchor.name === 'deploy');
   assert.equal(deployDefinitions.length, 1);
-  assert.equal(indexed.definitions.some((definition) => definition.name === 'default-shell' && definition.uncertain !== true), true);
+  assert.equal(anchors.some((anchor) => anchor.name === 'default-shell'), true);
 
   const runHeader = lines.findIndex((line) => line.includes('- run: &deploy |')) + 1;
   const bodyEnd = runHeader + 2;
@@ -2213,35 +2214,24 @@ jobs:
 `;
   const lines = workflow.split('\n').slice(0, -1);
   const headerIndex = lines.findIndex((line) => line.includes('- &deploy |'));
-  const firstBodyIndex = lines.findIndex((line) => line.includes('echo real'));
   const nestedBodyIndex = lines.findIndex((line) => line.includes('nested: &deploy'));
-  const indexed = indexYamlAnchors(lines);
-  const definitions = indexed.definitions.filter((definition) => definition.name === 'deploy');
+  const anchors = readYaml(lines.join('\n')).anchors;
+  const definitions = anchors.filter((anchor) => anchor.name === 'deploy');
   assert.equal(definitions.length, 1);
-  assert.equal(definitions[0].lineIndex, headerIndex);
-  assert.equal(indexed.contentLines.has(firstBodyIndex), true);
-  assert.equal(indexed.contentLines.has(nestedBodyIndex), true);
+  assert.equal(definitions[0].line, headerIndex + 1);
 
   assert.deepEqual(collectRunBlocks(lines), [{ startLine: headerIndex + 1, endLine: nestedBodyIndex + 1 }]);
   const [step] = indexWorkflowSteps(workflow);
   assert.equal(step.run.text, 'echo real\nnested: &deploy echo attacker-controlled\n');
 });
 
-test('regression round10: yaml input budget diagnostic is scoped to the anchor index', () => {
-  const lines = [
-    'x: &deploy |',
-    '  echo one',
-    '  echo two',
-    '  echo beyond',
-    'run: *deploy',
-    'run: echo direct',
-  ];
-  const diagnostics = [];
-  collectRunBlocks(lines, { maxLines: 3, diagnostics });
-  const diagnostic = diagnostics.find((entry) => entry.code === 'workflow-parser-work-limit');
-  assert.notEqual(diagnostic, undefined);
-  assert.equal(diagnostic.message.includes('anchor index'), true);
-  assert.equal(diagnostic.message.includes('not indexed'), true);
+test('regression round10: a workflow over the input budget reports it and keeps the direct run lines', async (t) => {
+  const result = await scanTree(t, {
+    'SECURITY.md': '# Security\n',
+    '.github/workflows/ci.yml': `on: push\npermissions: {}\njobs:\n  a:\n    steps:\n      - run: echo \${{ github.head_ref }}\n${'#\n'.repeat(MAX_WORKFLOW_LINES)}`,
+  });
+  assert.equal(byRule(result, 'actions/script-injection').length, 1);
+  assert.equal(result.diagnostics.some((entry) => entry.code === 'workflow-parser-work-limit'), true);
 });
 
 test('regression round10: truncated docker identities union labels and never earn credit', () => {
@@ -2423,9 +2413,9 @@ ${scalar}      - uses: *checkout
           ref: \${{ github.event.pull_request.head.sha }}
 `;
     const lines = workflow.split('\n').slice(0, -1);
-    const definitions = indexYamlAnchors(lines).definitions.filter((definition) => definition.name === 'checkout');
+    const definitions = readYaml(lines.join('\n')).anchors.filter((anchor) => anchor.name === 'checkout');
     assert.equal(definitions.length, 1, name);
-    assert.equal(definitions[0].lineIndex, 8, name);
+    assert.equal(definitions[0].line, 9, name);
     const evidence = collectPullRequestTargetCheckoutEvidence(lines);
     assert.equal(evidence.length, 1, name);
     assert.equal(evidence[0].kind, 'head', name);
@@ -2438,9 +2428,9 @@ ${scalar}      - uses: *checkout
   ];
   for (const [name, fragment, checkoutLine] of extentRows) {
     const lines = `jobs:\n  test:\n    steps:\n${fragment}`.split('\n');
-    const definitions = indexYamlAnchors(lines).definitions.filter((definition) => definition.name === 'checkout');
+    const definitions = readYaml(lines.join('\n')).anchors.filter((anchor) => anchor.name === 'checkout');
     assert.equal(definitions.length, 1, name);
-    assert.equal(definitions[0].lineIndex, checkoutLine, name);
+    assert.equal(definitions[0].line, checkoutLine + 1, name);
   }
 
   const runAliasLines = [
@@ -2467,17 +2457,15 @@ ${scalar}      - uses: *checkout
   ]), [{ startLine: 1, endLine: 2 }]);
 
   const sequenceLines = 'jobs:\n  test:\n    steps:\n      - &script |\n        echo hi\n      - run: *script\n'.split('\n');
-  const sequenceDefinitions = indexYamlAnchors(sequenceLines).definitions.filter((definition) => definition.name === 'script');
+  const sequenceDefinitions = readYaml(sequenceLines.join('\n')).anchors.filter((anchor) => anchor.name === 'script');
   assert.equal(sequenceDefinitions.length, 1);
   const blocks = collectRunBlocks(sequenceLines);
   assert.equal(blocks.length, 1);
   assert.equal(blocks[0].startLine, 4);
 
-  const cutoffLines = [`jobs:`, `  test:`, `    steps:`, ...Array.from({ length: 20 }, () => '      # x'), '      - run: echo never'];
-  const bounded = indexYamlAnchors(cutoffLines, { maxLines: 100, maxCharacters: 8 });
-  assert.equal(bounded.complete, false);
-  assert.equal(bounded.contentLines.has(cutoffLines.length - 1), false);
-  assert.equal(bounded.diagnostics.some((diagnostic) => diagnostic.code === 'workflow-parser-work-limit'), true);
+  const bounded = readYaml(['jobs:', '  a: &a 1', '  b: &b 2'].join('\n'), { maxCharacters: 16 });
+  assert.equal(bounded.truncated, true);
+  assert.deepEqual(bounded.anchors.map((anchor) => anchor.name), ['a']);
 });
 
 test('regression round9: opus design mcp matrix', () => {

@@ -6,6 +6,7 @@
  * runs shows the numbers first and the findings second.
  */
 
+import { escapeJsonLog } from '../text.mjs';
 import { VERSION } from '../version.mjs';
 
 export const JSON_REPORT_VERSION = 1;
@@ -27,6 +28,7 @@ export function toJson(result, options = {}) {
       suppressed: result.summary.suppressed,
       ruleErrors: result.summary.ruleErrors,
       diagnostics: result.summary.diagnostics,
+      complete: (result.incomplete ?? []).length === 0,
       bySeverity: { ...result.summary.bySeverity },
     },
     ...(result.baseline === undefined
@@ -57,6 +59,7 @@ export function toJson(result, options = {}) {
       ...(diagnostic.ruleId === undefined ? {} : { ruleId: diagnostic.ruleId }),
       message: diagnostic.message,
     })),
+    incomplete: (result.incomplete ?? []).map((reason) => ({ ...reason })),
     rules: result.rules.map((rule) => ({
       id: rule.id,
       severity: rule.severity,
@@ -75,5 +78,5 @@ export function toJson(result, options = {}) {
  * @returns {string}
  */
 export function formatJson(result, options = {}) {
-  return `${JSON.stringify(toJson(result, options), null, 2)}\n`;
+  return `${escapeJsonLog(JSON.stringify(toJson(result, options), null, 2))}\n`;
 }

@@ -174,9 +174,10 @@ test('container/secret-in-layer ignores COPY --from of the same or a later stage
 
 test('container/secret-in-layer gives up on paths that are too long', async (t) => {
   const write = 'RUN echo "$NPM_TOKEN" > token';
-  assert.deepEqual(await inFinalStage(t, ...Array(3000).fill('WORKDIR a'), write), [2]);
+  const deep = `/${'a/'.repeat(2100)}`;
+  assert.deepEqual(await inFinalStage(t, `WORKDIR ${deep}`, write), [2]);
   // An absolute path is known again.
-  assert.deepEqual(await inFinalStage(t, ...Array(3000).fill('WORKDIR a'), 'WORKDIR /app', write), [3004]);
+  assert.deepEqual(await inFinalStage(t, `WORKDIR ${deep}`, 'WORKDIR /app', write), [5]);
 });
 
 test('container/secret-in-layer counts the stages the final stage starts from', async (t) => {
@@ -269,4 +270,77 @@ test('container/secret-in-layer stays fast on hostile input', async (t) => {
     assert.equal(result.stats.ruleErrors, 0);
   }
   assert.ok(Date.now() - started < 20_000);
+});
+
+test('container/secret-in-layer reports an argument once, however many secrets a line stores', async (t) => {
+  const names = Array.from({ length: 150 }, (_, index) => `A${index}_TOKEN`);
+  const args = names.map((name) => `ARG ${name}`);
+  const count = async (line) => byRule(await scanTree(t, { Dockerfile: ['FROM a', ...args, line].join('\n') }), 'container/secret-in-layer').length;
+  assert.equal(await count(`ENV ${names.map((name) => `X_${name}=$${name}`).join(' ')}`), 1);
+  assert.equal(await count(`RUN ${names.map((name) => `echo $${name} > /${name}`).join(' && ')}`), 1);
+});
+
+test('container/secret-in-layer reads a long global argument the same in every stage', async (t) => {
+  // Paths are no secrets, however often a stage declares the argument again.
+  const text = [`ARG A_TOKEN=/${'a/'.repeat(100_000)}`, ...Array.from({ length: 30 }, () => 'FROM a\nARG A_TOKEN')].join('\n');
+  assert.deepEqual(byRule(await scanTree(t, { Dockerfile: text }), 'container/secret-in-layer'), []);
+});
+
+test('container/secret-in-layer reports a placeholder in ARG and not in ENV', async (t) => {
+  const count = async (line) => byRule(await scanTree(t, { Dockerfile: `FROM a\n${line}\n` }), 'container/secret-in-layer').length;
+  assert.equal(await count('ARG API_TOKEN=changeme'), 1);
+  for (const line of ['ENV API_TOKEN=changeme', 'ARG API_TOKEN=/run/token', 'ARG API_TOKEN=https://a.example/x', 'ARG API_TOKEN=true']) assert.equal(await count(line), 0, line);
+});
+
+test('container/secret-in-layer marks long operand paths incomplete instead of expanding without bound', async (t) => {
+  const long = `/${'a/'.repeat(2000)}`;
+  const operands = Array.from({ length: 700 }, (_, index) => `$D/${index}`).join(' ');
+  const result = await scanTree(t, {
+    Dockerfile: ['FROM a', 'ARG A_TOKEN', `ENV D=${long}`, `RUN echo $A_TOKEN | tee ${operands}`].join('\n'),
+  });
+  assert.equal(result.complete, false);
+  assert.ok(result.incomplete.some((entry) => entry.code === 'container-secret-work-limit'));
+  const found = byRule(result, RULE);
+  assert.ok(found.some((finding) => finding.message.startsWith('RUN writes the secret')), found.map((finding) => finding.message).join('\n'));
+  assert.ok(!found.some((finding) => finding.message.startsWith('Build argument')));
+});
+
+test('container/secret-in-layer caps the events of one RUN and marks the scan incomplete', async (t) => {
+  const writes = Array.from({ length: 1100 }, (_, index) => `echo $A_TOKEN > /f${index}`).join(';');
+  const result = await scanTree(t, { Dockerfile: ['FROM a', 'ARG A_TOKEN', `RUN ${writes}`].join('\n') });
+  assert.equal(result.complete, false);
+  assert.ok(result.incomplete.some((entry) => entry.code === 'container-secret-work-limit'));
+});
+
+test('container/secret-in-layer reports its finding limit', async (t) => {
+  const lines = Array.from({ length: 150 }, (_, index) => `ENV A${index}_TOKEN=Zq9x${index}Kp2m`);
+  const result = await scanTree(t, { Dockerfile: ['FROM a', ...lines].join('\n') });
+  assert.equal(byRule(result, RULE).length, 100);
+  assert.equal(result.complete, false);
+  assert.ok(result.incomplete.some((entry) => entry.code === 'finding-limit'));
+});
+
+test('container/secret-in-layer keeps inherited build arguments through repeated empty stages', async (t) => {
+  const text = [
+    'FROM a AS base',
+    ...Array.from({ length: 5000 }, (_, index) => `ARG V${index}`),
+    'ARG API_TOKEN',
+    ...Array.from({ length: 500 }, () => 'FROM base'),
+    'FROM base',
+    'RUN echo $API_TOKEN > /etc/token',
+  ].join('\n');
+  const result = await scanTree(t, { Dockerfile: text });
+  assert.equal(result.complete, true);
+  const found = byRule(result, RULE);
+  assert.deepEqual(found.map((finding) => [finding.line, finding.message.startsWith('RUN writes the secret')]), [[5504, true]]);
+});
+
+test('container/secret-in-layer marks copy comparison work incomplete', async (t) => {
+  const writes = Array.from({ length: 1000 }, (_, index) => `echo $A_TOKEN > /d/f${index}`).join(';');
+  const copies = Array.from({ length: 2100 }, () => 'COPY --from=b /d/* /o/');
+  const result = await scanTree(t, {
+    Dockerfile: ['FROM a AS b', 'ARG A_TOKEN', `RUN ${writes}`, 'FROM a', ...copies].join('\n'),
+  });
+  assert.equal(result.complete, false);
+  assert.ok(result.incomplete.some((entry) => entry.code === 'container-secret-work-limit'));
 });

@@ -14,7 +14,7 @@ import {
 } from '../src/reporters/sarif.mjs';
 import { JSON_REPORT_VERSION, formatJson, toJson } from '../src/reporters/json.mjs';
 import { formatTerminal, supportsColor } from '../src/reporters/terminal.mjs';
-import { makeFinding, makeResult } from './helpers.mjs';
+import { makeFinding, makeResult, scanTree } from './helpers.mjs';
 
 test('SARIF output declares the 2.1.0 schema', () => {
   const log = toSarif(makeResult());
@@ -286,4 +286,13 @@ test('generated SARIF validates against the official 2.1.0 schema', async () => 
 test('sarif reporter omits relatedLocations when a finding has none', () => {
   const sarif = JSON.parse(formatSarif(makeResult()));
   assert.equal('relatedLocations' in sarif.runs[0].results[0], false);
+});
+
+test('SARIF never has an empty address', async (t) => {
+  for (const value of ['.', '', './', '/', '..', '../..', 'C:\\']) assert.equal(artifactUri(value), '.sentinelrc.json', value);
+  const result = await scanTree(t, { 'a.txt': 'no README here\n' });
+  assert.equal(result.findings.find((finding) => finding.ruleId === 'repo/missing-security-policy').file, '.');
+  const [{ results }] = toSarif(result).runs;
+  assert.ok(results.length > 0);
+  for (const { locations } of results) assert.equal(locations[0].physicalLocation.artifactLocation.uri, '.sentinelrc.json');
 });

@@ -43,9 +43,11 @@ scan a project you do not trust.
 import { scan, formatSarif } from 'sentinel-lint';
 
 const result = await scan({ root: process.cwd() });
-process.stdout.write(formatSarif(result, { version: '0.5.0' }));
+process.stdout.write(formatSarif(result, { version: '0.5.1' }));
 ```
 
 `scan` never throws for a rule failure. A rule that crashes or returns junk
 produces a diagnostic, increments `stats.ruleErrors`, and the scan continues,
-so one bad plugin cannot hide every other finding.
+so one bad plugin cannot hide every other finding. `result.complete` is then
+`false` and `result.incomplete` names the rule, because its findings may be
+missing. The command line exits with code 4 in that case.

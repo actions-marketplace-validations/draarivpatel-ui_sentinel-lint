@@ -3,16 +3,23 @@
  *
  * Safety properties:
  *   - symbolic links are never followed, so a link to /etc or a browser
- *     profile cannot pull content into a scan;
+ *     profile cannot pull content into a scan. A link with the name of an
+ *     instruction file gets the text of its target only when the walk already
+ *     read that target inside the scan root;
  *   - every resolved path must stay inside the scan root;
+ *   - workflows, Dockerfiles, agent and MCP files are read before anything
+ *     else, so a file limit cannot hide them;
  *   - binary files and oversized files are skipped by default;
+ *   - whatever leaves the scan incomplete is a diagnostic with incomplete set;
  *   - traversal order and the final file list are sorted, which keeps rule
  *     output and golden tests stable.
  */
 
+import { isUtf8 } from 'node:buffer';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { matchesAnyGlob } from './globs.mjs';
+import { securitySurface } from './surfaces.mjs';
 
 export const DEFAULT_SKIP_DIRS = Object.freeze([
   '.git',
@@ -44,16 +51,81 @@ export const DEFAULT_SKIP_DIRS = Object.freeze([
 
 const SKIP_FILES = new Set(['.DS_Store', 'Thumbs.db']);
 
-function isBinary(buffer) {
-  const limit = Math.min(buffer.length, 8192);
-  for (let index = 0; index < limit; index += 1) {
-    if (buffer[index] === 0) return true;
-  }
-  return false;
+// Names such as build or dist are ordinary folders below .github/actions.
+const GITHUB_SKIP_DIRS = new Set(['.git', 'node_modules']);
+// Read early as well, or a file limit would report a policy that exists as missing.
+const POLICY_FILE = /^(?:\.github\/|docs\/)?security\.md$/i;
+const MAX_ENTRIES = 1_000_000;
+const SAMPLE_BYTES = 8192;
+
+function compareStrings(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function strictDescendant(root, candidate) {
-  return candidate === root || candidate.startsWith(root + path.sep);
+function stripBom(text) {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+function decodeUtf16(buffer, bigEndian) {
+  const even = buffer.subarray(0, buffer.length - (buffer.length % 2));
+  return stripBom((bigEndian ? Buffer.from(even).swap16() : even).toString('utf16le'));
+}
+
+/**
+ * Text of a file, or null for binary content. One NUL byte does not make a
+ * file binary: runners, shells and models still read the rest of it.
+ */
+function decodeText(buffer, isSurface) {
+  if (buffer.length >= 2) {
+    if (buffer[0] === 0xff && buffer[1] === 0xfe) return decodeUtf16(buffer, false);
+    if (buffer[0] === 0xfe && buffer[1] === 0xff) return decodeUtf16(buffer, true);
+  }
+  const limit = Math.min(buffer.length, SAMPLE_BYTES);
+  const nuls = [0, 0];
+  for (let index = 0; index < limit; index += 1) {
+    if (buffer[index] === 0) nuls[index % 2] += 1;
+  }
+  const total = nuls[0] + nuls[1];
+  if (total > 0) {
+    // UTF-16 without a mark: every second byte of plain text is NUL.
+    if (nuls[1] > limit * 0.35 && nuls[0] < limit * 0.05) return decodeUtf16(buffer, false);
+    if (nuls[0] > limit * 0.35 && nuls[1] < limit * 0.05) return decodeUtf16(buffer, true);
+    if (!isSurface && (total > limit * 0.1 || !isUtf8(buffer))) return null;
+  }
+  return stripBom(buffer.toString('utf8'));
+}
+
+function toPosix(relative) {
+  return relative.split(path.sep).join('/');
+}
+
+function inside(root, candidate) {
+  return candidate === root || candidate.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+}
+
+async function exists(candidate) {
+  try {
+    await fs.lstat(candidate);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The directory that paths are relative to. When the target is the .github
+ * folder or something below it, that is the folder around .github: the rules
+ * know workflows by their path in the repository. A repository that is itself
+ * named .github keeps its own root.
+ */
+async function reportRoot(location, isDirectory) {
+  const own = isDirectory ? location : path.dirname(location);
+  const segments = own.split(path.sep);
+  const index = segments.lastIndexOf('.github');
+  if (index <= 0) return own;
+  const github = segments.slice(0, index + 1).join(path.sep);
+  if ((await exists(path.join(github, '.git'))) || (await exists(path.join(github, '.github')))) return own;
+  return segments.slice(0, index).join(path.sep) || path.sep;
 }
 
 /**
@@ -70,19 +142,20 @@ function strictDescendant(root, candidate) {
  * @returns {Promise<{root: string, files: object[], diagnostics: object[], stats: object}>}
  */
 export async function walkRepository(root, options = {}) {
-  const resolvedTarget = await fs.realpath(path.resolve(root));
+  const requested = path.resolve(root);
+  const resolvedTarget = await fs.realpath(requested);
   const targetStat = await fs.stat(resolvedTarget);
   if (!targetStat.isDirectory() && !targetStat.isFile()) {
     throw new Error(`scan root is not a file or directory: ${root}`);
   }
 
-  const resolvedRoot = targetStat.isDirectory() ? resolvedTarget : path.dirname(resolvedTarget);
   const maxFileSize = options.maxFileSize ?? 1024 * 1024;
   const maxFiles = options.maxFiles ?? 20000;
   const maxDepth = options.maxDepth ?? 32;
   const include = options.include ?? [];
   const exclude = options.exclude ?? [];
-  const skipDirs = new Set([...DEFAULT_SKIP_DIRS, ...(options.skipDirs ?? [])]);
+  const extraSkipDirs = new Set(options.skipDirs ?? []);
+  const skipDirs = new Set([...DEFAULT_SKIP_DIRS, ...extraSkipDirs]);
 
   const files = [];
   const diagnostics = [];
@@ -98,58 +171,84 @@ export async function walkRepository(root, options = {}) {
     limitReached: false,
   };
 
-  if (targetStat.isFile()) {
-    const relative = path.basename(resolvedTarget);
-    stats.filesVisited = 1;
+  function notRead(code, message) {
+    diagnostics.push({ code, message, incomplete: true });
+  }
 
-    const excluded = matchesAnyGlob(relative, exclude);
-    const included = include.length === 0 || matchesAnyGlob(relative, include);
-    if (!excluded && included) {
-      if (targetStat.size > maxFileSize) {
-        stats.tooLargeSkipped = 1;
-      } else {
-        try {
-          const buffer = await fs.readFile(resolvedTarget);
-          if (isBinary(buffer)) {
-            stats.binarySkipped = 1;
-          } else {
-            let text = buffer.toString('utf8');
-            if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-            files.push({
-              path: relative,
-              absolutePath: resolvedTarget,
-              name: path.basename(resolvedTarget),
-              ext: path.extname(resolvedTarget).toLowerCase(),
-              size: targetStat.size,
-              text,
-            });
-          }
-        } catch (error) {
-          stats.unreadableSkipped = 1;
-          diagnostics.push({
-            code: 'unreadable-file',
-            message: `could not read ${relative}: ${error.code ?? error.message}`,
-          });
+  /**
+   * True for a path that was deleted after it was listed. It hides nothing. A
+   * name that is not valid UTF-8 cannot be opened either, and that file exists.
+   */
+  function vanished(error, relative) {
+    if (error.code !== 'ENOENT' || targetStat.isFile() || relative.includes('\ufffd')) return false;
+    diagnostics.push({ code: 'file-vanished', message: `${relative} was deleted during the scan` });
+    return true;
+  }
+
+  // Below .github a path has two spellings: from the repository root and from
+  // the directory that was asked for. A glob may use either of them.
+  let targetPrefix = '';
+  function matches(relative, globs) {
+    if (matchesAnyGlob(relative, globs)) return true;
+    return targetPrefix !== '' && relative.startsWith(targetPrefix) && matchesAnyGlob(relative.slice(targetPrefix.length), globs);
+  }
+  const isIncluded = (relative) => !matches(relative, exclude) && (include.length === 0 || matches(relative, include));
+
+  /** Read one file into the result. Returns false when nothing was added. */
+  async function load(relative, absolute, contentPath = absolute) {
+    const surface = securitySurface(relative);
+    try {
+      const { size } = await fs.stat(contentPath);
+      if (size > maxFileSize) {
+        stats.tooLargeSkipped += 1;
+        if (surface !== null) {
+          notRead('security-file-too-large', `${relative} was not read: ${size} bytes is more than maxFileSize (${maxFileSize})`);
         }
+        return false;
       }
-    } else {
-      stats.ignoredSkipped = 1;
+      const text = decodeText(await fs.readFile(contentPath), surface !== null);
+      if (text === null) {
+        stats.binarySkipped += 1;
+        return false;
+      }
+      const name = path.basename(absolute);
+      files.push({ path: relative, absolutePath: absolute, name, ext: path.extname(name).toLowerCase(), size, text });
+      return true;
+    } catch (error) {
+      if (vanished(error, relative)) return false;
+      stats.unreadableSkipped += 1;
+      notRead('unreadable-file', `could not read ${relative}: ${error.code ?? error.message}`);
+      return false;
     }
+  }
 
+  if (targetStat.isFile()) {
+    // Rules go by the name. Keep the one that was asked for, unless only the
+    // name behind a symbolic link is one that the rules know.
+    const asked = path.join(await fs.realpath(path.dirname(requested)), path.basename(requested));
+    const location = securitySurface(asked) === null && securitySurface(resolvedTarget) !== null ? resolvedTarget : asked;
+    const resolvedRoot = await reportRoot(location, false);
+    const relative = toPosix(path.relative(resolvedRoot, location));
+    if (relative.includes('/')) targetPrefix = relative.slice(0, relative.lastIndexOf('/') + 1);
+    stats.filesVisited = 1;
+    if (isIncluded(relative)) await load(relative, location, resolvedTarget);
+    else stats.ignoredSkipped = 1;
     stats.filesScanned = files.length;
     return { root: resolvedRoot, rootType: 'file', files, diagnostics, stats };
   }
 
-  const stack = [resolvedRoot];
-  let budget = maxFiles;
+  const resolvedRoot = await reportRoot(resolvedTarget, true);
+  if (resolvedRoot !== resolvedTarget) targetPrefix = `${toPosix(path.relative(resolvedRoot, resolvedTarget))}/`;
+  const candidates = [];
+  const links = [];
+  const stack = [{ directory: resolvedTarget, depth: 0 }];
+  let entryCount = 0;
 
   while (stack.length > 0) {
-    if (stats.limitReached) break;
-
-    const currentDir = stack.pop();
-    const depth = path.relative(resolvedRoot, currentDir).split(path.sep).filter(Boolean).length;
+    const { directory, depth } = stack.pop();
+    const relativeDirectory = toPosix(path.relative(resolvedRoot, directory));
     if (depth > maxDepth) {
-      diagnostics.push({ code: 'depth-limit', message: `skipped deep directory ${path.relative(resolvedRoot, currentDir)}` });
+      notRead('depth-limit', `skipped deep directory ${relativeDirectory}`);
       continue;
     }
 
@@ -157,52 +256,44 @@ export async function walkRepository(root, options = {}) {
 
     let entries;
     try {
-      entries = await fs.readdir(currentDir, { withFileTypes: true });
+      entries = await fs.readdir(directory, { withFileTypes: true });
     } catch (error) {
-      diagnostics.push({
-        code: 'unreadable-directory',
-        message: `could not read directory ${path.relative(resolvedRoot, currentDir) || '.'}: ${error.code ?? error.message}`,
-      });
+      if (depth > 0 && vanished(error, relativeDirectory)) continue;
+      notRead('unreadable-directory', `could not read directory ${relativeDirectory || '.'}: ${error.code ?? error.message}`);
       continue;
     }
 
-    entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+    entries.sort((left, right) => compareStrings(left.name, right.name));
+    entryCount += entries.length;
+    if (entryCount > MAX_ENTRIES) {
+      stats.limitReached = true;
+      notRead('entry-limit', `stopped listing after ${MAX_ENTRIES} directory entries`);
+      break;
+    }
 
+    const belowGithub = /(?:^|\/)\.github$/.test(relativeDirectory) || /(?:^|\/)\.github\//.test(relativeDirectory);
     for (const entry of entries) {
-      if (budget <= 0) {
-        stats.limitReached = true;
-        diagnostics.push({ code: 'file-limit', message: `stopped after ${maxFiles} files` });
-        break;
-      }
+      const absolute = path.join(directory, entry.name);
+      const relative = relativeDirectory === '' ? entry.name : `${relativeDirectory}/${entry.name}`;
 
-      const absolute = path.join(currentDir, entry.name);
-      const relative = path.relative(resolvedRoot, absolute).split(path.sep).join('/');
-
-      if (relative === '' || relative.startsWith('../')) {
-        diagnostics.push({ code: 'path-outside-root', message: 'refused to scan a path outside the scan root' });
-        continue;
-      }
-
-      if (!strictDescendant(resolvedRoot, path.resolve(absolute))) {
-        diagnostics.push({ code: 'path-outside-root', message: `refused to scan ${relative}` });
+      if (!inside(resolvedRoot, path.resolve(absolute))) {
+        notRead('path-outside-root', `refused to scan ${relative}`);
         continue;
       }
 
       if (entry.isSymbolicLink()) {
         stats.symlinkSkipped += 1;
+        if (securitySurface(relative) !== null && isIncluded(relative)) links.push({ relative, absolute });
         continue;
       }
 
       if (entry.isDirectory()) {
-        if (skipDirs.has(entry.name)) {
+        const skipped = belowGithub ? GITHUB_SKIP_DIRS.has(entry.name) || extraSkipDirs.has(entry.name) : skipDirs.has(entry.name);
+        if (skipped || matches(relative, exclude) || matches(`${relative}/__probe__`, exclude)) {
           stats.ignoredSkipped += 1;
           continue;
         }
-        if (matchesAnyGlob(relative, exclude) || matchesAnyGlob(`${relative}/__probe__`, exclude)) {
-          stats.ignoredSkipped += 1;
-          continue;
-        }
-        stack.push(absolute);
+        stack.push({ directory: absolute, depth: depth + 1 });
         continue;
       }
 
@@ -210,60 +301,49 @@ export async function walkRepository(root, options = {}) {
       if (SKIP_FILES.has(entry.name)) continue;
 
       stats.filesVisited += 1;
-
-      if (matchesAnyGlob(relative, exclude)) {
+      if (!isIncluded(relative)) {
         stats.ignoredSkipped += 1;
         continue;
       }
-      if (include.length > 0 && !matchesAnyGlob(relative, include)) {
-        stats.ignoredSkipped += 1;
-        continue;
-      }
-
-      let fileStat;
-      try {
-        fileStat = await fs.stat(absolute);
-      } catch (error) {
-        stats.unreadableSkipped += 1;
-        diagnostics.push({ code: 'unreadable-file', message: `could not stat ${relative}: ${error.code ?? error.message}` });
-        continue;
-      }
-
-      if (fileStat.size > maxFileSize) {
-        stats.tooLargeSkipped += 1;
-        continue;
-      }
-
-      let buffer;
-      try {
-        buffer = await fs.readFile(absolute);
-      } catch (error) {
-        stats.unreadableSkipped += 1;
-        diagnostics.push({ code: 'unreadable-file', message: `could not read ${relative}: ${error.code ?? error.message}` });
-        continue;
-      }
-
-      if (isBinary(buffer)) {
-        stats.binarySkipped += 1;
-        continue;
-      }
-
-      let text = buffer.toString('utf8');
-      if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-
-      budget -= 1;
-      files.push({
-        path: relative,
-        absolutePath: absolute,
-        name: entry.name,
-        ext: path.extname(entry.name).toLowerCase(),
-        size: fileStat.size,
-        text,
-      });
+      candidates.push({ relative, absolute, first: securitySurface(relative) !== null || POLICY_FILE.test(relative) });
     }
   }
 
-  files.sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
+  candidates.sort((left, right) => Number(right.first) - Number(left.first) || compareStrings(left.relative, right.relative));
+  let budget = maxFiles;
+  for (let index = 0; index < candidates.length; index += 1) {
+    if (budget <= 0) {
+      stats.limitReached = true;
+      notRead('file-limit', `stopped after ${maxFiles} files; ${candidates.length - index} files were not read`);
+      break;
+    }
+    if (await load(candidates[index].relative, candidates[index].absolute)) budget -= 1;
+  }
+
+  if (links.length > 0) {
+    const read = new Map(files.map((file) => [file.absolutePath, file]));
+    for (const { relative, absolute } of links.sort((left, right) => compareStrings(left.relative, right.relative))) {
+      let target;
+      try {
+        target = await fs.realpath(absolute);
+      } catch {
+        // No program can read a dangling link, so nothing is missing.
+        diagnostics.push({ code: 'dangling-link', message: `${relative} is a symbolic link to a missing file` });
+        continue;
+      }
+      const file = read.get(target);
+      if (file !== undefined) {
+        if (securitySurface(file.path) === securitySurface(relative)) continue;
+        const name = path.basename(absolute);
+        files.push({ ...file, path: relative, absolutePath: absolute, name, ext: path.extname(name).toLowerCase(), linkTarget: file.path });
+        continue;
+      }
+      if (inside(resolvedRoot, target) && !isIncluded(toPosix(path.relative(resolvedRoot, target)))) continue;
+      notRead('security-file-link', `${relative} is a symbolic link to a file that this scan did not read`);
+    }
+  }
+
+  files.sort((left, right) => compareStrings(left.path, right.path));
   stats.filesScanned = files.length;
 
   return { root: resolvedRoot, rootType: 'directory', files, diagnostics, stats };

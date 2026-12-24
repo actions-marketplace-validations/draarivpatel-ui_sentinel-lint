@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { byRule, scanTree } from './helpers.mjs';
-import { analyzeWorkflowPermissions, collectShellUnits, collectRunBlocks } from '../src/rules/actions.mjs';
+import { analyzeWorkflowPermissions } from '../src/rules/actions.mjs';
+import { collectShellUnits } from '../src/rules/run-script.mjs';
 
 const WORKFLOW = '.github/workflows/ci.yml';
 const PINNED = '0123456789abcdef0123456789abcdef01234567';
@@ -292,9 +293,7 @@ test('actions/env-file-injection handles CRLF workflow input', async (t) => {
 });
 
 test('collectShellUnits keeps heredoc bodies with the opening command', () => {
-  const lines = ['jobs:', '  test:', '    steps:', '      - run: |', '          cat <<EOF >> "$GITHUB_ENV"', '          A=1', '          EOF'];
-  const blocks = collectRunBlocks(lines);
-  const units = collectShellUnits(lines, blocks[0]);
+  const units = collectShellUnits('cat <<EOF >> "$GITHUB_ENV"\nA=1\nEOF\n');
   assert.equal(units.length, 1);
   assert.match(units[0].text, /A=1/);
 });

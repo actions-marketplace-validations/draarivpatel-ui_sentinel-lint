@@ -11,6 +11,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { escapeJsonLog } from '../text.mjs';
 import { VERSION } from '../version.mjs';
 
 export const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
@@ -31,6 +32,9 @@ const SECURITY_SEVERITY = Object.freeze({
   critical: '9.0',
 });
 
+// SARIF needs a file, also for a finding about the whole repository.
+const REPOSITORY_URI = '.sentinelrc.json';
+
 /**
  * Encode a repository relative path as an artifact URI.
  * Spaces become %20 and backslashes become forward slashes.
@@ -38,7 +42,8 @@ const SECURITY_SEVERITY = Object.freeze({
  * The result is always relative: a drive letter, a leading slash and any
  * parent directory segments are removed, so a malformed or hostile finding
  * cannot publish an absolute host path into a SARIF log that gets attached
- * to a code scanning alert.
+ * to a code scanning alert. It is never empty: a finding about the repository
+ * itself gets the address of the configuration file.
  * @param {string} filePath
  * @returns {string}
  */
@@ -47,11 +52,12 @@ export function artifactUri(filePath) {
     .replace(/\\/g, '/')
     .replace(/^[A-Za-z]:/, '')
     .replace(/^\/+/, '');
-  return normalized
+  const uri = normalized
     .split('/')
     .filter((segment) => segment !== '' && segment !== '.' && segment !== '..')
     .map((segment) => encodeURIComponent(segment))
     .join('/');
+  return uri === '' ? REPOSITORY_URI : uri;
 }
 
 /**
@@ -116,10 +122,15 @@ function sarifRule(rule) {
   return descriptor;
 }
 
+/** Viewers turn "[text](target)" in a message into a link. */
+function messageText(text) {
+  return String(text).replace(/\]\(/g, '] (');
+}
+
 function sarifLocation(file, line, column, endLine, endColumn) {
   return {
     physicalLocation: {
-      artifactLocation: { uri: artifactUri(file ?? '.sentinelrc.json') },
+      artifactLocation: { uri: artifactUri(file ?? '.') },
       region: {
         startLine: line,
         startColumn: column,
@@ -135,7 +146,7 @@ function sarifResult(finding, ruleIndex) {
   const relatedLocations = (finding.related ?? []).map((entry, index) => ({
     id: index + 1,
     ...sarifLocation(entry.file, entry.line, entry.column, entry.endLine, entry.endColumn),
-    message: { text: entry.message },
+    message: { text: messageText(entry.message) },
     ...(entry.kind === undefined ? {} : { properties: { kind: entry.kind } }),
   }));
 
@@ -143,7 +154,7 @@ function sarifResult(finding, ruleIndex) {
     ruleId: finding.ruleId,
     ...(ruleIndex === undefined ? {} : { ruleIndex }),
     level: LEVEL_BY_SEVERITY[finding.severity] ?? 'warning',
-    message: { text: finding.message },
+    message: { text: messageText(finding.message) },
     ...(finding.baselineState === undefined ? {} : { baselineState: finding.baselineState }),
     locations: [location],
     ...(relatedLocations.length === 0 ? {} : { relatedLocations }),
@@ -171,9 +182,11 @@ export function toSarif(result, options = {}) {
   const rules = [...result.rules].sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
   const indexById = new Map(rules.map((rule, index) => [rule.id, index]));
 
+  const incomplete = result.incomplete ?? [];
+  const missing = new Set(incomplete.map((reason) => `${reason.code}|${reason.message}`));
   const notifications = result.diagnostics.map((diagnostic) => ({
-    level: 'warning',
-    message: { text: diagnostic.message },
+    level: missing.has(`${diagnostic.code}|${diagnostic.message}`) ? 'error' : 'warning',
+    message: { text: messageText(diagnostic.message) },
     descriptor: { id: diagnostic.code },
     properties: { ...(diagnostic.ruleId === undefined ? {} : { ruleId: diagnostic.ruleId }) },
   }));
@@ -193,11 +206,12 @@ export function toSarif(result, options = {}) {
         },
         invocations: [
           {
-            executionSuccessful: result.stats.ruleErrors === 0,
+            executionSuccessful: result.stats.ruleErrors === 0 && incomplete.length === 0,
             endTimeUtc: new Date(0).toISOString(),
             toolExecutionNotifications: notifications,
             properties: {
               filesScanned: result.summary.filesScanned,
+              complete: incomplete.length === 0,
               suppressed: result.summary.suppressed,
             },
           },
@@ -228,5 +242,5 @@ export function toSarif(result, options = {}) {
  * @returns {string}
  */
 export function formatSarif(result, options = {}) {
-  return `${JSON.stringify(toSarif(result, options), null, 2)}\n`;
+  return `${escapeJsonLog(JSON.stringify(toSarif(result, options), null, 2))}\n`;
 }

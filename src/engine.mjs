@@ -10,10 +10,31 @@ import path from 'node:path';
 import { DEFAULT_CONFIG } from './config.mjs';
 import { matchesAnyGlob } from './globs.mjs';
 import { buildIgnoreMap, hasIgnoreMarkers } from './ignore.mjs';
+import { withLimits } from './limits.mjs';
 import { loadBuiltinRules } from './rules/index.mjs';
+import { endWorkflowScan, startWorkflowScan } from './rules/workflow-steps.mjs';
 import { walkRepository } from './walk.mjs';
 
 const MAX_DIAGNOSTICS = 100;
+const MAX_INCOMPLETE_REASONS = 100;
+// Diagnostics after which a finding may be missing. Every one of them keeps
+// the scan from counting as a pass.
+const INCOMPLETE_CODES = new Set([
+  'rule-error',
+  'rule-match-error',
+  'invalid-finding',
+  'workflow-parser-work-limit',
+  'shell-parser-work-limit',
+  'shell-parser-depth-limit',
+  'shell-parser-unread',
+  'shell-parser-ambiguous',
+  'mcp-server-analysis-error',
+  'json-depth-limit',
+  'yaml-work-limit',
+  'call-scan-work-limit',
+  'container-secret-work-limit',
+  'finding-limit',
+]);
 const MAX_RELATED_EVIDENCE_PER_FINDING = 64;
 const MAX_RELATED_EVIDENCE_PER_SCAN = 512;
 const RELATED_KIND_PATTERN = /^[a-z0-9/-]+$/;
@@ -106,14 +127,22 @@ export async function scan(options = {}) {
   });
 
   const { rules: enabledRules, diagnostics: ruleDiagnostics } = resolveRules(inputRules, config);
-  const diagnostics = [...walked.diagnostics, ...ruleDiagnostics];
+  const diagnostics = [...walked.diagnostics.map(({ incomplete: _missing, ...entry }) => entry), ...ruleDiagnostics].slice(0, MAX_DIAGNOSTICS);
   const diagnosticKeys = new Set(diagnostics.map((entry) => `${entry.code}|${entry.ruleId ?? ''}|${entry.message}`));
-  let truncatedDiagnostics = 0;
+  let truncatedDiagnostics = walked.diagnostics.length + ruleDiagnostics.length - diagnostics.length;
+  const incomplete = [];
+  for (const entry of walked.diagnostics) noteIncomplete(entry);
+
+  function noteIncomplete({ incomplete: missing, ...entry }) {
+    if (missing !== true && !INCOMPLETE_CODES.has(entry.code)) return;
+    if (incomplete.length < MAX_INCOMPLETE_REASONS) incomplete.push(entry);
+  }
 
   function pushDiagnostic(entry) {
     const key = `${entry.code}|${entry.ruleId ?? ''}|${entry.message}`;
     if (diagnosticKeys.has(key)) return;
     diagnosticKeys.add(key);
+    noteIncomplete(entry);
     if (diagnostics.length >= MAX_DIAGNOSTICS) {
       truncatedDiagnostics += 1;
       return;
@@ -135,6 +164,8 @@ export async function scan(options = {}) {
   const findingKeys = new Set();
   const stats = { suppressed: 0, ruleErrors: 0 };
   let scanRelatedEvidenceCount = 0;
+  // Limits that a shared reader reached, for the case that no rule reports them.
+  const readerLimits = new Map();
 
   function linesFor(file) {
     let lines = linesCache.get(file.path);
@@ -391,7 +422,8 @@ export async function scan(options = {}) {
 
     let returned;
     try {
-      returned = rule.check(ctx);
+      const note = (code, message) => readerLimits.set(`${code}|${ctx.path}`, { code, path: ctx.path, message });
+      returned = withLimits(note, () => rule.check(ctx));
     } catch (error) {
       stats.ruleErrors += 1;
       pushDiagnostic({
@@ -418,6 +450,7 @@ export async function scan(options = {}) {
     }
   }
 
+  startWorkflowScan();
   for (const rule of enabledRules) {
     if (rule.scope === 'repo') {
       if (walked.rootType === 'file') continue;
@@ -475,6 +508,13 @@ export async function scan(options = {}) {
     }
   }
 
+  endWorkflowScan();
+
+  for (const { code, path: file, message } of readerLimits.values()) {
+    const known = incomplete.some((entry) => entry.code === code && (file === null || entry.message.startsWith(`${file}: `)));
+    if (!known) pushDiagnostic({ code, message: file === null ? message : `${file}: ${message}` });
+  }
+
   findings.sort((left, right) => {
     const byFile = compareStrings(left.file ?? '', right.file ?? '');
     if (byFile !== 0) return byFile;
@@ -494,6 +534,8 @@ export async function scan(options = {}) {
     findings,
     diagnostics,
     diagnosticsTruncated: truncatedDiagnostics,
+    complete: incomplete.length === 0,
+    incomplete,
     stats: { ...walked.stats, ...stats },
     summary: {
       filesScanned: walked.stats.filesScanned,
@@ -501,6 +543,7 @@ export async function scan(options = {}) {
       suppressed: stats.suppressed,
       ruleErrors: stats.ruleErrors,
       diagnostics: diagnostics.length,
+      complete: incomplete.length === 0,
       bySeverity,
       durationMs: Date.now() - startedAt,
     },

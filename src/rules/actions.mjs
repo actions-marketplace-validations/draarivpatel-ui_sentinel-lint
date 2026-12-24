@@ -1,32 +1,25 @@
 /**
  * Adapter: GitHub Actions workflow files.
  *
- * Workflow YAML is intentionally read line by line instead of through a full
- * YAML parser. Every rule here only needs indentation, keys and scalar values,
- * and a line based reader degrades gracefully on the partially malformed
- * workflows that real repositories contain.
+ * Every rule here works on the shared workflow model, which reads YAML and
+ * GitHub expressions once. A rule compares keys, values and context paths and
+ * never the way they were spelled. The reader keeps going after a syntax
+ * error, so a partially malformed workflow is still checked.
  */
 
 import { defineRule } from '../rule-api.mjs';
 import { analyzeShellTaint } from './expression-taint.mjs';
-import {
-  collectPermissionEntries,
-  collectPullRequestTargetTriggers,
-  findYamlScalarBlockEnd,
-  indexWorkflowSteps,
-  indexYamlAnchors,
-  lookupYamlAnchor,
-  posixShellScope,
-  sourcePositionAt,
-} from './workflow-steps.mjs';
+import { describeExpression, findExpressions } from './expressions.mjs';
+import { collectShellUnits, scriptLines } from './run-script.mjs';
+import { mapEntries, resolveNode, scalarNode as yamlScalarNode, scalarOffset } from './yaml-reader.mjs';
+import { describeScript, posixShellScope, readWorkflow, reportWorkflowDiagnostics, sourcePositionAt } from './workflow-steps.mjs';
 
 const WORKFLOW_GLOBS = [
   '.github/workflows/*.yml',
   '.github/workflows/*.yaml',
+  // Without a slash a glob matches in every directory.
   'action.yml',
   'action.yaml',
-  '.github/actions/*/action.yml',
-  '.github/actions/*/action.yaml',
 ];
 const REPOSITORY_WORKFLOW_GLOBS = ['.github/workflows/*.yml', '.github/workflows/*.yaml'];
 const DOCS = 'docs/rules.md#';
@@ -48,165 +41,16 @@ function isCommentLine(line) {
   return /^\s*#/.test(line);
 }
 
-// A mapping key spelled run, "run" or 'run', with optional whitespace before
-// the colon. YAML permits all of those spellings and GitHub resolves them to
-// the same step field.
-const RUN_KEY_RE = /^([ \t]*)(?:-[ \t]+)?(?:(['"])run\2|run)[ \t]*:[ \t]*(.*)$/;
-
 /**
- * Drop YAML node decorations such as anchors and tags from a scalar value.
- * @param {string} value
- * @returns {string}
+ * Source line ranges of every `run:` script. An alias reports the lines of the
+ * anchored script it stands for.
  */
-function stripNodeProperties(value) {
-  let rest = stripYamlComment(String(value)).trim();
-  for (;;) {
-    const match = /^(?:&[A-Za-z0-9_-]+|![^\s]+)[ \t]+/.exec(rest);
-    if (match === null) return rest;
-    rest = rest.slice(match[0].length);
-  }
-}
-
-/**
- * True when a scalar value starts a literal or folded block scalar.
- * @param {string} rest
- * @returns {boolean}
- */
-function isBlockIndicator(rest) {
-  return /^[|>][-+0-9]*[ \t]*(?:#.*)?$/.test(rest);
-}
-
-/**
- * Last zero-based line index that still belongs to the indented block that
- * starts after `startIndex`.
- */
-function findBlockEnd(lines, startIndex, baseIndent) {
-  return findYamlScalarBlockEnd(lines, startIndex, baseIndent);
-}
-
-function runKeyIndent(line) {
-  const prefix = /^[ \t]*(?:-[ \t]+)?/.exec(line);
-  return prefix === null ? 0 : prefix[0].length;
-}
-
-/**
- * Anchors whose value is expected to be a script. Aliases such as
- * "run: *deploy" are resolved by YAML before the runner sees the workflow,
- * so the anchored text must be scanned as if it appeared inline.
- */
-function collectAnchoredBlocks(lines, options = {}) {
-  const anchors = new Map();
-  const indexed = indexYamlAnchors(lines, options);
-  for (const anchored of indexed.definitions) {
-    const index = anchored.lineIndex;
-    const line = lines[index];
-    const after = line.slice(anchored.afterStart);
-    const rest = stripNodeProperties(after);
-    const baseIndent = anchored.scalarBaseIndent ?? leadingIndent(line);
-    let record = null;
-    if (isBlockIndicator(rest)) {
-      const end = findBlockEnd(lines, index, baseIndent);
-      if (end > index) record = { startLine: index + 1, endLine: end + 1 };
-    } else if (rest === '' || rest.startsWith('#')) {
-      const end = findBlockEnd(lines, index, baseIndent);
-      if (end > index) record = { startLine: index + 2, endLine: end + 1 };
-    } else {
-      record = { startLine: index + 1, endLine: index + 1 };
-    }
-    if (record === null) continue;
-    record.lineIndex = index;
-    if (!anchors.has(anchored.name)) anchors.set(anchored.name, []);
-    anchors.get(anchored.name).push(record);
-  }
-  return { byName: anchors, diagnostics: indexed.diagnostics };
-}
-
-/**
- * Return the inclusive 1-based line ranges that hold `run:` script content.
- *
- * Quoted keys, whitespace before the colon, plain multiline scalars and
- * aliases are all valid YAML that GitHub executes, so they are collected the
- * same way as the common block scalar form.
- */
-export function collectRunBlocks(lines, options = {}) {
-  const anchors = collectAnchoredBlocks(lines, options);
-  if (Array.isArray(options.diagnostics)) {
-    for (const diagnostic of anchors.diagnostics) {
-      if (!options.diagnostics.some((entry) => entry.code === diagnostic.code)) options.diagnostics.push(diagnostic);
-    }
-  }
-  const blocks = [];
-  for (let index = 0; index < lines.length; index += 1) {
-    const match = RUN_KEY_RE.exec(lines[index]);
-    if (match === null) continue;
-    const baseIndent = runKeyIndent(lines[index]);
-    const rest = stripNodeProperties(match[3] ?? '');
-
-    if (isBlockIndicator(rest)) {
-      const end = findBlockEnd(lines, index, baseIndent);
-      blocks.push({ startLine: index + 1, endLine: end + 1 });
-      index = end;
-      continue;
-    }
-
-    if (rest === '' || rest.startsWith('#')) {
-      // A plain multiline scalar: the script begins on the next line.
-      const end = findBlockEnd(lines, index, baseIndent);
-      if (end > index) {
-        blocks.push({ startLine: index + 1, endLine: end + 1 });
-        index = end;
-      }
-      continue;
-    }
-
-    const alias = /^\*([A-Za-z0-9_-]+)$/.exec(rest);
-    if (alias !== null) {
-      const anchored = lookupYamlAnchor(anchors, alias[1], index);
-      if (anchored !== undefined) {
-        blocks.push({ startLine: anchored.startLine, endLine: anchored.endLine });
-        continue;
-      }
-    }
-
-    blocks.push({ startLine: index + 1, endLine: index + 1 });
-  }
-  return blocks;
-}
-
-/**
- * True when a line is a mapping key plus YAML node decorations whose value
- * is a literal or folded block indicator, for example "run: |" or
- * "x-script: &deploy >-". Such a line is metadata, not executable script.
- */
-function isIndicatorLine(line) {
-  const key = /^[ \t]*(?:-[ \t]+)?(?:[^:#]+:[ \t]*)?/.exec(line);
-  const rest = key === null ? line : line.slice(key[0].length);
-  return isBlockIndicator(stripNodeProperties(rest));
-}
-
-/**
- * First line inside a block that holds executable script text. An indicator
- * line is skipped so a "${{ ... }}" inside a trailing comment there is not
- * reported as an injection.
- */
-function blockContentStart(lines, block) {
-  const line = lines[block.startLine - 1] ?? '';
-  return isIndicatorLine(line) ? block.startLine + 1 : block.startLine;
-}
-
-/**
- * 1-based line and column of a character offset inside a block of text.
- */
-function positionIn(text, offset) {
-  let line = 1;
-  let lineStart = 0;
-  for (let index = 0; index < offset; index += 1) {
-    if (text.charCodeAt(index) === 10) {
-      line += 1;
-      lineStart = index + 1;
-    }
-  }
-  return { line, column: offset - lineStart + 1 };
+export function collectRunBlocks(input) {
+  const { runs, yaml } = readWorkflow(input);
+  return runs.map(({ entry, node, alias }) => ({
+    startLine: yaml.position(alias ? node.start : entry.key.start).line,
+    endLine: yaml.position(node.end).line,
+  }));
 }
 
 /**
@@ -214,16 +58,39 @@ function positionIn(text, offset) {
  * control. These values must never be interpolated into a shell script.
  */
 export function isUntrustedExpression(expression) {
-  const compact = String(expression).replace(/\s+/g, '');
-  if (/\bgithub\.head_ref\b/.test(compact)) return true;
-  if (/\bgithub\.event\.inputs\b/.test(compact)) return true;
-  if (/\bgithub\.event\.client_payload\b/.test(compact)) return true;
-  if (/\bgithub\.event\.[A-Za-z0-9_.\[\]*-]*\.(?:title|body|message|email|page_name|head_branch)\b/.test(compact)) {
-    return true;
+  return describeExpression(expression).untrusted;
+}
+
+/**
+ * Every script in the file with the env scope it runs in. A script that is
+ * reached through several aliases is listed once per step.
+ */
+function scriptsOf(model) {
+  const scripts = [];
+  const owned = new Set();
+  for (const step of model.steps) {
+    for (const node of step.runNodes) {
+      owned.add(node);
+      scripts.push({ node, scope: step.scope });
+    }
   }
-  if (/\bgithub\.event\.[A-Za-z0-9_.\[\]*-]*\.head\.(?:ref|label)\b/.test(compact)) return true;
-  if (/(?:^|[^\w.])inputs\.[A-Za-z0-9_-]+/.test(compact)) return true;
-  return false;
+  for (const run of model.runs) {
+    if (!owned.has(run.node)) scripts.push({ node: run.node, scope: model.scope });
+  }
+  return scripts;
+}
+
+/** Untrusted expressions of one script, without those in harmless comments. */
+function untrustedExpressions(node, scope) {
+  const found = describeScript(node, scope).filter((expression) => expression.described.untrusted);
+  if (found.length === 0) return found;
+  node.lines ??= scriptLines(node.value);
+  let cursor = 0;
+  return found.filter((expression) => {
+    while (cursor + 1 < node.lines.length && node.lines[cursor + 1].start <= expression.start) cursor += 1;
+    // Text with a line break in it ends the comment and runs what follows.
+    return !node.lines[cursor].comment || expression.described.multiline;
+  });
 }
 
 const scriptInjection = defineRule({
@@ -238,47 +105,26 @@ const scriptInjection = defineRule({
   fix: 'Put the value in an env: variable and reference the shell variable ("$TITLE"), which the shell treats as data. Never place ${{ github.event... }} directly in run:.',
   appliesTo: WORKFLOW_GLOBS,
   check(ctx) {
-    const lines = workflowLines(ctx.text);
-    const yamlDiagnostics = [];
-    const blocks = collectRunBlocks(lines, { diagnostics: yamlDiagnostics });
-    for (const diagnostic of yamlDiagnostics) ctx.diagnostic?.(diagnostic.code, diagnostic.message);
-    if (blocks.length === 0) return [];
-
+    const model = readWorkflow(ctx.text);
+    reportWorkflowDiagnostics(ctx, model);
     const findings = [];
-    for (const block of blocks) {
-      const contentStart = blockContentStart(lines, block);
-      if (contentStart > block.endLine) continue;
-      const blockLines = lines.slice(contentStart - 1, block.endLine);
-      const text = blockLines.join('\n');
-      // Joined text lets an expression span lines inside a block scalar,
-      // which GitHub accepts and a per line regex would miss.
-      const regex = /\$\{\{\s*([\s\S]*?)\s*\}\}/g;
-      let match = regex.exec(text);
-      while (match !== null) {
-        const position = positionIn(text, match.index);
-        const lineText = blockLines[position.line - 1] ?? '';
-        if (isCommentLine(lineText)) {
-          match = regex.exec(text);
-          continue;
-        }
-        const expression = match[1];
-        if (isUntrustedExpression(expression)) {
-          const snippet =
-            expression.length > 70 ? `${expression.slice(0, 70)}...` : expression;
-          findings.push({
-            line: contentStart + position.line - 1,
-            column: position.column,
-            message: `Untrusted expression "\${{ ${snippet} }}" is interpolated directly into a shell script. Assign it to env: and use the shell variable instead.`,
-          });
-        }
-        match = regex.exec(text);
+    const seen = new Set();
+    for (const { node, scope } of scriptsOf(model)) {
+      for (const found of untrustedExpressions(node, scope)) {
+        const offset = scalarOffset(node, found.start);
+        if (seen.has(offset)) continue;
+        seen.add(offset);
+        const expression = found.text.trim();
+        const snippet = expression.length > 70 ? `${expression.slice(0, 70)}...` : expression;
+        findings.push({
+          ...model.yaml.position(offset),
+          message: `Untrusted expression "\${{ ${snippet} }}" is interpolated directly into a shell script. Assign it to env: and use the shell variable instead.`,
+        });
       }
     }
     return findings;
   },
 });
-
-const GITHUB_SCRIPT_RE = /^actions\/github-script(?:@|$)/i;
 
 const githubScriptInjection = defineRule({
   id: 'actions/github-script-injection',
@@ -293,23 +139,20 @@ const githubScriptInjection = defineRule({
   fix: 'Read the value at runtime from the event payload (context.payload.comment.body), or assign it to env: on the step and read it with process.env.NAME. Never place ${{ github.event... }} directly in script:.',
   appliesTo: WORKFLOW_GLOBS,
   check(ctx) {
-    const steps = indexWorkflowSteps(ctx.text);
-    for (const diagnostic of steps.diagnostics ?? []) {
-      ctx.diagnostic?.(diagnostic.code, diagnostic.message);
-    }
+    const model = readWorkflow(ctx.text);
+    reportWorkflowDiagnostics(ctx, model);
     const findings = [];
-    for (const step of steps) {
-      if (typeof step.uses !== 'string' || !GITHUB_SCRIPT_RE.test(step.uses)) continue;
-      for (const input of step.with) {
-        // The runner matches action input names without regard to case.
-        if (input.name.toLowerCase() !== 'script') continue;
-        for (const expression of input.expressions) {
-          if (!isUntrustedExpression(expression.text)) continue;
-          const text = expression.text.trim();
+    const seen = new Set();
+    for (const step of model.steps) {
+      for (const node of step.githubScripts) {
+        for (const found of describeScript(node, step.scope)) {
+          const offset = scalarOffset(node, found.start);
+          if (!found.described.untrusted || seen.has(offset)) continue;
+          seen.add(offset);
+          const text = found.text.trim();
           const snippet = text.length > 70 ? `${text.slice(0, 70)}...` : text;
           findings.push({
-            line: expression.line,
-            column: expression.column,
+            ...model.yaml.position(offset),
             message: `Untrusted expression "\${{ ${snippet} }}" is interpolated directly into JavaScript run by actions/github-script. Read it from context.payload, or assign it to env: and use process.env instead.`,
           });
         }
@@ -332,30 +175,37 @@ const expressionDataflow = defineRule({
   fix: 'Use the env variable only as a double-quoted data argument, or pass it to a non-shell API. Never use it as a command or feed it to eval, source or shell -c.',
   appliesTo: WORKFLOW_GLOBS,
   check(ctx) {
-    const steps = indexWorkflowSteps(ctx.text);
-    for (const diagnostic of steps.diagnostics ?? []) {
-      ctx.diagnostic?.(diagnostic.code, diagnostic.message);
-    }
+    const model = readWorkflow(ctx.text);
+    reportWorkflowDiagnostics(ctx, model);
     const findings = [];
+    const analyzed = new Set();
 
-    for (const step of steps) {
+    for (const step of model.steps) {
       if (step.run === null || step.duplicateRun || step.duplicateEnv) continue;
-      if (!posixShellScope(step).posix) continue;
+      const { shell, posix, explicit } = posixShellScope(step);
+      if (!posix) continue;
 
       const tainted = [];
       const seenNames = new Set();
       for (const entry of step.env) {
         if (seenNames.has(entry.name)) continue;
-        if (!entry.expressions.some((expression) => isUntrustedExpression(expression.text))) continue;
+        if (!step.scope.get(entry.name.toLowerCase())?.untrusted) continue;
         seenNames.add(entry.name);
         tainted.push(entry);
       }
       if (tainted.length === 0) continue;
+      // GitHub runs a step without a shell setting in sh when the job has a container.
+      const shellName = shell ?? (explicit || step.inContainer ? 'sh' : 'bash');
+      // The same anchored script with the same env and shell gives the same answer.
+      const key = `${step.run.node.start}|${shellName}|${tainted.map((entry) => `${entry.name}@${entry.line}:${entry.column}`).join('|')}`;
+      if (analyzed.has(key)) continue;
+      analyzed.add(key);
 
-      const source = { text: step.run.text, parts: step.run.parts, segments: step.run.segments };
+      const source = step.run.source;
       const analysis = analyzeShellTaint(
         step.run.text,
         tainted.map((entry) => ({ name: entry.name, sourceEnv: entry.name })),
+        { shell: shellName },
       );
       for (const diagnostic of analysis.diagnostics) {
         ctx.diagnostic?.(diagnostic.code, diagnostic.message);
@@ -390,6 +240,10 @@ const expressionDataflow = defineRule({
           message = `Tainted step env variable "${sourceEnv}" controls part of the shell command word even though command selection must not be attacker controlled. Replace it with a fixed command and validated arguments.`;
         } else if (first.kind === 'redirection-target') {
           message = `Tainted step env variable "${sourceEnv}" is used as a shell redirection target, so attacker-controlled text can choose or alter an output path. Validate the path or replace it with a fixed location.`;
+        } else if (first.kind === 'test-expansion') {
+          message = `Tainted step env variable "${sourceEnv}" is expanded in a shell test construct where attacker controlled text becomes a pattern, a regular expression, an arithmetic operand or a variable name. Validate the format or compare against fixed literals instead.`;
+        } else if (first.kind === 'prompt-expansion') {
+          message = `Tainted step env variable "${sourceEnv}" is expanded with @P, which runs the commands in the value even inside quotes. Use "$${sourceEnv}" as data instead.`;
         } else if (first.kind === 'dangerous-consumer' || first.kind === 'shell-fed-heredoc') {
           message = `Tainted step env variable "${sourceEnv}" is passed to eval, source or a shell -c command. Quoting does not make that safe because the consumer interprets the value as code.`;
         } else {
@@ -447,20 +301,11 @@ const expressionDataflow = defineRule({
   },
 });
 
+/** Read the action reference on one line, for example `- uses: owner/repo@ref`. */
 export function parseUses(line) {
-  // YAML also accepts `uses :` and a quoted key; both resolve to the same
-  // step field at runtime, so an unpinned action must not slip past here.
-  const match = /^[ \t]*(?:-[ \t]+)?(?:(['"])uses\1|uses)[ \t]*:([ \t]*)(.*)$/.exec(line);
-  if (match === null) return null;
-  const rawValue = stripNodeProperties(match[3] ?? '');
-  const spec = yamlScalar(rawValue);
-  const rawScalar = stripYamlComment(match[3]).trimStart();
-  const quotedOffset = rawScalar.startsWith('"') || rawScalar.startsWith("'") ? 1 : 0;
-  const column = match[0].length - match[3].length + 1 + quotedOffset;
-  if (typeof spec !== 'string' || spec.length === 0) {
-    return { spec: null, column, invalid: true };
-  }
-  return { spec, column };
+  const found = readWorkflow(line).uses[0];
+  if (found === undefined) return null;
+  return found.spec === null ? { spec: null, column: found.column, invalid: true } : { spec: found.spec, column: found.column };
 }
 
 export function isPinnedActionRef(ref) {
@@ -731,11 +576,17 @@ function isSequenceLine(content) {
   return content === '-' || /^-[ \t]+/.test(content);
 }
 
+function trimBlankEnd(text) {
+  let end = text.length;
+  while (end > 0 && (text[end - 1] === ' ' || text[end - 1] === '\t')) end -= 1;
+  return text.slice(0, end);
+}
+
 function parseYamlSubset(text) {
   const lines = [];
   for (const rawLine of workflowLines(text)) {
     if (/^[ \t]*\t/.test(rawLine)) return null;
-    const withoutComment = stripYamlComment(rawLine).replace(/[ \t]+$/u, '');
+    const withoutComment = trimBlankEnd(stripYamlComment(rawLine));
     if (withoutComment.trim() === '') continue;
     const indent = leadingIndent(withoutComment);
     if (indent > 256) return null;
@@ -1035,17 +886,12 @@ const unpinnedAction = defineRule({
   appliesTo: WORKFLOW_GLOBS,
   check(ctx) {
     const findings = [];
-    const lines = workflowLines(ctx.text);
+    const model = readWorkflow(ctx.text);
     const lock = ctx.config.trustedActionsLockEnforcement === true ? readActionsLock(ctx) : null;
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index];
-      if (isCommentLine(line)) continue;
-      const parsed = parseUses(line);
-      if (parsed === null) continue;
-      const { spec, column } = parsed;
+    for (const { spec, line, column } of model.uses) {
       if (spec === null) {
         findings.push({
-          line: index + 1,
+          line,
           column,
           message:
             'This uses value cannot be decoded safely, so it is treated as unpinned; write a literal action reference and pin it to a full 40 character commit SHA.',
@@ -1055,7 +901,7 @@ const unpinnedAction = defineRule({
       const assessment = assessUnpinnedActionReference(spec, ctx.path, ctx.config, lock);
       if (assessment === null) continue;
       findings.push({
-        line: index + 1,
+        line,
         column,
         message:
           assessment.ref === null
@@ -1079,8 +925,8 @@ const writeAllPermissions = defineRule({
   fix: 'Declare least privilege, for example permissions: { contents: read }, and grant write scopes only on the job that needs them.',
   appliesTo: WORKFLOW_GLOBS,
   check(ctx) {
-    return collectPermissionEntries(ctx.text)
-      .filter((entry) => entry.value.toLowerCase() === 'write-all')
+    return readWorkflow(ctx.text)
+      .permissions.filter((entry) => entry.value.toLowerCase() === 'write-all')
       .map((entry) => ({
         line: entry.line,
         column: entry.column,
@@ -1090,8 +936,23 @@ const writeAllPermissions = defineRule({
   },
 });
 
-export function hasPullRequestTarget(lines) {
-  return collectPullRequestTargetTriggers(lines).length > 0;
+export function hasPullRequestTarget(input) {
+  return readWorkflow(input).triggers.length > 0;
+}
+
+function startsWithPath(path, prefix) {
+  return prefix.every((segment, index) => path[index] === segment);
+}
+
+const PULL_REQUEST = ['github', 'event', 'pull_request'];
+
+function isPullRequestHeadPath(path) {
+  return (
+    startsWithPath(path, ['github', 'head_ref']) ||
+    (startsWithPath(path, [...PULL_REQUEST, 'head']) && ['sha', 'ref'].includes(path[4])) ||
+    startsWithPath(path, [...PULL_REQUEST, 'merge_commit_sha']) ||
+    startsWithPath(path, [...PULL_REQUEST, 'number'])
+  );
 }
 
 /**
@@ -1099,30 +960,25 @@ export function hasPullRequestTarget(lines) {
  * pull_request_target workflow. Inputs on any other action are not checkout
  * evidence, even when their names happen to be ref or repository.
  */
-export function collectPullRequestTargetCheckoutEvidence(lines, diagnostics = null) {
-  if (!hasPullRequestTarget(lines)) return [];
-  const steps = indexWorkflowSteps(lines.join('\n'));
-  if (diagnostics !== null) diagnostics.push(...(steps.diagnostics ?? []));
+export function collectPullRequestTargetCheckoutEvidence(input) {
+  const model = readWorkflow(input);
+  if (model.triggers.length === 0) return [];
   const findings = [];
-  for (const step of steps) {
-    if (typeof step.uses !== 'string') continue;
-    const actionPath = step.uses.split('@')[0].toLowerCase();
-    if (actionPath !== 'actions/checkout') continue;
-    for (const input of step.with ?? []) {
-      const expression = expressionText(input.value ?? '');
+  for (const step of model.steps) {
+    if (step.uses === null || step.uses.split('@')[0].toLowerCase() !== 'actions/checkout') continue;
+    for (const input of step.with) {
       const inputName = input.name.toLowerCase();
+      if (inputName !== 'ref' && inputName !== 'repository') continue;
+      const paths = findExpressions(input.value).flatMap((found) => describeExpression(found.text, step.scope).paths);
       if (inputName === 'ref') {
-        const headRef = /github\.(?:event\.pull_request\.head\.(?:sha|ref)|head_ref)/.test(expression);
-        const pullNumber = /github\.event\.pull_request\.number/.test(expression);
-        const pullRef = /\brefs\/pull\//.test(input.value ?? '') && expression.length > 0;
-        if (!headRef && !pullNumber && !pullRef) continue;
+        if (!paths.some(isPullRequestHeadPath) && !(paths.length > 0 && /\brefs\/pull\//.test(input.value))) continue;
         findings.push({
           line: input.valueLine,
           column: input.valueColumn,
           kind: 'head',
           message: 'pull_request_target runs with repository secrets, but this checkout uses the pull request head. Replace the trigger with pull_request, or isolate this checkout in an unprivileged workflow.',
         });
-      } else if (inputName === 'repository' && /github\.event\.pull_request\.head\.repo/.test(expression)) {
+      } else if (paths.some((path) => startsWithPath(path, [...PULL_REQUEST, 'head']) && ['repo', 'user'].includes(path[4]))) {
         findings.push({
           line: input.valueLine,
           column: input.valueColumn,
@@ -1133,53 +989,6 @@ export function collectPullRequestTargetCheckoutEvidence(lines, diagnostics = nu
     }
   }
   return findings;
-}
-
-const REF_VALUE_RE = /^([ \t]*)(?:-[ \t]+)?(?:(['"])ref\2|ref)[ \t]*:[ \t]*(.*)$/;
-const REPOSITORY_VALUE_RE =
-  /^([ \t]*)(?:-[ \t]+)?(?:(['"])repository\2|repository)[ \t]*:[ \t]*(.*)$/;
-
-/**
- * Collect `key: value` entries, joining indented continuation lines so a
- * `${{ ... }}` expression that spans lines is still seen as one value.
- * @returns {{line: number, column: number, value: string}[]}
- */
-function collectKeyValues(lines, pattern) {
-  const results = [];
-  for (let index = 0; index < lines.length; index += 1) {
-    if (isCommentLine(lines[index])) continue;
-    const match = pattern.exec(lines[index]);
-    if (match === null) continue;
-    let value = match[3] ?? '';
-    let cursor = index;
-    const opens = () => (value.match(/\$\{\{/g) ?? []).length;
-    const closes = () => (value.match(/\}\}/g) ?? []).length;
-    while (opens() > closes() && cursor + 1 < lines.length) {
-      cursor += 1;
-      value += '\n' + lines[cursor];
-    }
-    results.push({ line: index + 1, column: match[1].length + 1, value });
-    index = cursor;
-  }
-  return results;
-}
-
-/**
- * Flatten every GitHub expression in a value into one whitespace free
- * string so a multiline expression still matches the context patterns.
- */
-function expressionText(value) {
-  const parts = [];
-  let index = 0;
-  while (index < value.length) {
-    const start = value.indexOf('${{', index);
-    if (start === -1) break;
-    const end = value.indexOf('}}', start + 3);
-    if (end === -1) break;
-    parts.push(value.slice(start + 3, end).replace(/\s+/g, ''));
-    index = end + 2;
-  }
-  return parts.join(' ');
 }
 
 const pullRequestTargetCheckout = defineRule({
@@ -1194,11 +1003,8 @@ const pullRequestTargetCheckout = defineRule({
   fix: 'Use the pull_request trigger for code that needs to build the contribution, or split a privileged commenting job from an unprivileged build job that never uses secrets.',
   appliesTo: WORKFLOW_GLOBS,
   check(ctx) {
-    const lines = workflowLines(ctx.text);
-    const parserDiagnostics = [];
-    const evidence = collectPullRequestTargetCheckoutEvidence(lines, parserDiagnostics);
-    for (const diagnostic of parserDiagnostics) ctx.diagnostic?.(diagnostic.code, diagnostic.message);
-    return evidence.map((entry) => ({
+    reportWorkflowDiagnostics(ctx, readWorkflow(ctx.text));
+    return collectPullRequestTargetCheckoutEvidence(ctx.text).map((entry) => ({
       line: entry.line,
       column: entry.column,
       message: entry.message,
@@ -1206,84 +1012,12 @@ const pullRequestTargetCheckout = defineRule({
   },
 });
 
-function mappingKey(line) {
-  const match = /^([ \t]*)(?:(['"])(.*?)\2|([A-Za-z0-9_.-]+))[ \t]*:(?:[ \t]*(.*))?$/.exec(line);
-  if (match === null) return null;
-  return {
-    indent: match[1].length,
-    key: match[3] ?? match[4],
-    column: match[1].length + 1,
-  };
-}
-
 /**
- * Approximate the workflow and job permission blocks that matter for token
- * scope. This is deliberately structural rather than a text search: an input
- * named permissions under a step must not count as a job permissions block.
+ * Workflow and job permission blocks that matter for token scope. An input
+ * named permissions under a step does not count as a job permissions block.
  */
-export function analyzeWorkflowPermissions(inputLines) {
-  const lines = inputLines.map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line));
-  const jobs = [];
-  let topLevelPermissions = false;
-  let inJobs = false;
-  let jobsIndent = -1;
-  let jobIndent = null;
-  let jobChildIndent = null;
-  let currentJob = null;
-
-  function finishJob() {
-    if (currentJob !== null) jobs.push(currentJob);
-    currentJob = null;
-  }
-
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (line.trim() === '' || isCommentLine(line)) continue;
-    const parsed = mappingKey(line);
-    if (parsed === null) continue;
-    const key = parsed.key.toLowerCase();
-
-    if (parsed.indent === 0) {
-      finishJob();
-      if (key === 'permissions') topLevelPermissions = true;
-      inJobs = key === 'jobs';
-      jobsIndent = inJobs ? parsed.indent : -1;
-      jobIndent = null;
-      jobChildIndent = null;
-      continue;
-    }
-
-    if (!inJobs) continue;
-    if (parsed.indent <= jobsIndent) {
-      finishJob();
-      inJobs = false;
-      jobIndent = null;
-      jobChildIndent = null;
-      continue;
-    }
-
-    if (jobIndent === null || parsed.indent === jobIndent) {
-      finishJob();
-      jobIndent = parsed.indent;
-      jobChildIndent = null;
-      currentJob = {
-        name: parsed.key,
-        line: index + 1,
-        column: parsed.column,
-        hasPermissions: false,
-      };
-      continue;
-    }
-
-    if (parsed.indent > jobIndent) {
-      if (jobChildIndent === null) jobChildIndent = parsed.indent;
-      if (parsed.indent === jobChildIndent && key === 'permissions' && currentJob !== null) {
-        currentJob.hasPermissions = true;
-      }
-    }
-  }
-
-  finishJob();
+export function analyzeWorkflowPermissions(input) {
+  const { topLevelPermissions, jobs } = readWorkflow(input);
   return { topLevelPermissions, jobs };
 }
 
@@ -1309,7 +1043,7 @@ const missingPermissions = defineRule({
   appliesTo: REPOSITORY_WORKFLOW_GLOBS,
   check(ctx) {
     const lines = workflowLines(ctx.text);
-    const analysis = analyzeWorkflowPermissions(lines);
+    const analysis = analyzeWorkflowPermissions(ctx.text);
     if (analysis.topLevelPermissions) return [];
 
     if (analysis.jobs.length === 0) {
@@ -1334,74 +1068,10 @@ const missingPermissions = defineRule({
   },
 });
 
-function continuationEnded(line) {
-  return /\\[ \t]*$/.test(line);
-}
-
-function hasOpenExpression(text) {
-  const opens = (text.match(/\$\{\{/g) ?? []).length;
-  const closes = (text.match(/\}\}/g) ?? []).length;
-  return opens > closes;
-}
-
-function heredocDelimiter(text) {
-  const match = /<<-?[ \t]*(['"]?)([A-Za-z_][A-Za-z0-9_-]*)\1/.exec(text);
-  return match === null ? null : match[2];
-}
-
-/**
- * Collect logical shell units inside a run block. Continuation lines and
- * heredoc bodies stay attached to the command that consumes them, which keeps
- * GITHUB_ENV writes precise without treating an entire multi-command run block
- * as one finding.
- */
-export function collectShellUnits(lines, block) {
-  const contentStart = blockContentStart(lines, block);
-  if (contentStart > block.endLine) return [];
-  const blockLines = lines.slice(contentStart - 1, block.endLine);
-  const units = [];
-
-  let index = 0;
-  while (index < blockLines.length) {
-    if (blockLines[index].trim() === '' || isCommentLine(blockLines[index])) {
-      index += 1;
-      continue;
-    }
-
-    const start = index;
-    let cursor = index;
-    const parts = [blockLines[cursor]];
-    while (
-      (continuationEnded(blockLines[cursor]) || hasOpenExpression(parts.join('\n'))) &&
-      cursor + 1 < blockLines.length
-    ) {
-      cursor += 1;
-      parts.push(blockLines[cursor]);
-    }
-
-    let text = parts.join('\n');
-    const delimiter = heredocDelimiter(text);
-    if (delimiter !== null) {
-      while (cursor + 1 < blockLines.length) {
-        cursor += 1;
-        parts.push(blockLines[cursor]);
-        if (blockLines[cursor].trim() === delimiter) break;
-      }
-      text = parts.join('\n');
-    }
-
-    units.push({
-      startLine: contentStart + start,
-      endLine: contentStart + cursor,
-      text,
-    });
-    index = cursor + 1;
-  }
-  return units;
-}
-
+// The runner command files by every name a script can use for them: sh, bash,
+// PowerShell, cmd and the github context.
 const GITHUB_FILE_TARGET_RE =
-  /(?:\$\{GITHUB_ENV\}|\$GITHUB_ENV\b|\$\{GITHUB_PATH\}|\$GITHUB_PATH\b|\$env:GITHUB_ENV\b|\$env:GITHUB_PATH\b)/;
+  /\$\{?(?:env:)?GITHUB_(ENV|PATH)\b|%GITHUB_(ENV|PATH)%|\$\{\{\s*github\s*(?:\.\s*(env|path)|\[\s*'(env|path)'\s*\])\s*\}\}/i;
 
 const envFileInjection = defineRule({
   id: 'actions/env-file-injection',
@@ -1416,33 +1086,220 @@ const envFileInjection = defineRule({
   fix: 'Do not write attacker controlled values to runner command files. Validate them against a strict allowlist first, or pass trusted data through ordinary step outputs and env variables.',
   appliesTo: WORKFLOW_GLOBS,
   check(ctx) {
-    const lines = workflowLines(ctx.text);
-    const yamlDiagnostics = [];
-    const blocks = collectRunBlocks(lines, { diagnostics: yamlDiagnostics });
-    for (const diagnostic of yamlDiagnostics) ctx.diagnostic?.(diagnostic.code, diagnostic.message);
+    const model = readWorkflow(ctx.text);
+    reportWorkflowDiagnostics(ctx, model);
     const findings = [];
+    const seen = new Set();
 
-    for (const block of blocks) {
-      for (const unit of collectShellUnits(lines, block)) {
+    for (const { node, scope } of scriptsOf(model)) {
+      if (!GITHUB_FILE_TARGET_RE.test(node.value)) continue;
+      const untrusted = untrustedExpressions(node, scope);
+      if (untrusted.length === 0) continue;
+      node.units ??= collectShellUnits(node.value, (text) => GITHUB_FILE_TARGET_RE.test(text));
+      let cursor = 0;
+      for (const unit of node.units) {
+        while (cursor < untrusted.length && untrusted[cursor].start < unit.start) cursor += 1;
+        const found = untrusted[cursor];
+        if (found === undefined) break;
+        if (found.start >= unit.end) continue;
         const target = GITHUB_FILE_TARGET_RE.exec(unit.text);
         if (target === null) continue;
-        const expressionRegex = /\$\{\{\s*([\s\S]*?)\s*\}\}/g;
-        let match = expressionRegex.exec(unit.text);
-        while (match !== null) {
-          const position = positionIn(unit.text, match.index);
-          const unitLines = unit.text.split('\n');
-          const lineText = unitLines[position.line - 1] ?? '';
-          if (!isCommentLine(lineText) && isUntrustedExpression(match[1])) {
-            const targetName = /GITHUB_PATH/.test(target[0]) ? 'GITHUB_PATH' : 'GITHUB_ENV';
-            const snippet = match[1].replace(/\s+/g, ' ').trim();
-            findings.push({
-              line: unit.startLine + position.line - 1,
-              column: position.column,
-              message: `Untrusted expression "\${{ ${snippet} }}" is written to ${targetName}. Runner command files must never receive pull request or issue controlled text.`,
-            });
-            break;
+        const offset = scalarOffset(node, found.start);
+        if (seen.has(offset)) continue;
+        seen.add(offset);
+        const name = target.slice(1).find((group) => group !== undefined).toUpperCase();
+        const snippet = found.text.replace(/\s+/g, ' ').trim();
+        findings.push({
+          ...model.yaml.position(offset),
+          message: `Untrusted expression "\${{ ${snippet} }}" is written to GITHUB_${name}. Runner command files must never receive pull request or issue controlled text.`,
+        });
+      }
+    }
+    return findings;
+  },
+});
+
+/** True when the whole image or its digest is an expression, so it can be pinned. */
+function pinIsExpression(image) {
+  const digest = image.lastIndexOf('@');
+  return findExpressions(image).some(({ start, end }) => (start === 0 && end === image.length) || (digest !== -1 && end > digest));
+}
+
+const unpinnedContainerImage = defineRule({
+  id: 'actions/unpinned-container-image',
+  title: 'Workflow container image is not pinned to a SHA-256 digest',
+  category: 'actions',
+  severity: 'warning',
+  cwe: 'CWE-829',
+  docsUrl: `${DOCS}actionsunpinned-container-image`,
+  rationale: 'Job and service image tags can move to different code without a workflow change. A SHA-256 digest freezes the reviewed image.',
+  fix: 'Pin the image to repository@sha256: followed by its full 64 hexadecimal character digest.',
+  appliesTo: REPOSITORY_WORKFLOW_GLOBS,
+  check(ctx) {
+    const model = readWorkflow(ctx.text);
+    reportWorkflowDiagnostics(ctx, model);
+    const findings = [];
+    const seenImages = new Set();
+    const seenJobs = new Set();
+    const seenJobMaps = new Set();
+    const seenServices = new Set();
+    const seenImageMaps = new Set();
+    function image(node) {
+      const scalar = yamlScalarNode(node);
+      if (scalar === null || scalar.value.trim() === '' || seenImages.has(scalar)) return;
+      seenImages.add(scalar);
+      // Require the entire suffix: partial, wrong-algorithm and malformed pins
+      // do not provide the immutable SHA-256 reference this rule promises.
+      const reference = scalar.value.trim();
+      if (/^[^@\s]+@sha256:[a-fA-F0-9]{64}$/.test(reference) || pinIsExpression(reference)) return;
+      findings.push({
+        ...model.yaml.position(node.kind === 'alias' ? node.start : scalarOffset(scalar, 0)),
+        message: 'Container image is not pinned to a full SHA-256 digest. Use image@sha256: followed by 64 hexadecimal characters.',
+      });
+    }
+    function imageMap(node) {
+      const map = resolveNode(node);
+      if (map?.kind !== 'map' || seenImageMaps.has(map)) return;
+      seenImageMaps.add(map);
+      for (const entry of mapEntries(map, 'image')) image(entry.value);
+    }
+    for (const root of model.yaml.documents) {
+      for (const jobs of mapEntries(root, 'jobs')) {
+        const map = resolveNode(jobs.value);
+        if (map?.kind !== 'map' || seenJobMaps.has(map)) continue;
+        seenJobMaps.add(map);
+        for (const job of map.entries) {
+          const body = resolveNode(job.value);
+          if (body?.kind !== 'map' || seenJobs.has(body)) continue;
+          seenJobs.add(body);
+          for (const container of mapEntries(body, 'container')) {
+            if (yamlScalarNode(container.value) !== null) image(container.value);
+            else imageMap(container.value);
           }
-          match = expressionRegex.exec(unit.text);
+          for (const services of mapEntries(body, 'services')) {
+            const serviceMap = resolveNode(services.value);
+            if (serviceMap?.kind !== 'map' || seenServices.has(serviceMap)) continue;
+            seenServices.add(serviceMap);
+            for (const service of serviceMap.entries) {
+              imageMap(service.value);
+            }
+          }
+        }
+      }
+    }
+    return findings;
+  },
+});
+
+const PULL_REQUEST_TRIGGERS = new Set(['pull_request', 'pull_request_target']);
+
+/** The pull request events that start a workflow. */
+function pullRequestTriggers(model) {
+  const found = new Set();
+  const add = (node) => {
+    const name = yamlScalarNode(node)?.value.trim().toLowerCase();
+    if (PULL_REQUEST_TRIGGERS.has(name)) found.add(name);
+  };
+  for (const root of [...model.yaml.documents, ...model.yaml.strays]) {
+    for (const entry of mapEntries(root, 'on')) {
+      const value = resolveNode(entry.value);
+      if (value?.kind === 'seq') value.items.forEach(add);
+      else if (value?.kind === 'map') value.entries.forEach((trigger) => add(trigger.key));
+      else add(entry.value);
+    }
+  }
+  return found;
+}
+
+function findSelfHostedRunnerNodes(node) {
+  const hits = [];
+  const visited = new Set();
+  const queue = [node];
+  for (let index = 0; index < queue.length; index += 1) {
+    const raw = queue[index];
+    const value = resolveNode(raw);
+    if (value === null || visited.has(value)) continue;
+    visited.add(value);
+    if (value.kind === 'scalar') {
+      if (value.style !== 'empty' && value.value.trim().toLowerCase() === 'self-hosted') {
+        hits.push(raw?.kind === 'alias' ? raw : value);
+      }
+    } else if (value.kind === 'seq') {
+      for (const item of value.items) queue.push(item);
+    } else if (value.kind === 'map') {
+      for (const entry of mapEntries(value, 'labels')) queue.push(entry.value);
+    }
+  }
+  return hits;
+}
+
+/** A comparison that keeps pull requests, or at least those from forks, out of a job. */
+const STRANGER_GUARD_RE =
+  /github\.event_name\s*==\s*'(?!pull_request(?:_target)?')[^']*'|(?<!!\s?)github\.event\.pull_request\.head\.repo\.(?:full_name\s*==\s*github\.repository(?![\w.])|fork\s*==\s*false\b)|(?:^|[^=!<>])!\s*github\.event\.pull_request\.head\.repo\.fork\b(?!\s*[=!])|github\.repository\s*==\s*github\.event\.pull_request\.head\.repo\.full_name\b/i;
+
+/**
+ * True when every way through the job's own `if` keeps strangers out for each of the triggers.
+ * A form that is not known does not count.
+ */
+function hasJobStrangerGuard(jobBody, triggers) {
+  return mapEntries(jobBody, 'if').some((entry) => {
+    const scalar = yamlScalarNode(entry.value);
+    if (scalar === null || scalar.style === 'empty') return false;
+    const expressions = findExpressions(scalar.value);
+    const text = expressions.length === 1 ? expressions[0].text : scalar.value;
+    if (/!\s*\(/.test(text)) return false;
+    return text.split('||').every((part) => {
+      if (STRANGER_GUARD_RE.test(part)) return true;
+      const excluded = [...part.matchAll(/github\.event_name\s*!=\s*'([^']*)'/gi)].map((match) => match[1].toLowerCase());
+      return [...triggers].every((name) => excluded.includes(name));
+    });
+  });
+}
+
+const selfHostedRunnerOnPr = defineRule({
+  id: 'actions/self-hosted-runner-on-pr',
+  title: 'Pull request workflow executes on a self-hosted runner',
+  category: 'actions',
+  severity: 'warning',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: DOCS + 'actionsself-hosted-runner-on-pr',
+  rationale:
+    'Self-hosted runners can keep persistent filesystem state, cached credentials and access to private networks. Running pull_request or pull_request_target jobs on them lets untrusted fork pull requests execute arbitrary code in that environment unless the job limits execution.',
+  fix: 'Use GitHub-hosted ephemeral runners (such as ubuntu-latest) for pull request workflows, guard the job with an if condition checking github.event_name or github.event.pull_request.head.repo, or restrict self-hosted runners to trusted post-merge branches.',
+  appliesTo: REPOSITORY_WORKFLOW_GLOBS,
+  check(ctx) {
+    const model = readWorkflow(ctx.text);
+    reportWorkflowDiagnostics(ctx, model);
+    const triggers = pullRequestTriggers(model);
+    if (triggers.size === 0) return [];
+    const findings = [];
+    const seenJobMaps = new Set();
+    const seenJobs = new Set();
+    const seenOffsets = new Set();
+    for (const root of [...model.yaml.documents, ...model.yaml.strays]) {
+      if (root.kind !== 'map') continue;
+      for (const jobsEntry of mapEntries(root, 'jobs')) {
+        const jobMap = resolveNode(jobsEntry.value);
+        if (jobMap?.kind !== 'map' || seenJobMaps.has(jobMap)) continue;
+        seenJobMaps.add(jobMap);
+        for (const job of jobMap.entries) {
+          const jobName = yamlScalarNode(job.key)?.value ?? '';
+          const body = resolveNode(job.value);
+          if (body?.kind !== 'map' || seenJobs.has(body)) continue;
+          seenJobs.add(body);
+          if (hasJobStrangerGuard(body, triggers)) continue;
+          for (const runsOn of mapEntries(body, 'runs-on')) {
+            for (const hit of findSelfHostedRunnerNodes(runsOn.value)) {
+              const offset = hit.kind === 'scalar' ? scalarOffset(hit, 0) : hit.start;
+              if (seenOffsets.has(offset)) continue;
+              seenOffsets.add(offset);
+              findings.push({
+                ...model.yaml.position(offset),
+                message: `Job "${jobName}" sets runs-on to self-hosted in a pull request workflow. Use an ephemeral GitHub-hosted runner instead of exposing persistent infrastructure to fork code.`,
+              });
+            }
+          }
         }
       }
     }
@@ -1455,8 +1312,10 @@ export const actionRules = Object.freeze([
   githubScriptInjection,
   expressionDataflow,
   unpinnedAction,
+  unpinnedContainerImage,
   writeAllPermissions,
   pullRequestTargetCheckout,
   missingPermissions,
   envFileInjection,
+  selfHostedRunnerOnPr,
 ]);

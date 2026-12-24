@@ -1,54 +1,35 @@
 /**
  * Adapter: CircleCI configuration.
  *
- * The config is read line by line with indentation, like the other YAML
- * adapters. Only the top-level orbs mapping holds the orb references.
+ * The config goes through the shared YAML reader, so every way to write an orb
+ * reference is the same reference. Only the top-level orbs mapping holds them.
  */
 
 import { defineRule } from '../rule-api.mjs';
-import { scanYamlNodeLine, stripYamlComment, workflowLines, yamlScalar } from './workflow-steps.mjs';
+import { reportFindingLimit } from './helpers.mjs';
+import { readYamlFile } from './yaml-file.mjs';
+import { resolveNode, scalarNode } from './yaml-reader.mjs';
 
 const DOCS = 'docs/rules.md#';
 const CIRCLECI_GLOBS = ['**/.circleci/config.yml', '**/.circleci/config.yaml'];
 const MAX_FINDINGS_PER_FILE = 100;
-
-const NODE_PROPERTIES_RE = /^(?:[&!]\S*(?:\s+|$))+/;
-const FLOW_MAPPING_RE = /^\{([^{}[\]]*)\}$/;
+const MAX_NAME_LENGTH = 200;
 
 /** The reason a reference can change over time, or null when it is not reported. */
-function mutableReason(raw) {
-  // Parameter expressions, aliases, block scalars and collections are not references.
-  if (raw.includes('<<') || /^[*|>{[]/.test(raw)) return null;
-  const reference = yamlScalar(raw);
-  if (reference === null) return null;
+function mutableReason(reference) {
+  // A parameter expression is only known when the pipeline runs.
+  if (reference.includes('<<')) return null;
   const at = reference.lastIndexOf('@');
-  const version = at === -1 ? '' : reference.slice(at + 1);
+  const version = at === -1 ? '' : reference.slice(at + 1).trim();
   if (version === '') return 'has no version';
   if (version === 'volatile') return 'uses volatile, which always resolves to the newest release';
-  if (/^\d+$/.test(version)) return `pins only major version ${version}, which moves with each new release`;
+  if (/^\d{1,50}$/.test(version)) return `pins only major version ${version}, which moves with each new release`;
   return null;
 }
 
-function orbFinding(name, raw, line, column) {
-  const reason = mutableReason(raw.replace(NODE_PROPERTIES_RE, ''));
-  if (reason === null) return null;
-  return { line, column, message: `Orb "${name}" ${reason}. Pin a full version such as circleci/node@5.2.0.` };
-}
-
-/** Entries of a single line flow mapping such as {node: circleci/node@5.2.0}. */
-function flowFindings(node, line) {
-  const flow = FLOW_MAPPING_RE.exec(node.value.replace(NODE_PROPERTIES_RE, ''));
-  if (flow === null) return [];
-  const findings = [];
-  let offset = node.valueColumn - 1 + node.value.indexOf('{') + 1;
-  for (const part of flow[1].split(',')) {
-    const entry = scanYamlNodeLine(part);
-    if (entry !== null && entry.key !== null) {
-      findings.push(orbFinding(entry.key, entry.value, line, offset + entry.keyIndent + 1));
-    }
-    offset += part.length + 1;
-  }
-  return findings.filter((finding) => finding !== null).slice(0, MAX_FINDINGS_PER_FILE);
+/** The value of an entry, or null when it is an alias that names nothing. */
+function referenceNode(node) {
+  return node.kind === 'alias' && resolveNode(node) === null ? null : scalarNode(node);
 }
 
 export const mutableOrbRule = defineRule({
@@ -64,50 +45,41 @@ export const mutableOrbRule = defineRule({
   fix: 'Pin every orb to a full version such as circleci/node@5.2.0 and update it through reviewed changes.',
   appliesTo: CIRCLECI_GLOBS,
   check(ctx) {
+    const yaml = readYamlFile(ctx);
     const findings = [];
-    const lines = workflowLines(ctx.text).map((line) => stripYamlComment(line).trimEnd());
-    let inOrbs = false;
-    let entryIndent = null;
-
-    for (let index = 0; index < lines.length; index += 1) {
-      if (findings.length >= MAX_FINDINGS_PER_FILE) break;
-      const line = lines[index];
-      if (line === '') continue;
-      const indent = line.length - line.trimStart().length;
-
-      if (indent === 0) {
-        const node = scanYamlNodeLine(line);
-        inOrbs = false;
-        entryIndent = null;
-        if (node === null || node.sequence || node.key !== 'orbs') continue;
-        if (node.value.replace(NODE_PROPERTIES_RE, '') === '') inOrbs = true;
-        else findings.push(...flowFindings(node, index + 1));
-        continue;
-      }
-      if (!inOrbs) continue;
-
-      entryIndent ??= indent;
-      // Deeper lines belong to an inline orb or to the value read below.
-      if (indent !== entryIndent) continue;
-      const node = scanYamlNodeLine(line);
-      if (node === null || node.sequence) continue;
-
-      let value = node.value.replace(NODE_PROPERTIES_RE, '');
-      if (value === '') {
-        // The reference may sit on the next line; a nested mapping is an inline orb.
-        let next = index + 1;
-        while (next < lines.length && lines[next] === '') next += 1;
-        const child = next < lines.length ? lines[next] : '';
-        if (child.length - child.trimStart().length > entryIndent) {
-          const nested = scanYamlNodeLine(child);
-          if (nested !== null) continue;
-          value = child.trim();
-        }
-      }
-      const finding = orbFinding(node.key, value, index + 1, node.keyIndent + 1);
-      if (finding !== null) findings.push(finding);
+    // Mappings of orbs, also those that come in through "<<" merge keys.
+    const queue = [];
+    for (const root of yaml.documents.map(resolveNode)) {
+      if (root?.kind !== 'map') continue;
+      for (const entry of root.entries) if (scalarNode(entry.key)?.value === 'orbs') queue.push(entry.value);
     }
-    return findings.slice(0, MAX_FINDINGS_PER_FILE);
+    const visited = new Set();
+    // Many orbs can share one value, so what it means is worked out once.
+    const reasons = new Map([[null, null]]);
+    for (let index = 0; index < queue.length; index += 1) {
+      const orbs = resolveNode(queue[index]);
+      if (orbs === null || visited.has(orbs)) continue;
+      visited.add(orbs);
+      if (orbs.kind === 'seq') for (const item of orbs.items) queue.push(item);
+      if (orbs.kind !== 'map') continue;
+      for (const entry of orbs.entries) {
+        const key = scalarNode(entry.key);
+        if (key?.value === '<<') queue.push(entry.value);
+        const value = key === null || key.value === '<<' ? null : referenceNode(entry.value);
+        if (!reasons.has(value)) reasons.set(value, mutableReason(value.value));
+        const reason = reasons.get(value);
+        if (reason === null) continue;
+        if (findings.length >= MAX_FINDINGS_PER_FILE) {
+          reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+          return findings;
+        }
+        findings.push({
+          ...yaml.position(entry.key.start),
+          message: `Orb "${key.value.slice(0, MAX_NAME_LENGTH)}" ${reason}. Pin a full version such as circleci/node@5.2.0.`,
+        });
+      }
+    }
+    return findings;
   },
 });
 

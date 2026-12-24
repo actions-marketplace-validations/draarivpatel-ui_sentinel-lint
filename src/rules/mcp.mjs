@@ -10,23 +10,16 @@ import path from 'node:path';
 import { defineRule } from '../rule-api.mjs';
 import {
   arrayStrings,
-  findTokenMatches,
   getMcpServers,
   isMcpConfigFile,
-  isPlaceholderSecret,
-  isSecretishName,
-  looksLikePathOrEndpoint,
   safeEvidenceLabel,
   tryParseJson,
 } from './helpers.mjs';
-import { getEntries, getMember, stringValue } from '../json-pos.mjs';
-import { analyzeMcpServer, buildMcpToxicGraph, filesystemServerArgumentScope } from './mcp-graph.mjs';
+import { getMember, stringValue } from '../json-pos.mjs';
+import { collectMcpCredentials } from './mcp-credentials.mjs';
+import { buildMcpToxicGraph, filesystemServerArgumentScope } from './mcp-graph.mjs';
 
 const DOCS = 'docs/rules.md#';
-
-function isTemplated(value) {
-  return /\$\{|\{\{|%\(|%[A-Z_]+%/.test(value);
-}
 
 function serverName(server) {
   return safeEvidenceLabel(server.name, 48);
@@ -97,6 +90,26 @@ export function findNpxPackage(args) {
   return null;
 }
 
+function credentialMessage({ place, name, tokenKind, field }) {
+  const label = safeEvidenceLabel(name, 64);
+  switch (place) {
+    case 'env':
+      return `sets env.${label} to a literal value${tokenKind === null ? '' : ` that matches a ${tokenKind} pattern`}. Use a secret reference instead.`;
+    case 'header':
+      return `sends header "${label}" with a literal credential. Load it from the environment at runtime.`;
+    case 'query':
+      return `embeds a credential in query parameter "${label}" of its ${field}. Query strings end up in logs and shell history.`;
+    case 'userinfo':
+      return `embeds a credential in its ${field}. URLs end up in logs and shell history.`;
+    case 'command':
+      return `has a ${tokenKind} shaped value in its command. Move it to an environment variable.`;
+    default:
+      return tokenKind === null
+        ? `passes a literal credential in argument ${name}. Move it to an environment variable.`
+        : `passes a ${tokenKind} shaped value in argument ${name}. Move it to an environment variable.`;
+  }
+}
+
 const plaintextSecret = defineRule({
   id: 'mcp/plaintext-secret',
   title: 'MCP configuration stores a credential as a literal value',
@@ -114,63 +127,11 @@ const plaintextSecret = defineRule({
 
     const findings = [];
     for (const server of getMcpServers(parsed.root)) {
-      const envEntry = getMember(server.node, 'env');
-      for (const entry of getEntries(envEntry === null ? null : envEntry.value)) {
-        const value = stringValue(entry.value);
-        if (value === null || isPlaceholderSecret(value) || looksLikePathOrEndpoint(value) || isTemplated(value)) {
-          continue;
-        }
-        const tokenKind = findTokenMatches(value)[0]?.kind ?? null;
-        const secretName = isSecretishName(entry.key);
-        if (!secretName && tokenKind === null) continue;
+      for (const credential of collectMcpCredentials(server)) {
         findings.push({
-          line: entry.value.line,
-          column: entry.value.column,
-          message: `MCP server "${serverName(server)}" sets env.${entry.key} to a literal value${tokenKind === null ? '' : ` that matches a ${tokenKind} pattern`}. Use a secret reference instead.`,
-        });
-      }
-
-      const headersEntry = getMember(server.node, 'headers');
-      for (const entry of getEntries(headersEntry === null ? null : headersEntry.value)) {
-        if (!/(?:authorization|proxy-authorization|api-key|x-api-key|x-auth-token)/i.test(entry.key)) continue;
-        const value = stringValue(entry.value);
-        if (value === null || isPlaceholderSecret(value) || isTemplated(value)) continue;
-        findings.push({
-          line: entry.value.line,
-          column: entry.value.column,
-          message: `MCP server "${serverName(server)}" sends header "${entry.key}" with a literal credential. Load it from the environment at runtime.`,
-        });
-      }
-
-      for (const field of ['url', 'httpUrl', 'serverUrl']) {
-        const urlEntry = getMember(server.node, field);
-        const value = urlEntry === null ? null : stringValue(urlEntry.value);
-        if (value === null || isTemplated(value)) continue;
-        let parsedUrl;
-        try {
-          parsedUrl = new URL(value);
-        } catch {
-          continue;
-        }
-        for (const [name, paramValue] of parsedUrl.searchParams) {
-          if (!isSecretishName(name) || paramValue.length === 0 || isPlaceholderSecret(paramValue)) continue;
-          findings.push({
-            line: urlEntry.value.line,
-            column: urlEntry.value.column,
-            message: `MCP server "${serverName(server)}" embeds a credential in query parameter "${name}" of its ${field}. Query strings end up in logs and shell history.`,
-          });
-        }
-      }
-
-      const argsEntry = getMember(server.node, 'args');
-      for (const arg of arrayStrings(argsEntry === null ? null : argsEntry.value)) {
-        if (arg.value === null || isPlaceholderSecret(arg.value)) continue;
-        const kind = findTokenMatches(arg.value)[0]?.kind ?? null;
-        if (kind === null) continue;
-        findings.push({
-          line: arg.node.line,
-          column: arg.node.column,
-          message: `MCP server "${serverName(server)}" passes a ${kind} shaped value in argument ${arg.index + 1}. Move it to an environment variable.`,
+          line: credential.node.line,
+          column: credential.node.column,
+          message: `MCP server "${serverName(server)}" ${credentialMessage(credential)}`,
         });
       }
     }
@@ -494,6 +455,9 @@ const invalidConfig = defineRule({
   check(ctx) {
     const parsed = tryParseJson(ctx.text);
     if (parsed.ok) return [];
+    if (parsed.error.limit === true) {
+      ctx.diagnostic?.('json-depth-limit', `${ctx.path}: ${parsed.error.message}; the MCP rules did not check this file`);
+    }
     return [
       {
         line: parsed.error.line ?? 1,

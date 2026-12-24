@@ -24,7 +24,7 @@ jobs:
       - name: checkout
         uses: actions/checkout@v4
       - name: sentinel-lint
-        uses: draarivpatel-ui/sentinel-lint@v0.5.0
+        uses: draarivpatel-ui/sentinel-lint@v0.5.1
         with:
           path: .
           fail-on: high
@@ -32,6 +32,11 @@ jobs:
 
 The step fails when a finding reaches the selected threshold. The default
 `high` threshold means `error` and `critical` findings fail the step.
+
+The step also fails, with exit code 4, when part of the repository could not be
+checked. The log and the step summary name every part. See
+[incomplete scans](configuration.md#incomplete-scans). `fail-on: none` never
+fails after a scan, so read the `scan-complete` output in that case.
 
 ## GitHub Code Scanning
 
@@ -55,7 +60,7 @@ jobs:
         uses: actions/checkout@v4
       - name: sentinel-lint
         id: sentinel
-        uses: draarivpatel-ui/sentinel-lint@v0.5.0
+        uses: draarivpatel-ui/sentinel-lint@v0.5.1
         with:
           path: .
           format: sarif
@@ -101,13 +106,14 @@ The action input severities map onto the CLI severity names like this:
 | `sarif-file` | Path to the generated SARIF file, empty when `format` is not `sarif` |
 | `findings-count` | Total findings reported by the scan, including known baseline findings |
 | `exit-code` | sentinel-lint exit code, using the same contract as the CLI |
+| `scan-complete` | `true` when everything could be checked, `false` otherwise |
 
 Example using outputs:
 
 ```yaml
 - name: sentinel-lint
   id: sentinel
-  uses: draarivpatel-ui/sentinel-lint@v0.5.0
+  uses: draarivpatel-ui/sentinel-lint@v0.5.1
   with:
     fail-on: none
 - name: print count
@@ -125,14 +131,15 @@ npx sentinel-lint scan . --write-baseline sentinel-baseline.json
 
 ```yaml
 - name: sentinel-lint
-  uses: draarivpatel-ui/sentinel-lint@v0.5.0
+  uses: draarivpatel-ui/sentinel-lint@v0.5.1
   with:
     baseline: sentinel-baseline.json
 ```
 
-The `baseline` input needs a release that includes it; `v0.5.0` does not. A
+The `baseline` input needs `v0.5.1` or later. A
 missing or invalid file fails the step with exit code 2. The step summary shows
-how many findings are known and new, and lists stale entries.
+how many findings are known and new, and lists stale entries. A baseline never
+makes an [incomplete scan](configuration.md#incomplete-scans) pass: the step still fails with exit code 4.
 
 A baseline inside the scanned folder can be edited by the pull request that is
 being checked. Require review for changes to it, for example with a
@@ -154,7 +161,7 @@ Or use the copy from the base branch, which the pull request cannot change:
     git fetch --no-tags --depth=1 origin "$BASE_SHA"
     rm -rf -- base-baseline.json
     git show "$BASE_SHA:sentinel-baseline.json" > base-baseline.json
-- uses: draarivpatel-ui/sentinel-lint@v0.5.0
+- uses: draarivpatel-ui/sentinel-lint@v0.5.1
   with:
     baseline: ${{ github.event_name == 'pull_request' && 'base-baseline.json' || 'sentinel-baseline.json' }}
 ```
@@ -171,7 +178,7 @@ spaces. Flags that would override the dedicated action inputs, such as
 
 ```yaml
 - name: sentinel-lint
-  uses: draarivpatel-ui/sentinel-lint@v0.5.0
+  uses: draarivpatel-ui/sentinel-lint@v0.5.1
   with:
     args: --exclude 'generated/**' --exclude 'vendor/**' --max-findings 50
 ```
@@ -183,7 +190,8 @@ the checked out workspace, exactly as you would treat a package install script.
 
 Every completed scan appends a compact markdown table to
 `GITHUB_STEP_SUMMARY`. Finding text is escaped before it is written so file
-names and plugin messages cannot inject HTML or break the table.
+names and plugin messages cannot inject HTML, links or Markdown or break the
+table. Text from the repository cannot start a workflow command in the log.
 
 ## SARIF details
 

@@ -496,6 +496,56 @@ test('container/host-network ignores comments', async (t) => {
   assert.equal(byRule(result, 'container/host-network').length, 0);
 });
 
+test('container/compose-pid-ipc-host flags pid host and ipc host', async (t) => {
+  const result = await composeScan(t, composeService(['    pid: host', '    ipc: "host"']), 'docker-compose.yaml');
+  const found = byRule(result, 'container/compose-pid-ipc-host');
+  assert.equal(found.length, 2);
+  assert.equal(found[0].line, 4);
+  assert.equal(found[0].severity, 'error');
+  assert.match(found[0].message, /pid: host/);
+  assert.equal(found[1].line, 5);
+  assert.match(found[1].message, /ipc: host/);
+});
+
+test('container/compose-pid-ipc-host flags variable defaults resolving to host', async (t) => {
+  const result = await composeScan(t, composeService(['    ipc: ${IPC_MODE:-host}']));
+  assert.equal(byRule(result, 'container/compose-pid-ipc-host').length, 1);
+});
+
+test('container/compose-pid-ipc-host ignores safe namespaces and comments as near misses', async (t) => {
+  const result = await composeScan(
+    t,
+    composeService(['    pid: service:other', '    ipc: shareable', '    # pid: host', '    # ipc: host']),
+  );
+  assert.equal(byRule(result, 'container/compose-pid-ipc-host').length, 0);
+});
+
+test('container/compose-pid-ipc-host ignores nested environment keys such as IPC host', async (t) => {
+  const result = await composeScan(
+    t,
+    composeService(['    environment:', '      IPC: host']),
+  );
+  assert.equal(byRule(result, 'container/compose-pid-ipc-host').length, 0);
+});
+
+test('container/compose-pid-ipc-host follows merge keys and alias services', async (t) => {
+  const mergedResult = await composeScan(
+    t,
+    ['x-base: &base', '  pid: host', 'services:', '  app:', '    image: example/app:1.0.0', '    <<: *base'].join('\n'),
+  );
+  const mergedFindings = byRule(mergedResult, 'container/compose-pid-ipc-host');
+  assert.equal(mergedFindings.length, 1);
+  assert.equal(mergedFindings[0].line, 2);
+
+  const aliasedService = await composeScan(
+    t,
+    ['x-service: &svc', '  image: example/app:1.0.0', '  ipc: host', 'services:', '  app: *svc'].join('\n'),
+  );
+  const aliasFindings = byRule(aliasedService, 'container/compose-pid-ipc-host');
+  assert.equal(aliasFindings.length, 1);
+  assert.equal(aliasFindings[0].line, 3);
+});
+
 test('isDockerSocketVolumeLine accepts short syntax host socket mounts', () => {
   assert.equal(isDockerSocketVolumeLine('- /var/run/docker.sock:/var/run/docker.sock'), true);
   assert.equal(isDockerSocketVolumeLine('  - "/var/run/docker.sock:/var/run/docker.sock"'), true);
@@ -722,4 +772,177 @@ test('a minimal isolated Compose service produces no container findings', async 
     composeService(['    privileged: false', '    network_mode: bridge', '    volumes:', '      - ./app:/app:ro']),
   );
   assert.equal(result.findings.filter((finding) => finding.category === 'container').length, 0);
+});
+
+test('container/compose-cap-add-dangerous flags each dangerous capability', async (t) => {
+  for (const cap of ['ALL', 'SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE', 'SYS_MODULE', 'DAC_OVERRIDE']) {
+    const result = await composeScan(t, composeService(['    cap_add:', `      - ${cap}`]));
+    const found = byRule(result, 'container/compose-cap-add-dangerous');
+    assert.equal(found.length, 1, cap);
+    assert.equal(found[0].line, 5, cap);
+    assert.equal(found[0].column, 9, cap);
+    assert.equal(found[0].severity, 'error');
+    assert.equal(found[0].cwe, 'CWE-250');
+    assert.equal(found[0].docsUrl, 'docs/rules.md#containercompose-cap-add-dangerous');
+    assert.match(found[0].message, new RegExp(cap));
+  }
+});
+
+test('container/compose-cap-add-dangerous handles CAP_ prefix, case, flow lists and defaults', async (t) => {
+  const result = await composeScan(
+    t,
+    composeService([
+      '    cap_add: [cap_sys_admin, "CAP_NET_ADMIN", "${EXTRA_CAP:-sys_ptrace}"]',
+    ]),
+  );
+  const found = byRule(result, 'container/compose-cap-add-dangerous');
+  assert.equal(found.length, 3);
+  assert.deepEqual(
+    found.map((entry) => entry.line),
+    [4, 4, 4],
+  );
+  assert.match(found[0].message, /SYS_ADMIN/);
+  assert.match(found[1].message, /NET_ADMIN/);
+  assert.match(found[2].message, /SYS_PTRACE/);
+});
+
+test('container/compose-cap-add-dangerous follows merge keys and deduplicates shared anchors', async (t) => {
+  const result = await composeScan(
+    t,
+    [
+      'x-base: &base',
+      '  cap_add:',
+      '    - SYS_ADMIN',
+      'services:',
+      '  web:',
+      '    <<: *base',
+      '    image: example/web:1.0.0',
+      '  worker:',
+      '    <<: *base',
+      '    image: example/worker:1.0.0',
+    ].join('\n'),
+  );
+  const found = byRule(result, 'container/compose-cap-add-dangerous');
+  assert.equal(found.length, 1);
+  assert.equal(found[0].line, 3);
+  assert.equal(found[0].column, 7);
+});
+
+test('container/compose-cap-add-dangerous honors a service override of a merged cap_add', async (t) => {
+  const result = await composeScan(
+    t,
+    [
+      'x-base: &base',
+      '  cap_add:',
+      '    - SYS_ADMIN',
+      'services:',
+      '  web:',
+      '    <<: *base',
+      '    image: example/web:1.0.0',
+      '    cap_add: [NET_BIND_SERVICE]',
+    ].join('\n'),
+  );
+  assert.equal(byRule(result, 'container/compose-cap-add-dangerous').length, 0);
+});
+
+test('container/compose-cap-add-dangerous ignores near misses, extension blocks and nested keys', async (t) => {
+  const result = await composeScan(
+    t,
+    [
+      'x-note:',
+      '  cap_add:',
+      '    - ALL',
+      'services:',
+      '  app:',
+      '    image: example/app:1.0.0',
+      '    # cap_add: [SYS_ADMIN]',
+      '    cap_drop: [ALL]',
+      '    cap_add: [NET_BIND_SERVICE]',
+      '    labels:',
+      '      cap_add: [SYS_MODULE]',
+    ].join('\n'),
+  );
+  assert.equal(byRule(result, 'container/compose-cap-add-dangerous').length, 0);
+});
+
+test('container/compose-cap-add-dangerous ignores non-compose YAML files', async (t) => {
+  const result = await scanTree(t, {
+    'config.yml': 'services:\n  app:\n    cap_add: [SYS_ADMIN]\n',
+  });
+  assert.equal(byRule(result, 'container/compose-cap-add-dangerous').length, 0);
+});
+
+test('container/compose-cap-add-dangerous honors nested and sequence merge overrides', async (t) => {
+  const nested = await composeScan(
+    t,
+    [
+      'x-base: &base',
+      '  cap_add: [SYS_ADMIN]',
+      'x-safe: &safe',
+      '  <<: *base',
+      '  cap_add: [NET_BIND_SERVICE]',
+      'services:',
+      '  web:',
+      '    <<: *safe',
+    ].join('\n'),
+  );
+  assert.equal(byRule(nested, 'container/compose-cap-add-dangerous').length, 0);
+
+  const sequence = await composeScan(
+    t,
+    [
+      'x-safe: &safe',
+      '  cap_add: [NET_BIND_SERVICE]',
+      'x-base: &base',
+      '  cap_add: [SYS_ADMIN]',
+      'services:',
+      '  web:',
+      '    <<: [*safe, *base]',
+    ].join('\n'),
+  );
+  assert.equal(byRule(sequence, 'container/compose-cap-add-dangerous').length, 0);
+});
+
+test('container/compose-cap-add-dangerous caps findings at 100 and reports finding-limit', async (t) => {
+  const caps = Array.from({ length: 105 }, () => '      - SYS_ADMIN');
+  const result = await composeScan(t, composeService(['    cap_add:', ...caps]));
+  assert.equal(byRule(result, 'container/compose-cap-add-dangerous').length, 100);
+  assert.ok(result.diagnostics.some((entry) => entry.code === 'finding-limit'));
+});
+
+test('container/compose-cap-add-dangerous memoizes long merge chains across many services', async (t) => {
+  const lines = ['x-m0: &m0 { cap_add: [SYS_ADMIN] }'];
+  for (let i = 1; i < 2000; i += 1) {
+    lines.push(`x-m${i}: &m${i} { <<: *m${i - 1} }`);
+  }
+  lines.push('services:');
+  for (let i = 0; i < 2000; i += 1) {
+    lines.push(`  s${i}: { <<: *m1999 }`);
+  }
+  const result = await composeScan(t, lines.join('\n'));
+  const found = byRule(result, 'container/compose-cap-add-dangerous');
+  assert.equal(found.length, 1);
+  assert.equal(found[0].line, 1);
+});
+
+test('container/compose-cap-add-dangerous reads the rest of a service behind a YAML mistake', async (t) => {
+  const result = await composeScan(
+    t,
+    ['services:', '  app:', '    image: example/app:1.0.0', '      cap_add: [SYS_ADMIN]'].join('\n'),
+  );
+  const found = byRule(result, 'container/compose-cap-add-dangerous');
+  assert.equal(found.length, 1);
+  assert.equal(found[0].line, 4);
+});
+
+test('container/compose-pid-ipc-host honors a service or an earlier merge that replaces the value', async (t) => {
+  const own = await composeScan(
+    t,
+    ['x-base: &base', '  pid: host', '  ipc: host', 'services:', '  app:', '    image: example/app:1.0.0', '    pid: service:other', '    ipc: private', '    <<: *base'].join('\n'),
+  );
+  assert.equal(byRule(own, 'container/compose-pid-ipc-host').length, 0);
+  const merged = (order) =>
+    composeScan(t, ['x-a: &a', '  ipc: private', 'x-b: &b', '  ipc: host', 'services:', '  app:', `    <<: [${order}]`].join('\n'));
+  assert.equal(byRule(await merged('*a, *b'), 'container/compose-pid-ipc-host').length, 0);
+  assert.equal(byRule(await merged('*b, *a'), 'container/compose-pid-ipc-host').length, 1);
 });

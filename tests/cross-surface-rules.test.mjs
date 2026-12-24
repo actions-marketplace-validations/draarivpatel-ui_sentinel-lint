@@ -447,3 +447,164 @@ jobs:
     assert.equal(ruleFindings(result, DATAFLOW).length, 0);
   });
 });
+
+function dataflowBlock(runLines) {
+  return `name: ci
+on: [pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: checks
+        env:
+          PR_TITLE: \${{ github.event.pull_request.title }}
+        run: |
+${runLines.map((line) => `          ${line}`).join('\n')}
+`;
+}
+
+test('actions AP6: quoted test bracket comparisons are plain reads', async (t) => {
+  await withFixture(t, { '.github/workflows/ci.yml': dataflowBlock([
+    'if [[ "$PR_TITLE" == "true" || "$PR_TITLE" != "yes" ]]; then',
+    '  echo matches',
+    'fi',
+  ]) }, (result) => {
+    assert.equal(ruleFindings(result, DATAFLOW).length, 0);
+  });
+});
+
+test('actions AP7: unquoted left side of a test operator is a plain read', async (t) => {
+  await withFixture(t, { '.github/workflows/ci.yml': dataflowBlock([
+    '[[ $PR_TITLE == fixed ]] || echo different',
+  ]) }, (result) => {
+    assert.equal(ruleFindings(result, DATAFLOW).length, 0);
+  });
+});
+
+test('actions AP8: format validation with a quoted regex is a plain read', async (t) => {
+  await withFixture(t, { '.github/workflows/ci.yml': dataflowBlock([
+    '[[ "$PR_TITLE" =~ ^[0-9]+$ ]] || exit 1',
+  ]) }, (result) => {
+    assert.equal(ruleFindings(result, DATAFLOW).length, 0);
+  });
+});
+
+test('actions AP9: unquoted right side of test operators is still reported', async (t) => {
+  for (const operator of ['==', '!=', '=~', '-eq', '-lt']) {
+    await withFixture(t, { '.github/workflows/ci.yml': dataflowBlock([
+      `if [[ fixed ${operator} $PR_TITLE ]]; then exit 1; fi`,
+    ]) }, (result) => {
+      const findings = ruleFindings(result, DATAFLOW);
+      assert.equal(findings.length, 1, operator);
+      assert.match(findings[0].message, /test construct/);
+    });
+  }
+});
+
+test('actions AP10: test -v reads a variable name even when quoted', async (t) => {
+  for (const expansion of ['$PR_TITLE', '"$PR_TITLE"']) {
+    await withFixture(t, { '.github/workflows/ci.yml': dataflowBlock([
+      `if [[ -v ${expansion} ]]; then exit 1; fi`,
+    ]) }, (result) => {
+      const findings = ruleFindings(result, DATAFLOW);
+      assert.equal(findings.length, 1, expansion);
+    });
+  }
+});
+
+test('actions AP11: single bracket unquoted expansion is still reported', async (t) => {
+  await withFixture(t, { '.github/workflows/ci.yml': dataflowBlock([
+    'if [ $PR_TITLE = fixed ]; then exit 1; fi',
+  ]) }, (result) => {
+    assert.equal(ruleFindings(result, DATAFLOW).length, 1);
+  });
+});
+
+test('actions AP12: arithmetic evaluation is still reported', async (t) => {
+  await withFixture(t, { '.github/workflows/ci.yml': dataflowBlock([
+    'if (( $PR_TITLE + 1 )); then exit 1; fi',
+  ]) }, (result) => {
+    assert.equal(ruleFindings(result, DATAFLOW).length, 1);
+  });
+});
+
+test('actions AP13: eval inside a command substitution inside a test is still reported', async (t) => {
+  await withFixture(t, { '.github/workflows/ci.yml': dataflowBlock([
+    'if [[ $(eval "$PR_TITLE") == fixed ]]; then exit 1; fi',
+  ]) }, (result) => {
+    const findings = ruleFindings(result, DATAFLOW);
+    assert.equal(findings.length, 1);
+    assert.match(findings[0].message, /eval, source or a shell -c/);
+  });
+});
+
+test('actions AP14: command output that only looks up the input is not attacker text', async (t) => {
+  await withFixture(t, { '.github/workflows/ci.yml': dataflowBlock([
+    'status="$(gh api "repos/x/compare/${PR_TITLE}...main" --jq .status)"',
+    'if [[ "${status}" != "identical" && "${status}" != "ahead" ]]; then exit 1; fi',
+    'echo "compare said ${status}"',
+  ]) }, (result) => {
+    assert.equal(ruleFindings(result, DATAFLOW).length, 0);
+  });
+});
+
+test('actions AP15: pass-through copies are still reported', async (t) => {
+  for (const copy of [
+    'x="$(echo "$PR_TITLE")"',
+    'x="$(printf %s "$PR_TITLE")"',
+    'x="$(echo "$PR_TITLE" | sed s/a/b/)"',
+    'x="$(cat <<< "$PR_TITLE")"',
+    'x="$(echo "$PR_TITLE" | tr a-z A-Z)"',
+    'x="$(echo "$PR_TITLE" | cut -c1-5)"',
+    'x="$(echo "$PR_TITLE" | head -1)"',
+    "x=\"$(echo \"$PR_TITLE\" | awk '{print}')\"",
+  ]) {
+    await withFixture(t, { '.github/workflows/ci.yml': dataflowBlock([
+      copy,
+      'echo $x',
+    ]) }, (result) => {
+      assert.equal(ruleFindings(result, DATAFLOW).length, 1, copy);
+    });
+  }
+});
+
+test('actions AP16: a direct copy or a mixed assignment is still reported', async (t) => {
+  for (const copy of [
+    'x="$PR_TITLE"',
+    'x="${PR_TITLE}-suffix"',
+    'x="$(gh api "repos/x/$PR_TITLE")$PR_TITLE"',
+  ]) {
+    await withFixture(t, { '.github/workflows/ci.yml': dataflowBlock([
+      copy,
+      'echo $x',
+    ]) }, (result) => {
+      assert.equal(ruleFindings(result, DATAFLOW).length, 1, copy);
+    });
+  }
+});
+
+test('actions AP17: weak copies reaching command words, eval or paths stay reported', async (t) => {
+  for (const use of [
+    '$x --flag',
+    'eval "$x"',
+    'echo data > $x',
+  ]) {
+    await withFixture(t, { '.github/workflows/ci.yml': dataflowBlock([
+      'x="$(gh api "repos/x/$PR_TITLE" --jq .sha)"',
+      use,
+    ]) }, (result) => {
+      assert.equal(ruleFindings(result, DATAFLOW).length, 1, use);
+    });
+  }
+});
+
+test('actions AP18: unquoted reads of lookup output are no longer reported', async (t) => {
+  await withFixture(t, { '.github/workflows/ci.yml': dataflowBlock([
+    'x="$(gh api "repos/x/$PR_TITLE" --jq .sha)"',
+    'echo $x',
+  ]) }, (result) => {
+    assert.equal(ruleFindings(result, DATAFLOW).length, 0);
+  });
+});

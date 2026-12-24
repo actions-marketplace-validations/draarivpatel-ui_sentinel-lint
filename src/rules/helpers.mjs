@@ -5,7 +5,8 @@
  * findings, which keeps every rule deterministic and easy to unit test.
  */
 
-import { getMember, parseJsonDocument } from '../json-pos.mjs';
+import { getMembers, parseJsonDocument } from '../json-pos.mjs';
+import { noteLimit } from '../limits.mjs';
 
 const MCP_BASENAMES = new Set([
   'mcp.json',
@@ -42,15 +43,24 @@ export function isMcpConfigFile(file) {
   return matched;
 }
 
+// Every MCP rule asks for the same document, so the last one is kept.
+let parsedText = null;
+let parsedDocument = null;
+
 /**
  * Parse a document and return a discriminated result instead of throwing.
  */
 export function tryParseJson(text) {
-  try {
-    return { ok: true, root: parseJsonDocument(text) };
-  } catch (error) {
-    return { ok: false, error };
+  if (text !== parsedText) {
+    try {
+      parsedDocument = { ok: true, root: parseJsonDocument(text) };
+    } catch (error) {
+      parsedDocument = { ok: false, error };
+    }
+    parsedText = text;
   }
+  if (parsedDocument.error?.limit === true) noteLimit('json-depth-limit', `${parsedDocument.error.message}; the file was not checked`);
+  return parsedDocument;
 }
 
 /**
@@ -61,35 +71,43 @@ export function getMcpServers(rootNode) {
   const servers = [];
   const seen = new Set();
   for (const containerKey of ['mcpServers', 'servers']) {
-    const container = getMember(rootNode, containerKey);
-    if (container === null || container.value.type !== 'object') continue;
-    for (const entry of container.value.entries) {
-      if (entry.value.type !== 'object') continue;
-      const key = `${entry.key}|${entry.keyLine}:${entry.keyColumn}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      servers.push({ name: entry.key, node: entry.value, line: entry.keyLine, column: entry.keyColumn });
+    for (const container of getMembers(rootNode, containerKey)) {
+      if (container.value.type !== 'object') continue;
+      for (const entry of container.value.entries) {
+        if (entry.value.type !== 'object') continue;
+        const key = `${entry.key}|${entry.keyLine}:${entry.keyColumn}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        servers.push({ name: entry.key, node: entry.value, line: entry.keyLine, column: entry.keyColumn });
+      }
     }
   }
   return servers;
 }
 
+// Rules ask for many positions in the same text. The line starts of the last
+// text are kept, so a file full of matches does not cost a scan per match.
+let indexedText = null;
+let lineStarts = [0];
+
 /**
  * 1-based line and column for a character offset.
  */
 export function positionAt(text, offset) {
-  let line = 1;
-  let column = 1;
-  const limit = Math.min(Math.max(offset, 0), text.length);
-  for (let index = 0; index < limit; index += 1) {
-    if (text.charCodeAt(index) === 10) {
-      line += 1;
-      column = 1;
-    } else {
-      column += 1;
-    }
+  if (text !== indexedText) {
+    lineStarts = [0];
+    for (let index = text.indexOf('\n'); index !== -1; index = text.indexOf('\n', index + 1)) lineStarts.push(index + 1);
+    indexedText = text;
   }
-  return { line, column };
+  const target = Math.min(Math.max(offset, 0), text.length);
+  let low = 0;
+  let high = lineStarts.length - 1;
+  while (low < high) {
+    const middle = (low + high + 1) >> 1;
+    if (lineStarts[middle] <= target) low = middle;
+    else high = middle - 1;
+  }
+  return { line: low + 1, column: target - lineStarts[low] + 1 };
 }
 
 /**
@@ -111,6 +129,60 @@ export function arrayStrings(arrayNode) {
   return result;
 }
 
+const AWS_DOCUMENTED_EXAMPLES = new Set(['AKIAIOSFODNN7EXAMPLE', 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY']);
+
+/**
+ * True when a value holds something that reads as a real secret: a long run of
+ * lower case, upper case and digits, or at least 12 characters of parts that
+ * switch between letters and digits, as in hex, a UUID or an access key.
+ */
+function looksRandomEncoded(value) {
+  let mixed = 0;
+  let switches = 0;
+  for (const [part] of value.matchAll(/[A-Za-z0-9]+/g)) {
+    if (!/[0-9]/.test(part) || !/[A-Za-z]/.test(part)) continue;
+    if (part.length >= 16 && /[a-z]/.test(part) && /[A-Z]/.test(part)) return true;
+    mixed += part.length;
+    for (let index = 1; index < part.length; index += 1) {
+      if (part.charCodeAt(index) <= 57 !== part.charCodeAt(index - 1) <= 57) switches += 1;
+    }
+  }
+  return mixed >= 12 && switches >= 3;
+}
+
+/** One repeated character after a known token prefix, as in "sk-xxxx". */
+const REPEATED_SAMPLE_RE = /^(?:sk|pk|ghp|gho|ghu|ghs|ghr|xox[baprs]?)[-_]([A-Za-z0-9])\1{2,}$/i;
+
+/** A word that describes itself as a placeholder rather than a value. */
+const SELF_DESCRIBING_RE = /^(?:(?:add|insert|put|paste|enter|use)[-_ ])?your[-_ ]|^\[your[-_ ][^\]]*\]$|^(?:replace[-_ ]with|fill[-_ ]in|change[-_ ]me)(?:[-_ ]|$)|(?:^|[-_ ])(?:placeholder|not[-_ ]a[-_ ]real)(?:[-_ ]|$)/i;
+
+function isSelfDescribingPlaceholder(value) {
+  // An address with a login in it is no single word.
+  return SELF_DESCRIBING_RE.test(value) && !/:\/\/[^\s/]*@/.test(value);
+}
+
+const LOCAL_HOST = String.raw`(?:localhost|127(?:\.\d+){3}|0\.0\.0\.0|\[::1\]|host\.docker\.internal)`;
+// With a scheme, a plain user name may stand before the host.
+const LOCAL_ADDRESS_RE = new RegExp(`^(?:[a-z][a-z0-9+.-]*://(?:[a-z][a-z_-]{0,31}@)?)?${LOCAL_HOST}(?::\\d+)?(?:/[^\\s?#@]*)?$`, 'i');
+
+/**
+ * Values that carry no secret no matter the variable name: self describing
+ * placeholders, repeated character samples after a known prefix, the pair AWS
+ * prints in its own documentation, plain local addresses and booleans. The
+ * shape of a token and anything that looks random come first: next to them, a
+ * placeholder word or a local host proves nothing.
+ */
+export function isObviousNonSecret(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return true;
+  if (/^(?:true|false)$/i.test(trimmed)) return true;
+  if (AWS_DOCUMENTED_EXAMPLES.has(trimmed)) return true;
+  if (REPEATED_SAMPLE_RE.test(trimmed)) return true;
+  if (findTokenMatches(trimmed).length > 0 || looksRandomEncoded(trimmed)) return false;
+  return isSelfDescribingPlaceholder(trimmed) || LOCAL_ADDRESS_RE.test(trimmed);
+}
+
 /**
  * Values that are clearly not literal secrets: empty strings, environment
  * references, CLI style placeholders and obvious dummy values.
@@ -125,7 +197,7 @@ export function isPlaceholderSecret(value) {
   if (/^(?:changeme|change-me|replace[-_ ]?me|your[-_ ].*|example|placeholder|redacted|dummy|none|null|todo|tbd|x{3,}|\*+)$/i.test(trimmed)) {
     return true;
   }
-  return false;
+  return isObviousNonSecret(trimmed);
 }
 
 /**
@@ -237,6 +309,15 @@ export function looksLikePlaceholderLine(lineText) {
   );
 }
 
+const PLACEHOLDER_WINDOW = 120;
+
+/** The part of a line close enough to a match to say that it is a sample. */
+export function placeholderContext(text, index, length) {
+  const before = text.slice(Math.max(0, index - PLACEHOLDER_WINDOW), index);
+  const after = text.slice(index, index + length + PLACEHOLDER_WINDOW);
+  return before.slice(before.lastIndexOf('\n') + 1) + after.split('\n', 1)[0];
+}
+
 /**
  * Find all vendor token matches with positions, dropping overlaps.
  * @returns {{kind: string, line: number, column: number, index: number}[]}
@@ -263,4 +344,9 @@ export function findTokenMatches(text) {
     coveredUntil = match.index + match.value.length;
   }
   return kept;
+}
+
+/** A rule that stops at a number of findings says that there are more. */
+export function reportFindingLimit(ctx, limit) {
+  ctx.diagnostic?.('finding-limit', `${ctx.path}: only the first ${limit} findings of a rule are listed for this file`);
 }

@@ -14,6 +14,8 @@ export class JsonDocumentError extends Error {
     this.name = 'JsonDocumentError';
     this.line = line;
     this.column = column;
+    /** True when a limit of this reader was reached, not a syntax error. */
+    this.limit = false;
   }
 }
 
@@ -54,6 +56,12 @@ export function parseJsonDocument(input, options = {}) {
 
   function fail(message) {
     throw new JsonDocumentError(message, line, column);
+  }
+
+  function failDepth() {
+    const error = new JsonDocumentError('maximum nesting depth exceeded', line, column);
+    error.limit = true;
+    throw error;
   }
 
   function skipTrivia() {
@@ -154,7 +162,7 @@ export function parseJsonDocument(input, options = {}) {
   }
 
   function parseArray(depth) {
-    if (depth > maxDepth) fail('maximum nesting depth exceeded');
+    if (depth > maxDepth) failDepth();
     const node = { type: 'array', line, column, items: [] };
     advance();
     skipTrivia();
@@ -183,7 +191,7 @@ export function parseJsonDocument(input, options = {}) {
   }
 
   function parseObject(depth) {
-    if (depth > maxDepth) fail('maximum nesting depth exceeded');
+    if (depth > maxDepth) failDepth();
     const node = { type: 'object', line, column, entries: [] };
     advance();
     skipTrivia();
@@ -244,15 +252,21 @@ export function parseJsonDocument(input, options = {}) {
 }
 
 /**
- * Find an object entry by key.
+ * Find an object entry by key. When a key is repeated the last entry counts,
+ * as in JSON.parse and in the programs that read these files.
  * @returns {{key: string, keyLine: number, keyColumn: number, value: object} | null}
  */
 export function getMember(objectNode, key) {
   if (!objectNode || objectNode.type !== 'object') return null;
-  for (const entry of objectNode.entries) {
-    if (entry.key === key) return entry;
+  for (let index = objectNode.entries.length - 1; index >= 0; index -= 1) {
+    if (objectNode.entries[index].key === key) return objectNode.entries[index];
   }
   return null;
+}
+
+/** Every entry with this key, for checks where a shadowed copy still matters. */
+export function getMembers(objectNode, key) {
+  return getEntries(objectNode).filter((entry) => entry.key === key);
 }
 
 /**

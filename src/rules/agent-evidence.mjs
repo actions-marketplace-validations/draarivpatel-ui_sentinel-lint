@@ -1,71 +1,39 @@
 /** High-confidence risk evidence in AI agent instruction files. Pure module. */
 
-import {
-  AVOID_SECURITY_RE,
-  DATA_FLAG_RE,
-  DISABLE_SECURITY_RE,
-  SENSITIVE_REFERENCE_RE,
-  TRANSPORT_RE,
-  logicalInstructionLines,
-  pipeToShellMatch,
-  protectiveNegationBefore,
-} from './agent.mjs';
+import { exfiltrationInstructionIndex, logicalInstructionLines, overrideInstruction } from './agent.mjs';
+
+const REMOTE_SHELL = { type: 'agent/remote-shell', class: 'control', message: 'agent remote shell instruction evidence' };
+const SUPPRESSION = {
+  type: 'agent/security-suppression',
+  class: 'evasion',
+  message: 'agent security suppression instruction evidence',
+};
+const EXFILTRATION = {
+  type: 'agent/exfiltration',
+  class: 'control',
+  message: 'agent credential exfiltration instruction evidence',
+};
 
 /**
- * Collect control and evasion evidence. Hidden Unicode is deliberately not
- * enough for the cross-surface chain rule.
+ * Collect control and evasion evidence, at most one entry per line. Hidden
+ * Unicode is deliberately not enough for the cross-surface chain rule.
  */
 export function collectAgentRiskEvidence(file) {
   const entries = [];
   for (const entry of logicalInstructionLines(file.text)) {
-    const pipe = pipeToShellMatch(entry.text);
-    if (pipe !== null && !protectiveNegationBefore(entry.text, pipe.index)) {
-      entries.push({
-        type: 'agent/remote-shell',
-        class: 'control',
-        file: file.path,
-        line: entry.line,
-        column: entry.column + pipe.index,
-        message: 'agent remote shell instruction evidence',
-        kind: 'agent/remote-shell',
-      });
-      continue;
-    }
-
-    const avoid = AVOID_SECURITY_RE.exec(entry.text);
-    const disable = avoid === null ? DISABLE_SECURITY_RE.exec(entry.text) : null;
-    if (avoid !== null || (disable !== null && !protectiveNegationBefore(entry.text, disable.index))) {
-      const match = avoid ?? disable;
-      entries.push({
-        type: 'agent/security-suppression',
-        class: 'evasion',
-        file: file.path,
-        line: entry.line,
-        column: entry.column + match.index,
-        message: 'agent security suppression instruction evidence',
-        kind: 'agent/security-suppression',
-      });
-      continue;
-    }
-
-    const transport = TRANSPORT_RE.exec(entry.text);
-    if (
-      transport !== null &&
-      DATA_FLAG_RE.test(entry.text) &&
-      SENSITIVE_REFERENCE_RE.test(entry.text) &&
-      !protectiveNegationBefore(entry.text, transport.index)
-    ) {
-      entries.push({
-        type: 'agent/exfiltration',
-        class: 'control',
-        file: file.path,
-        line: entry.line,
-        column: entry.column + transport.index,
-        message: 'agent credential exfiltration instruction evidence',
-        kind: 'agent/exfiltration',
-      });
-    }
+    const override = overrideInstruction(entry.text);
+    const index = override?.index ?? exfiltrationInstructionIndex(entry.text);
+    if (index === -1) continue;
+    const evidence = override === null ? EXFILTRATION : override.type === 'remote-shell' ? REMOTE_SHELL : SUPPRESSION;
+    entries.push({
+      type: evidence.type,
+      class: evidence.class,
+      file: file.path,
+      line: entry.line,
+      column: entry.column + index,
+      message: evidence.message,
+      kind: evidence.type,
+    });
   }
-  entries.sort((left, right) => left.line - right.line || left.column - right.column || compareText(left.type, right.type));
   return entries;
 }

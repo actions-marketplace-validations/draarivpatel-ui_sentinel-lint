@@ -10,12 +10,16 @@
 
 import { promises as fs } from 'node:fs';
 import { fingerprintFor } from './reporters/sarif.mjs';
+import { RULE_ID_PATTERN } from './rule-api.mjs';
 
 export const BASELINE_VERSION = 1;
 // Far above any real baseline: 100,000 entries take about 20 MB.
 export const MAX_BASELINE_BYTES = 50 * 1024 * 1024;
 
 const FINGERPRINT_PATTERN = /^[0-9a-f]{32}$/;
+// Longer names are not from a scan, and they would fill the reports.
+const MAX_RULE_ID_LENGTH = 200;
+const MAX_FILE_LENGTH = 4096;
 const ENTRY_KEYS = Object.freeze(['fingerprint', 'ruleId', 'file', 'count']);
 
 export class BaselineError extends Error {
@@ -102,8 +106,10 @@ function parseBaseline(text, name) {
     if (typeof entry.fingerprint !== 'string' || !FINGERPRINT_PATTERN.test(entry.fingerprint)) {
       fail(`${at}: "fingerprint" must be 32 lowercase hex characters`);
     }
-    if (typeof entry.ruleId !== 'string' || entry.ruleId === '') fail(`${at}: "ruleId" must be a non-empty string`);
-    if (entry.file !== null && (typeof entry.file !== 'string' || entry.file === '' || entry.file.startsWith('/'))) {
+    if (typeof entry.ruleId !== 'string' || entry.ruleId.length > MAX_RULE_ID_LENGTH || !RULE_ID_PATTERN.test(entry.ruleId)) {
+      fail(`${at}: "ruleId" must be a rule id`);
+    }
+    if (entry.file !== null && (typeof entry.file !== 'string' || entry.file === '' || entry.file.length > MAX_FILE_LENGTH || entry.file.startsWith('/'))) {
       fail(`${at}: "file" must be a relative path or null`);
     }
     if (!Number.isSafeInteger(entry.count) || entry.count < 1) fail(`${at}: "count" must be a positive integer`);

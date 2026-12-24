@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { byRule, scanTree } from './helpers.mjs';
 
-const TOKEN = `ghp_${'A'.repeat(36)}`;
+const TOKEN = `ghp_u8jzPde0IgxLd6GncfBAepfJBd0Kh8oOOL8d`;
 
 function manifest(serverBody) {
   return {
@@ -322,4 +322,44 @@ test('mcp/shell-command-wrapper allows direct interpreters and binaries', async 
     );
     assert.equal(byRule(result, 'mcp/shell-command-wrapper').length, 0, command);
   }
+});
+
+test('mcp/plaintext-secret ignores self describing placeholders and localhost endpoints', async (t) => {
+  for (const value of [
+    'your-openai-api-key',
+    'ADD_YOUR_API_KEY_HERE',
+    'ghp_PLACEHOLDER_NOT_A_REAL_TOKEN',
+    'AKIAIOSFODNN7EXAMPLE',
+    'sk-xxxxxxxxxxxx',
+    '[your-project-id]',
+  ]) {
+    const result = await scanTree(t, manifest(envServer('API_TOKEN', value)));
+    assert.equal(byRule(result, 'mcp/plaintext-secret').length, 0, value);
+  }
+});
+
+test('mcp/plaintext-secret still flags random looking values ending in placeholder words', async (t) => {
+  const result = await scanTree(t, manifest(envServer('API_TOKEN', 'x7F2k9dLm4pQ8wRtZ1yU5vBn3placeholder')));
+  assert.equal(byRule(result, 'mcp/plaintext-secret').length, 1);
+});
+
+test('mcp/plaintext-secret looks for a token before it accepts a placeholder', async (t) => {
+  const accessKey = ['AKIA', 'Z7Q2M4N6P3R5T2WX'].join('');
+  for (const value of [
+    `http://localhost:3000/mcp?token=${TOKEN}`,
+    `https://${TOKEN}@localhost/x`,
+    `[your ${TOKEN}]`,
+    `your-key-${accessKey}`,
+    'your-xoxb-123456789012-123456789012-aB3dE5gH7jK9',
+    'change-me-9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c',
+    '9f8e7d6c5b4a39281706f5e4d3c2b1a09f8e7d6c-placeholder',
+    '[your-x7F2k9dLm4pQ8wRtZ1yU5vBn3]',
+    'postgres://app@localhost/db?password=syntheticSecret',
+    'Winter2024!@localhost',
+  ]) {
+    const result = await scanTree(t, manifest(envServer('API_TOKEN', value)));
+    assert.equal(byRule(result, 'mcp/plaintext-secret').length, 1, value);
+  }
+  const header = await scanTree(t, manifest(`"url": "https://a.example/mcp", "headers": {"Authorization": "your-key-${accessKey}"}`));
+  assert.equal(byRule(header, 'mcp/plaintext-secret').length, 1);
 });
