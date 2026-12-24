@@ -144,6 +144,57 @@ test('repo/child-process-injection allows an execFile argument array', async (t)
   assert.equal(byRule(result, 'repo/child-process-injection').length, 0);
 });
 
+test('repo/child-process-injection ignores exec on a regex literal', async (t) => {
+  const result = await scanTree(t, {
+    'src/hash.js': [
+      `import { execFile } from 'node:child_process';`,
+      `const ok = /^sha/.exec(text + 'x');`,
+      `const flagged = /^sha/i.exec(text + 'x');`,
+    ].join('\n') + '\n',
+  });
+  assert.equal(byRule(result, 'repo/child-process-injection').length, 0);
+});
+
+test('repo/child-process-injection ignores exec on regex constants', async (t) => {
+  const result = await scanTree(t, {
+    'src/hash.js': [
+      `import { execFile } from 'node:child_process';`,
+      'const NAME = /^md5/i;',
+      'const match = NAME.exec(text.slice(start, start + length));',
+      `const REGEXP_NAME = new RegExp('^md5', 'i');`,
+      'const other = REGEXP_NAME.exec(text + suffix);',
+    ].join('\n') + '\n',
+  });
+  assert.equal(byRule(result, 'repo/child-process-injection').length, 0);
+});
+
+test('repo/child-process-injection still flags execSync on a regex-named receiver', async (t) => {
+  const result = await scanTree(t, {
+    'src/hash.js': [
+      `import { execSync } from 'node:child_process';`,
+      'const NAME = /^md5/i;',
+      'NAME.execSync(cmd + x);',
+    ].join('\n') + '\n',
+  });
+  assert.equal(byRule(result, 'repo/child-process-injection').length, 1);
+});
+
+test('repo/child-process-injection keeps finding real child_process exec calls', async (t) => {
+  const result = await scanTree(t, {
+    'src/bare.js': `import { exec } from 'node:child_process';\nexec(cmd + x);\n`,
+    'src/receiver.js': `const cp = require('node:child_process');\ncp.exec(cmd + x);\n`,
+    'src/module.js': `import child_process from 'node:child_process';\nchild_process.exec(cmd + x);\n`,
+    'src/require.js': `require('child_process').exec(cmd + x);\nrequire('node:child_process').exec(cmd + x);\n`,
+    'src/unknown.js': `const cp = require('node:child_process');\nconst tool = makeTool();\ntool.exec(cmd + x);\n`,
+    'src/alias.js': `import { exec as run } from 'node:child_process';\nrun(cmd + x);\n`,
+  });
+  const findings = byRule(result, 'repo/child-process-injection');
+  assert.deepEqual(
+    findings.map((finding) => finding.file).sort(),
+    ['src/bare.js', 'src/module.js', 'src/receiver.js', 'src/require.js', 'src/require.js', 'src/unknown.js'],
+  );
+});
+
 test('repo/missing-security-policy warns when no policy exists', async (t) => {
   const result = await scanTree(t, { 'package.json': '{"name": "demo"}\n' });
   const findings = byRule(result, 'repo/missing-security-policy');

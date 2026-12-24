@@ -390,6 +390,46 @@ export function readCallArgument(text, openParenIndex, onRead = () => {}) {
 // Calls can be nested, so reading every argument in full is quadratic.
 const MAX_ARGUMENT_CHARACTERS = 20_000_000;
 
+const REGEX_CONST_RE =
+  /\bconst\s+([A-Za-z_$][\w$]*)\s*(?::[^=;\n]+)?=\s*(?:\/[^\n/]+\/[a-z]*(?=\s*(?:[;,)}\n]|$))|(?:new\s+)?RegExp\s*\()/g;
+
+/** Names of `const` bindings initialized to a regular expression, read from masked JS. */
+function regexConstantNames(maskedCode) {
+  const names = new Set();
+  for (const match of maskedCode.matchAll(REGEX_CONST_RE)) names.add(match[1]);
+  return names;
+}
+
+/** True when the receiver ending at `receiverEnd` is a regular expression literal. */
+function endsWithRegexLiteral(maskedCode, receiverEnd) {
+  if (receiverEnd < 0) return false;
+  const lineStart = maskedCode.lastIndexOf('\n', receiverEnd) + 1;
+  const before = maskedCode.slice(lineStart, receiverEnd + 1);
+  const match = /\/[^\n/]+\/[a-z]*$/.exec(before);
+  return match !== null && mayStartRegex(maskedCode, lineStart + match.index);
+}
+
+/** True when an exec call is a method of a regular expression, not a shell command. */
+function isRegexExecReceiver(masked, maskedCode, regexNames, callStart) {
+  let at = callStart - 1;
+  while (at >= 0 && /\s/.test(masked[at])) at -= 1;
+  if (masked[at] !== '.') return false;
+  at -= 1;
+  while (at >= 0 && /\s/.test(masked[at])) at -= 1;
+  if (endsWithRegexLiteral(maskedCode, at)) return true;
+  if (at < 0) return false;
+
+  const identifier = /([A-Za-z_$][\w$]*)$/.exec(masked.slice(0, at + 1));
+  if (identifier === null) return false;
+  const name = identifier[1];
+  const nameStart = at + 1 - name.length;
+  if (nameStart > 0) {
+    const previous = masked[nameStart - 1];
+    if (previous === '.' || /[\w$]/.test(previous)) return false;
+  }
+  return regexNames.has(name);
+}
+
 const childProcessInjection = defineRule({
   id: 'repo/child-process-injection',
   title: 'Shell command is built from an interpolated value',
@@ -404,12 +444,18 @@ const childProcessInjection = defineRule({
   match: (file) => file.text.includes('child_process'),
   check(ctx) {
     const masked = maskJsSource(ctx.text);
+    const maskedCode = maskJsSource(ctx.text, { strings: true });
+    const regexNames = regexConstantNames(maskedCode);
     const findings = [];
-    const regex = /\b(?:exec|execSync)\s*\(/g;
+    const regex = /\b(exec|execSync)\s*\(/g;
     let match = regex.exec(masked);
 
     let scanned = 0;
     while (match !== null) {
+      if (match[1] === 'exec' && isRegexExecReceiver(masked, maskedCode, regexNames, match.index)) {
+        match = regex.exec(masked);
+        continue;
+      }
       const openParen = regex.lastIndex - 1;
       if (scanned > MAX_ARGUMENT_CHARACTERS) {
         ctx.diagnostic?.('call-scan-work-limit', `${ctx.path}: too many nested exec calls; later calls were not checked`);
