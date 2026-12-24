@@ -215,6 +215,67 @@ test('supply-chain/npmrc-strict-ssl-off ignores comments, https and environment 
   assert.equal(byRule(result, 'supply-chain/npmrc-strict-ssl-off').length, 0);
 });
 
+test('supply-chain/pip-http-index-url flags index options and hides URL credentials', async (t) => {
+  const result = await scanTree(t, {
+    'python/requirements-dev.txt': [
+      '--index-url "http://user:secret@example.test/simple"',
+      '  -i http://example.test:8080/simple',
+      '--index-url=HTTP://example.test/simple',
+      '-ihttp://example.test/simple',
+      '-i \\',
+      '  http://example.test/simple',
+    ].join('\r\n'),
+    'python/constraints-test.txt': '--index-url=http://example.test/simple\n',
+  });
+  const findings = byRule(result, 'supply-chain/pip-http-index-url');
+  assert.equal(findings.length, 6);
+  assert.deepEqual(findings.map(({ line, column }) => [line, column]), [
+    [1, 1], [1, 1], [2, 3], [3, 1], [4, 1], [5, 1],
+  ]);
+  for (const finding of findings) {
+    assert.equal(finding.cwe, 'CWE-319');
+    assert.doesNotMatch(finding.message, /secret|example\.test/);
+  }
+});
+
+test('supply-chain/pip-http-index-url flags pip.conf and pip.ini at the option key', async (t) => {
+  const result = await scanTree(t, {
+    'pip.conf': '[global]\r\n  INDEX_URL = http://example.test/simple\r\n',
+    'pip.ini': '[install]\nindex-url =\n    http://example.test/simple\n',
+  });
+  const findings = byRule(result, 'supply-chain/pip-http-index-url');
+  assert.deepEqual(findings.map(({ line, column }) => [line, column]), [[2, 3], [2, 1]]);
+});
+
+test('supply-chain/pip-http-index-url keeps secure, loopback and unrelated values clean', async (t) => {
+  const result = await scanTree(t, {
+    'requirements.txt': [
+      '--index-url https://pypi.org/simple',
+      '-i http://localhost:8080/simple',
+      '-i http://127.0.0.1:8080/simple',
+      '-i http://[::1]/simple',
+      '-i http://',
+      '--index-url ${PIP_INDEX_URL}',
+      '--index-url http://${PIP_HOST}/simple',
+      '# --index-url http://example.test/simple',
+      '--find-links "--index-url=http://example.test/simple"',
+      '--extra-index-url http://example.test/simple',
+      'demo @ http://example.test/demo.whl',
+      'demo==1.2 --index-url http://example.test/simple',
+    ].join('\n'),
+    'pip.ini': '[global]\n; index-url = http://example.test/simple\nextra-index-url = http://example.test/simple\nindex-url = http://127.1.2.3/simple\n',
+    'notes.txt': '--index-url http://example.test/simple\n',
+  });
+  assert.deepEqual(byRule(result, 'supply-chain/pip-http-index-url'), []);
+});
+
+test('supply-chain/pip-http-index-url checks the real host even if user info resembles loopback', async (t) => {
+  const result = await scanTree(t, {
+    'requirements.txt': '-i http://localhost@example.test/simple\n-i http://localhost.example.test/simple\n',
+  });
+  assert.equal(byRule(result, 'supply-chain/pip-http-index-url').length, 2);
+});
+
 test('supply-chain/pip-extra-index-url flags requirements forms and hides URLs', async (t) => {
   const result = await scanTree(t, {
     'requirements.txt': [

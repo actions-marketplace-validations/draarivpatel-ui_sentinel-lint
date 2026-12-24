@@ -2915,6 +2915,20 @@ function analyzeTokens(tokens, state, events, outerContext) {
       }
     }
 
+    // for NAME in WORDS and select NAME in WORDS give the name one of the words, and without `in` an argument of the script.
+    const loop = classification.prefixEnd > 0 && /^(?:for|select)$/.test(unquotedStaticWordText(words[classification.prefixEnd - 1]) ?? '');
+    const loopName = loop ? staticWordText(words[classification.prefixEnd]) : null;
+    if (loopName !== null && /^[A-Za-z_]\w*$/.test(loopName)) {
+      const listed = unquotedStaticWordText(words[classification.prefixEnd + 1]) === 'in';
+      let use = null;
+      for (const word of listed ? words.slice(classification.prefixEnd + 2) : []) use = strongerUse(use, assignmentTaint(word, preCommandState, context).use);
+      const provenance = listed ? use?.provenance : preCommandState.get('@');
+      if (provenance !== undefined) {
+        const weak = listed ? use.level === 'weak' : provenance.weak === true;
+        addTaint(loopName, copyProvenance(loopName, words[classification.prefixEnd], { provenance, derived: use?.derived }, weak), false);
+      }
+    }
+
     const newArguments = resolved.commandName === 'set' && !command.inFunctionBody ? positionalWords(words, resolved.effectiveIndex) : null;
     if (newArguments !== null) {
       const uses = positionalUses(newArguments, preCommandState, context);

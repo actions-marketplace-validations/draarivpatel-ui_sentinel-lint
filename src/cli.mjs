@@ -18,6 +18,7 @@ import { applyBaseline, BaselineError, formatBaseline, loadBaseline } from './ba
 import { ConfigError, CONFIG_FILE, DEFAULT_CONFIG, loadConfig } from './config.mjs';
 import { resolveRules, scan } from './engine.mjs';
 import { formatReport, REPORTER_NAMES } from './reporters/index.mjs';
+import { applyFixes, formatFixDiff, formatFixSummary, planFixes } from './fix.mjs';
 import { PluginError, loadPluginRules } from './plugins.mjs';
 import { loadBuiltinRules, RULE_COUNT } from './rules/index.mjs';
 import { meetsThreshold, SEVERITIES } from './rule-api.mjs';
@@ -55,6 +56,9 @@ Scan options:
   --baseline <file>      Fail only on findings that are not in this baseline
   --write-baseline <file>
                          Record the current findings as a baseline and exit 0
+  --fix                  Move untrusted expressions in run: scripts into env:, then
+                         report what is left; unclear cases are skipped and listed
+  --fix-dry-run          Print the changes --fix would make and write nothing
   --color / --no-color   Force ANSI colors on or off
 
 Init options:
@@ -97,6 +101,8 @@ const BOOLEAN_FLAGS = new Set([
   'color',
   'no-color',
   'force',
+  'fix',
+  'fix-dry-run',
   'help',
   'version',
 ]);
@@ -135,6 +141,8 @@ export function parseArgv(argv) {
     baseline: null,
     writeBaseline: null,
     force: false,
+    fix: false,
+    fixDryRun: false,
     help: false,
     version: false,
   };
@@ -250,6 +258,18 @@ export function parseArgv(argv) {
   if (options.baseline !== null && options.writeBaseline !== null) {
     throw new UsageError('--baseline and --write-baseline cannot be used together');
   }
+  if (options.command !== 'scan' && (options.fix || options.fixDryRun)) {
+    throw new UsageError('--fix and --fix-dry-run are only valid for scan');
+  }
+  if (options.fix && options.fixDryRun) {
+    throw new UsageError('--fix and --fix-dry-run cannot be used together');
+  }
+  if (options.fixDryRun && (options.output !== null || options.writeBaseline !== null)) {
+    throw new UsageError('--fix-dry-run writes no files, so it cannot be used with --output or --write-baseline');
+  }
+  if (options.fixDryRun && options.format !== null && options.format !== 'terminal') {
+    throw new UsageError('--fix-dry-run prints a diff, so it cannot be used with another format');
+  }
   if (options.command !== 'init' && options.force) {
     throw new UsageError('--force is only valid for init');
   }
@@ -322,6 +342,15 @@ export function incompleteNotice(result, limit = 10) {
   return `${lines.join('\n')}\n`;
 }
 
+/** Plan the edits for a scan. A single file named through a link stays as it is. */
+async function planScanFixes(target, scanned, config) {
+  const plan = planFixes(scanned, { maxFileSize: config.maxFileSize });
+  const stat = await fs.lstat(target);
+  if (!stat.isSymbolicLink() || (await fs.stat(target)).isDirectory()) return plan;
+  const refused = plan.fixed.map(({ file, line, column }) => ({ file, line, column, reason: 'the scan path is a link to a file' }));
+  return { files: [], fixed: [], skipped: [...plan.skipped, ...refused] };
+}
+
 export async function loadRulesForScan(configResult, cliPlugins) {
   const builtin = loadBuiltinRules();
   const configured = Array.isArray(configResult.config.plugins) ? configResult.config.plugins : [];
@@ -385,11 +414,36 @@ async function commandScan(options, io) {
   const baseline = baselinePath === null ? null : await loadBaseline(baselinePath, options.baseline);
 
   const rules = await loadRulesForScan(configResult, options.plugins);
-  const scanned = await scan({ root: target, config, rules });
+  let scanned = await scan({ root: target, config, rules });
+  let fixDiff = null;
+  let staleBefore = null;
+  if (options.fix || options.fixDryRun) {
+    let plan = await planScanFixes(target, scanned, config);
+    if (options.fixDryRun) {
+      fixDiff = formatFixDiff(plan.files);
+    } else {
+      for (const file of plan.files) {
+        for (const other of [reportPath, writeBaselinePath]) {
+          if (other !== null && (await isSameFile(file.absolutePath, other))) {
+            throw new UsageError('the report or baseline would replace a file that --fix changes');
+          }
+        }
+      }
+      plan = await applyFixes(await fs.realpath(scanFolder), plan);
+      if (plan.files.length > 0) {
+        // Report what is on disk now, not what the first scan saw. An entry is
+        // not stale because its finding was just fixed.
+        if (baseline !== null) staleBefore = applyBaseline(scanned, baseline).baseline.stale;
+        scanned = await scan({ root: target, config, rules });
+      }
+    }
+    write(io.stderr, formatFixSummary(plan, { dryRun: options.fixDryRun, quiet: options.quiet }));
+  }
   const result = baseline === null ? scanned : applyBaseline(scanned, baseline);
+  if (staleBefore !== null) result.baseline.stale = staleBefore;
 
   const format = options.format ?? 'terminal';
-  const report = formatReport(format, result, {
+  const report = fixDiff ?? formatReport(format, result, {
     version: VERSION,
     quiet: options.quiet,
     color: options.color ?? undefined,
@@ -413,7 +467,7 @@ async function commandScan(options, io) {
     }
   }
 
-  if (!result.complete && (format !== 'terminal' || (options.output !== null && options.output !== '-'))) {
+  if (!result.complete && (fixDiff !== null || format !== 'terminal' || (options.output !== null && options.output !== '-'))) {
     write(io.stderr, incompleteNotice(result));
   }
 

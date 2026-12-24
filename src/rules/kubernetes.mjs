@@ -270,6 +270,13 @@ function isZero(value) {
   return value !== null && (value.style === 'plain' ? !STRING_TAGS.has(value.tag) : INTEGER_TAGS.has(value.tag)) && /^[-+]?0(?:[0_]*(?:\.0+)?|[xob][0_]*0)$/.test(value.value);
 }
 
+/** A whole number above zero, written the same ways as in isZero. */
+function isPositiveInteger(value) {
+  return value !== null && !isZero(value)
+    && (value.style === 'plain' ? !STRING_TAGS.has(value.tag) : INTEGER_TAGS.has(value.tag))
+    && /^\+?(?:\d[\d_]*(?:\.0+)?|0x[\da-fA-F_]+|0o[0-7_]+|0b[01_]+)$/.test(value.value);
+}
+
 /** Collects one finding for each place in the file, up to the limit. */
 function findingList(ctx) {
   const findings = [];
@@ -818,9 +825,70 @@ export const automountServiceAccountTokenRule = defineRule({
   },
 });
 
+export const hostPortExposedRule = defineRule({
+  id: 'k8s/host-port-exposed',
+  title: 'Kubernetes container binds a port of its node',
+  category: 'k8s',
+  severity: 'warning',
+  cwe: 'CWE-668',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8shost-port-exposed`,
+  rationale:
+    'A hostPort opens the container port on the network interface of every node the pod runs on. Clients reach it without going through a Service, and depending on the network plugin also past network policies.',
+  fix: 'Remove hostPort and expose the workload through a Service or an Ingress. If a node agent really needs it, set hostIP to a local address and ignore this finding with a reason.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    // Many pods can share one list through an alias. Each is read once.
+    const lists = new Set();
+    const itemsOf = (list) => {
+      if (list?.kind !== 'seq' || lists.has(list)) return [];
+      lists.add(list);
+      return new Set(list.items.map(resolveNode));
+    };
+    return checkPodSpecs(ctx, [...CONTAINER_KEYS, 'ports', 'hostPort'], (spec, settings, add) => {
+      for (const key of CONTAINER_KEYS) {
+        for (const containers of follow(settings, spec, [key])) {
+          for (const container of itemsOf(containers)) {
+            for (const ports of follow(settings, container, ['ports'])) {
+              for (const port of itemsOf(ports)) {
+                for (const setting of settings.find(port, 'hostPort')) {
+                  if (isPositiveInteger(scalarNode(setting.value))) add(setting, 'This container sets hostPort and opens a port on its node. Remove it and expose the workload through a Service.');
+                }
+              }
+            }
+          }
+        }
+      }
+    });
+  },
+});
+
+export const writableRootFilesystemRule = defineRule({
+  id: 'k8s/writable-root-filesystem',
+  title: 'Kubernetes container has a writable root filesystem',
+  category: 'k8s',
+  severity: 'warning',
+  cwe: 'CWE-732',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8swritable-root-filesystem`,
+  rationale:
+    'With a writable root filesystem a compromised process can replace binaries, change configuration or store its own tools in the container.',
+  fix: 'Set readOnlyRootFilesystem: true in the container securityContext and mount an emptyDir volume for each path the workload writes to.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    return checkPodSpecs(ctx, [...CONTAINER_KEYS, 'securityContext', 'readOnlyRootFilesystem'], (spec, settings, add) => {
+      for (const context of containerContexts(settings, spec)) {
+        for (const setting of settings.find(context, 'readOnlyRootFilesystem')) {
+          if (isFalse(scalarNode(setting.value))) add(setting, 'This container sets readOnlyRootFilesystem: false. Set it to true and mount a volume for the paths the workload writes to.');
+        }
+      }
+    });
+  },
+});
+
 export const kubernetesRules = Object.freeze([
   privilegedContainerRule, hostNetworkEnabledRule, allowPrivilegeEscalationRule, runAsRootUserRule,
   hostPathVolumeRule, dangerousLinuxCapabilitiesRule, procMountUnmaskedRule,
   shareProcessNamespaceRule, automountServiceAccountTokenRule, seccompProfileUnconfinedRule,
-  apparmorProfileUnconfinedRule,
+  apparmorProfileUnconfinedRule, writableRootFilesystemRule, hostPortExposedRule,
 ]);

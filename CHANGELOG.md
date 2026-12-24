@@ -4,10 +4,68 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-24
+
+### Added
+
+- Added `--fix`, which repairs `actions/script-injection` findings by moving the expression into `env:` and using a quoted variable, and `--fix-dry-run`, which prints the change as a diff and writes nothing. Cases that are not clear are skipped and listed with a reason. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#100](https://github.com/draarivpatel-ui/sentinel-lint/pull/100).
+- Added `container/compose-apparmor-unconfined`, which reports a Compose service that turns AppArmor off with `security_opt`. Contributed by [@musaaak](https://github.com/musaaak) in [#132](https://github.com/draarivpatel-ui/sentinel-lint/pull/132).
+- Added `supply-chain/pip-http-index-url`, which reports a pip package index that is set with plain `http://`. Contributed by [@AK-Lmn](https://github.com/AK-Lmn) in [#134](https://github.com/draarivpatel-ui/sentinel-lint/pull/134).
+
+### Fixed
+
+- `repo/dangerous-html-sink` no longer reports `innerHTML` or `outerHTML` set to one plain string or `null`. Contributed by [@AK-Lmn](https://github.com/AK-Lmn) in [#133](https://github.com/draarivpatel-ui/sentinel-lint/pull/133).
+- `container/*` rules no longer read `Dockerfile.md` and lower case names with a common source code extension, such as `dockerfile.py`, as Dockerfiles. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#130](https://github.com/draarivpatel-ui/sentinel-lint/pull/130).
+- `actions/script-injection` and `actions/github-script-injection` no longer report an expression that reads untrusted input but can only be fixed text, true or false. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#131](https://github.com/draarivpatel-ui/sentinel-lint/pull/131).
+
+### Security
+
+This made a scan pass although a rule should have reported something.
+
+- A comment in JavaScript or Python ends at every line break of the language, also at a lone carriage return, U+2028 or U+2029. Before, the code after such a break was read as part of the comment, and no rule saw it.
+
+## [0.8.1] - 2026-12-24
+
+### Security
+
+- `repo/hardcoded-token` reports OpenAI keys that start with `sk-proj-`, `sk-svcacct-` or `sk-admin-`, and Google API keys that end in a hyphen. Found by [@thecodeworm](https://github.com/thecodeworm).
+
+## [0.8.0] - 2026-12-24
+
+### Added
+
+- Added `repo/python-flask-debug-true`, which reports Flask apps started with `debug=True`. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#105](https://github.com/draarivpatel-ui/sentinel-lint/pull/105).
+- Added `container/mutable-base-image`, which reports Dockerfile base images without a tag or on `latest`. Contributed by [@s0um1kx](https://github.com/s0um1kx) in [#108](https://github.com/draarivpatel-ui/sentinel-lint/pull/108).
+- Added `repo/python-hashlib-weak-hash`, which reports Python `hashlib` calls with MD5 or SHA-1. Contributed by [@sultanofficial717](https://github.com/sultanofficial717) in [#117](https://github.com/draarivpatel-ui/sentinel-lint/pull/117).
+
+### Changed
+
+- An ignore comment with text that holds no rule id, such as `sentinel-ignore-line dangerous-eval`, no longer suppresses every rule. It suppresses nothing, and the scan says where it is. Put a reason behind `--`.
+
+### Security
+
+These cases made a scan pass although a rule should have reported something. Found by [@thecodeworm](https://github.com/thecodeworm).
+
+- `actions/expression-dataflow` follows an untrusted value into the name of a `for` or `select` loop.
+- An exclude pattern such as `__*__` or `**/__*` no longer leaves out every folder.
+- `repo/dangerous-eval` reads on after an apostrophe in JSX text.
+
+## [0.7.0] - 2026-12-24
+
 ### Added
 
 - Added `k8s/seccomp-profile-unconfined`, which reports a pod or container that turns seccomp filtering off. Contributed by [@AK-Lmn](https://github.com/AK-Lmn) in [#91](https://github.com/draarivpatel-ui/sentinel-lint/pull/91).
 - Added `gitlab/mutable-image-tag`, which reports a GitLab CI job image without a tag or on `latest`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#57](https://github.com/draarivpatel-ui/sentinel-lint/pull/57).
+- Added `k8s/apparmor-profile-unconfined`, which reports a pod, container or annotation that turns AppArmor off. Contributed by [@techkayacodes](https://github.com/techkayacodes) in [#97](https://github.com/draarivpatel-ui/sentinel-lint/pull/97).
+- Added `repo/python-tempfile-mktemp`, which reports Python calls to `tempfile.mktemp`. Contributed by [@shreeyasriram10](https://github.com/shreeyasriram10) in [#98](https://github.com/draarivpatel-ui/sentinel-lint/pull/98).
+- Added `terraform/public-bucket-acl`, the first Terraform rule, which reports S3 buckets with a public ACL or without public ACL blocking. Contributed by [@dansowaaaa](https://github.com/dansowaaaa) in [#99](https://github.com/draarivpatel-ui/sentinel-lint/pull/99).
+- Added `k8s/writable-root-filesystem`, which reports Kubernetes containers with `readOnlyRootFilesystem: false`. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#101](https://github.com/draarivpatel-ui/sentinel-lint/pull/101).
+- Added `k8s/host-port-exposed`, which reports Kubernetes containers that bind a port of their node. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#102](https://github.com/draarivpatel-ui/sentinel-lint/pull/102).
+- `repo/hardcoded-token` and `mcp/plaintext-secret` now recognize Neon API keys (`napi_`) and the database passwords that Neon generates (`npg_`), also inside a connection string.
+
+### Fixed
+
+- `repo/python-subprocess-shell-true` also finds calls under an imported name, such as `from subprocess import run`. Contributed by [@Brilliancoder](https://github.com/Brilliancoder) in [#96](https://github.com/draarivpatel-ui/sentinel-lint/pull/96).
 
 ## [0.6.0] - 2026-12-24
 
@@ -163,7 +221,11 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.8.1...v0.9.0
+[0.8.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.8.0...v0.8.1
+[0.8.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.4.0...v0.5.0

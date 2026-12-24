@@ -130,6 +130,62 @@ test('actions/script-injection handles CRLF workflow line endings', async (t) =>
   assert.equal(byRule(result, 'actions/script-injection').length, 1);
 });
 
+const FIXED_TEXT = [
+  "npm publish ${{ inputs.beta && '--tag beta' || '' }}",
+  "cargo ${{ inputs.platform == 'win' && 'xwin build' || 'build' }}",
+  "echo ${{ inputs.platform == 'win' }}",
+  "echo ${{ !inputs.beta }} ${{ contains(github.event.issue.title, 'x') }}",
+  "echo ${{ case(inputs.a == 'x', 'b', 'c') }}",
+  "echo # ${{ github.event.issue.body == 'x' }}",
+];
+
+const CAN_PRINT_INPUT = [
+  "${{ inputs.platform || 'x' }}",
+  "${{ inputs.beta || 'x' }}",
+  "${{ 'x' && inputs.beta }}",
+  "${{ format('{0}', inputs.beta) }}",
+  "${{ inputs.a == 'x' && inputs.b || '' }}",
+  "${{ (inputs.a || 'x') && inputs.b }}",
+  '${{ toJSON(github.event) }}',
+  '${{ join(github.event.commits.*.message) }}',
+  '${{ fromJSON(inputs.a).b }}',
+  '${{ fromJSON(toJSON(toJSON(github.event))) }}',
+  '${{ inputs[github.event.x] }}',
+  '${{ secrets[inputs.name] }}',
+  "${{ vars[format('{0}_URL', inputs.name)] }}",
+  '${{ env.TITLE }}',
+  "${{ case(inputs.a == 'x', inputs.b, '') }}",
+  "${{ case(inputs.a == 'x', github.event.comment, '').body }}",
+  '${{ inputs.a == }}',
+];
+
+function runStep(script) {
+  return workflow([
+    'jobs:',
+    '  b:',
+    '    steps:',
+    '      - env:',
+    '          TITLE: ${{ github.event.issue.title }}',
+    '          FLAG: ${{ github.event.issue.title == \'x\' }}',
+    '        run: |',
+    `          ${script}`,
+  ]);
+}
+
+for (const script of [...FIXED_TEXT, 'echo ${{ env.FLAG }}']) {
+  test(`actions/script-injection allows fixed text: ${script}`, async (t) => {
+    const result = await scanTree(t, runStep(script));
+    assert.equal(byRule(result, 'actions/script-injection').length, 0);
+  });
+}
+
+for (const expression of CAN_PRINT_INPUT) {
+  test(`actions/script-injection flags input that can come out: ${expression}`, async (t) => {
+    const result = await scanTree(t, runStep(`echo ${expression}`));
+    assert.equal(byRule(result, 'actions/script-injection').length, 1);
+  });
+}
+
 test('actions/unpinned-action flags a ref that is not commit pinned', async (t) => {
   const result = await scanTree(t, workflow(['jobs:', '  b:', '    steps:', '      - uses: tj-actions/changed-files@v40']));
   const findings = byRule(result, 'actions/unpinned-action');

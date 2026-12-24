@@ -8,9 +8,9 @@
  *   const value = eval(input); // sentinel-ignore-line repo/dangerous-eval
  *   // sentinel-ignore-file -- generated fixture
  *
- * A marker with no rule ids suppresses every rule for its target. Rule ids are
- * validated by shape, so free text in a reason cannot accidentally suppress a
- * rule. Everything after "--" is treated as a human reason and ignored.
+ * A marker with nothing behind it suppresses every rule for its target. With
+ * text that holds no rule id, such as a mistyped one, it suppresses nothing.
+ * Everything after "--" is treated as a human reason and ignored.
  */
 
 const MARKER_PATTERN = /sentinel-ignore-(next-line|line|file)\b([^\r\n]*?)(?=sentinel-ignore-|[\r\n]|$)/g;
@@ -31,8 +31,12 @@ function addSuppression(store, ruleIds) {
   for (const ruleId of ruleIds) store.rules.add(ruleId);
 }
 
+// The start of the reason, or the end of the comment that the marker stands in.
+const MARKER_END = /--|\*\/|#\}/;
+
+/** The rule ids behind a marker, or null when the text there names none. */
 function ruleIdsFrom(rest) {
-  const text = rest.split('--')[0];
+  const text = rest.split(MARKER_END, 1)[0];
   const ruleIds = [];
   let index = 0;
   while (index < text.length) {
@@ -58,7 +62,8 @@ function ruleIdsFrom(rest) {
     ruleIds.push(text.slice(start, end));
     index = end;
   }
-  return ruleIds;
+  // A quote right behind the marker ends the string it stands in, so other text there is not about it.
+  return ruleIds.length === 0 && !/^["'`]/.test(text) && /[\p{L}\p{N}]/u.test(text) ? null : ruleIds;
 }
 
 /**
@@ -69,6 +74,7 @@ function ruleIdsFrom(rest) {
  *   fileAll: boolean,
  *   fileRules: Set<string>,
  *   lineMap: Map<number, {all: boolean, rules: Set<string>}>,
+ *   unreadLines: number[],
  *   isFileIgnored(ruleId?: string): boolean,
  *   isSuppressed(line: number, ruleId: string): boolean
  * }}
@@ -77,6 +83,7 @@ export function buildIgnoreMap(text) {
   const lines = String(text).split('\n');
   const fileRules = new Set();
   const lineMap = new Map();
+  const unreadLines = [];
   let fileAll = false;
 
   for (let index = 0; index < lines.length; index += 1) {
@@ -91,6 +98,10 @@ export function buildIgnoreMap(text) {
       if (match === null) continue;
       const kind = match[1];
       const ruleIds = ruleIdsFrom(match[2] ?? '');
+      if (ruleIds === null) {
+        unreadLines.push(lineNumber);
+        continue;
+      }
 
       if (kind === 'file') {
         if (ruleIds.length === 0) fileAll = true;
@@ -120,7 +131,7 @@ export function buildIgnoreMap(text) {
     return store.all || store.rules.has(ruleId);
   }
 
-  return { fileAll, fileRules, lineMap, isFileIgnored, isSuppressed };
+  return { fileAll, fileRules, lineMap, unreadLines, isFileIgnored, isSuppressed };
 }
 
 /**

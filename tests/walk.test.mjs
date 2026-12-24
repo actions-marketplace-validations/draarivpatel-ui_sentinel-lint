@@ -106,6 +106,15 @@ test('exclude globs remove files and directories', async (t) => {
   );
 });
 
+test('an exclude glob leaves out a folder only when it covers all of it', async (t) => {
+  const root = await makeTree(t, { 'src/a.js': 'a\n', 'src/__b__/c.js': 'c\n', 'src/d/__e.js': 'e\n', 'gen/x/y.js': 'y\n' });
+  const left = async (exclude) => (await walkRepository(root, { exclude })).files.map((file) => file.path).sort();
+  assert.deepEqual(await left(['__*__']), ['gen/x/y.js', 'src/a.js', 'src/d/__e.js']);
+  assert.deepEqual(await left(['**/__*', 'gen/**']), ['src/a.js']);
+  assert.deepEqual(await left(['src/*', 'gen/**/*']), []);
+  assert.deepEqual(await left(['**']), []);
+});
+
 test('the file limit stops the walk and reports it', async (t) => {
   const root = await makeTree(t, { 'a.txt': 'a\n', 'b.txt': 'b\n', 'c.txt': 'c\n' });
   const walked = await walkRepository(root, { maxFiles: 1 });

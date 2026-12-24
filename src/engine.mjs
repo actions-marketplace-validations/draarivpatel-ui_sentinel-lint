@@ -182,6 +182,12 @@ export async function scan(options = {}) {
     let ignoreMap = null;
     if (file !== undefined && hasIgnoreMarkers(file.text)) {
       ignoreMap = buildIgnoreMap(file.text);
+      if (ignoreMap.unreadLines.length > 0) {
+        pushDiagnostic({
+          code: 'ignore-without-rule',
+          message: `${filePath}:${ignoreMap.unreadLines[0]}: this ignore comment names no rule id such as repo/dangerous-eval, so it suppresses nothing. Put a reason behind "--".`,
+        });
+      }
     }
     ignoreCache.set(filePath, ignoreMap);
     return ignoreMap;

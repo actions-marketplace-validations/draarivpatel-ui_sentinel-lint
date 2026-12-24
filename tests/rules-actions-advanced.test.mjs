@@ -438,6 +438,25 @@ test('actions/github-script-injection accepts runtime access and trusted context
   assert.equal(byRule(result, GITHUB_SCRIPT_RULE).length, 0);
 });
 
+test('actions/github-script-injection allows an expression that can only be fixed text', async (t) => {
+  const scripted = (expression) => ({
+    '.github/workflows/ci.yml': [
+      'jobs:',
+      '  b:',
+      '    steps:',
+      '      - uses: actions/github-script@v8',
+      '        with:',
+      '          script: |',
+      `            f("${expression}")`,
+      '',
+    ].join('\n'),
+  });
+  const quiet = await scanTree(t, scripted("${{ inputs.beta && 'beta' || '' }}"));
+  assert.equal(byRule(quiet, GITHUB_SCRIPT_RULE).length, 0);
+  const loud = await scanTree(t, scripted("${{ inputs.beta || '' }}"));
+  assert.equal(byRule(loud, GITHUB_SCRIPT_RULE).length, 1);
+});
+
 test('actions/github-script-injection ignores other inputs and other actions', async (t) => {
   const result = await scanTree(
     t,

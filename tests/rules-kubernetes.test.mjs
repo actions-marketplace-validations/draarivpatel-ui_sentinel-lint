@@ -1284,3 +1284,122 @@ test('k8s/apparmor-profile-unconfined reads many annotations in many pods to the
   assert.equal(result.findings.filter((f) => f.ruleId === 'k8s/apparmor-profile-unconfined').length, 1);
   assert.ok(performance.now() - start < 5000);
 });
+
+const WRITABLE_ROOT_RULE = 'k8s/writable-root-filesystem';
+
+async function writableRootFindings(t, text, file = 'k8s/workload.yaml') {
+  return byRule(await scanTree(t, { [file]: text }), WRITABLE_ROOT_RULE);
+}
+
+test('k8s/writable-root-filesystem flags every container list in every workload', async (t) => {
+  for (const kind of ['Pod', 'Deployment', 'DaemonSet', 'StatefulSet', 'ReplicaSet', 'Job', 'CronJob']) {
+    const keys = kind === 'Pod' ? ['spec'] : kind === 'CronJob'
+      ? ['spec', 'jobTemplate', 'spec', 'template', 'spec'] : ['spec', 'template', 'spec'];
+    for (const container of ['containers', 'initContainers', 'ephemeralContainers']) {
+      const indent = '  '.repeat(keys.length);
+      const lines = [
+        `kind: ${kind}`, ...keys.map((key, index) => `${'  '.repeat(index)}${key}:`),
+        `${indent}${container}:`, `${indent}- name: app`, `${indent}  securityContext:`,
+        `${indent}    readOnlyRootFilesystem: false # temporary`,
+      ];
+      const found = await writableRootFindings(t, `${lines.join('\n')}\n`);
+      assert.deepEqual(found.map((f) => [f.line, f.column]), [[lines.length, indent.length + 5]], `${kind}/${container}`);
+      assert.equal(found[0].severity, 'warning');
+      assert.equal(found[0].cwe, 'CWE-732');
+      assert.match(found[0].message, /readOnlyRootFilesystem: false/);
+    }
+  }
+});
+
+test('k8s/writable-root-filesystem reads flow, Lists, anchors, merge keys and CRLF', async (t) => {
+  const flow = 'items: [{kind: Pod, spec: {containers: [{securityContext: {"readOnlyRootFilesystem": False}}]}}]';
+  assert.deepEqual((await writableRootFindings(t, `kind: List\n${flow}\n`)).map((f) => [f.line, f.column]),
+    [[2, flow.indexOf('"readOnly') + 1]]);
+  const shared = [
+    'kind: Pod', 'spec:', '  containers:', '  - securityContext: &shared', '      readOnlyRootFilesystem: false',
+    '  - securityContext: *shared', '  - securityContext: {<<: *shared, readOnlyRootFilesystem: true}',
+    '  - securityContext: {<<: *shared, runAsNonRoot: true}', '',
+  ];
+  for (const newline of ['\n', '\r\n']) {
+    assert.deepEqual((await writableRootFindings(t, shared.join(newline))).map((f) => f.line), [5]);
+  }
+  const helm = pod(['      securityContext:', '        {{- if .Values.debug }}', '        readOnlyRootFilesystem: false', '        {{- end }}']);
+  assert.equal((await writableRootFindings(t, helm, 'charts/app/templates/pod.yaml')).length, 1);
+});
+
+test('k8s/writable-root-filesystem leaves read-only, unset and unrelated settings clean', async (t) => {
+  for (const value of ['true', '"false"', '!!str false', '{{ .Values.readOnly }}', '']) {
+    assert.deepEqual(await writableRootFindings(t, pod([
+      '      securityContext:', `        readOnlyRootFilesystem: ${value}`, '        # readOnlyRootFilesystem: false',
+    ])), [], value);
+  }
+  assert.deepEqual(await writableRootFindings(t, pod(['      image: app:1.0.0'])), []);
+  // The setting exists only on containers, not on the pod or beside the context.
+  assert.deepEqual(await writableRootFindings(t, pod([
+    '      readOnlyRootFilesystem: false', '      args:', '      - "readOnlyRootFilesystem: false"',
+    '  securityContext:', '    readOnlyRootFilesystem: false',
+  ])), []);
+  const finding = pod(['      securityContext: {readOnlyRootFilesystem: false}']);
+  assert.deepEqual(await writableRootFindings(t, finding.replace('kind: Pod', 'kind: ConfigMap')), []);
+  assert.deepEqual(await writableRootFindings(t, finding, 'config/pod.yaml'), []);
+  assert.equal((await writableRootFindings(t, Array(105).fill(finding).join('---\n'))).length, 100);
+});
+
+const HOST_PORT_RULE = 'k8s/host-port-exposed';
+
+async function hostPortFindings(t, text, file = 'k8s/workload.yaml') {
+  return byRule(await scanTree(t, { [file]: text }), HOST_PORT_RULE);
+}
+
+test('k8s/host-port-exposed flags every container list in every workload', async (t) => {
+  for (const kind of ['Pod', 'Deployment', 'DaemonSet', 'StatefulSet', 'ReplicaSet', 'Job', 'CronJob']) {
+    const keys = kind === 'Pod' ? ['spec'] : kind === 'CronJob'
+      ? ['spec', 'jobTemplate', 'spec', 'template', 'spec'] : ['spec', 'template', 'spec'];
+    for (const container of ['containers', 'initContainers', 'ephemeralContainers']) {
+      const indent = '  '.repeat(keys.length);
+      const lines = [
+        `kind: ${kind}`, ...keys.map((key, index) => `${'  '.repeat(index)}${key}:`),
+        `${indent}${container}:`, `${indent}- name: app`, `${indent}  ports:`,
+        `${indent}  - containerPort: 80`, `${indent}    hostPort: 8080 # temporary`,
+      ];
+      const found = await hostPortFindings(t, `${lines.join('\n')}\n`);
+      assert.deepEqual(found.map((f) => [f.line, f.column]), [[lines.length, indent.length + 5]], `${kind}/${container}`);
+      assert.equal(found[0].severity, 'warning');
+      assert.equal(found[0].cwe, 'CWE-668');
+      assert.match(found[0].message, /hostPort/);
+    }
+  }
+});
+
+test('k8s/host-port-exposed reads each port, flow, Lists, anchors, merge keys and CRLF', async (t) => {
+  const flow = 'items: [{kind: Pod, spec: {containers: [{ports: [{hostPort: 80}, {containerPort: 1}, {"hostPort": 443}]}]}}]';
+  assert.deepEqual((await hostPortFindings(t, `kind: List\n${flow}\n`)).map((f) => [f.line, f.column]),
+    [[2, flow.indexOf('hostPort') + 1], [2, flow.indexOf('"hostPort"') + 1]]);
+  const shared = [
+    'kind: Pod', 'spec:', '  containers:', '  - ports: &ports', '    - &port', '      hostPort: 80',
+    '  - ports: *ports', '  - ports:', '    - {<<: *port, hostPort: 0}', '    - {<<: *port, protocol: UDP}',
+    '---', 'kind: Pod', 'spec:', '  containers:', '  - ports: [{hostPort: 81}]', '',
+  ];
+  for (const newline of ['\n', '\r\n']) {
+    assert.deepEqual((await hostPortFindings(t, shared.join(newline))).map((f) => f.line), [6, 15]);
+  }
+  for (const value of ['+80', '0x50', '0o120', '0b1010000', '8_080', '80.0', '!!int "80"']) {
+    assert.equal((await hostPortFindings(t, pod(['      ports:', `      - hostPort: ${value}`]))).length, 1, value);
+  }
+});
+
+test('k8s/host-port-exposed leaves zero, unset and unrelated ports clean', async (t) => {
+  for (const value of ['0', '0x0', '0.0', '-1', '"80"', '!!str 80', 'http', '{{ .Values.port }}', '']) {
+    assert.deepEqual(await hostPortFindings(t, pod([
+      '      ports:', '      - containerPort: 80', `        hostPort: ${value}`, '        # hostPort: 80',
+    ])), [], value);
+  }
+  assert.deepEqual(await hostPortFindings(t, pod([
+    '      hostPort: 80', '      args: ["hostPort: 80"]', '      ports: {hostPort: 80}',
+    '      livenessProbe: {httpGet: {port: 80, hostPort: 80}}', '  ports:', '  - hostPort: 80',
+  ])), []);
+  const finding = pod(['      ports: [{hostPort: 80}]']);
+  assert.deepEqual(await hostPortFindings(t, finding.replace('kind: Pod', 'kind: Service')), []);
+  assert.deepEqual(await hostPortFindings(t, finding, 'config/pod.yaml'), []);
+  assert.equal((await hostPortFindings(t, Array(105).fill(finding).join('---\n'))).length, 100);
+});

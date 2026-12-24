@@ -38,6 +38,16 @@ function mayStartRegex(text, start) {
   return lineStart || REGEX_BEFORE.has(text[previous]) || REGEX_KEYWORD.test(text.slice(Math.max(0, previous - 11), previous + 1));
 }
 
+// Every character that ends a line comment, not only "\n". A break that is not
+// known here would hide the code after a comment.
+const JS_LINE_END = /[\n\r\u2028\u2029]/g;
+const PYTHON_LINE_END = /[\n\r]/g;
+
+function lineEndAfter(text, start, lineEnd) {
+  lineEnd.lastIndex = start;
+  return lineEnd.exec(text)?.index ?? text.length;
+}
+
 /**
  * Find where the regular expression literals of a text end. The returned
  * function takes the offset of a "/" and gives the offset after the closing
@@ -54,8 +64,7 @@ function regexLiteralEnds(text) {
 
   function readLine(start) {
     from = start;
-    lineEnd = text.indexOf('\n', start);
-    if (lineEnd === -1) lineEnd = text.length;
+    lineEnd = lineEndAfter(text, start, JS_LINE_END);
     const length = lineEnd - from;
     outside = new Int32Array(length + 2).fill(-1);
     inside = new Int32Array(length + 2).fill(-1);
@@ -90,6 +99,8 @@ export function maskJsSource(text, options = {}) {
   // One entry per open template placeholder: its unclosed "{" count.
   const placeholders = [];
   let index = 0;
+  // Where the last line that a quote does not close ends, per quote.
+  const openUntil = { '"': 0, "'": 0 };
 
   function blank(from, to) {
     if (to <= from) return;
@@ -126,8 +137,7 @@ export function maskJsSource(text, options = {}) {
     if (char === '/') {
       const next = text[index + 1];
       if (next === '/') {
-        let end = text.indexOf('\n', index);
-        if (end === -1) end = text.length;
+        const end = lineEndAfter(text, index, JS_LINE_END);
         blank(index, end);
         index = end;
         continue;
@@ -145,13 +155,18 @@ export function maskJsSource(text, options = {}) {
         index = end;
         continue;
       }
-    } else if (char === '"' || char === "'") {
+    } else if ((char === '"' || char === "'") && index >= openUntil[char]) {
       const start = index + 1;
       index = start;
-      while (index < text.length && text[index] !== char && text[index] !== '\n') index += text[index] === '\\' ? 2 : 1;
-      index = Math.min(index, text.length);
+      while (index < text.length && text[index] !== char && text[index] !== '\n' && text[index] !== '\r') index += text[index] === '\\' ? 2 : 1;
+      if (text[index] !== char) {
+        // No string stays open at the end of a line, so this is an apostrophe in JSX text.
+        openUntil[char] = index;
+        index = start;
+        continue;
+      }
       if (maskStrings) blank(start, index);
-      if (text[index] === char) index += 1;
+      index += 1;
       continue;
     } else if (char === '`') {
       index += 1;
@@ -294,6 +309,24 @@ const dangerousEval = defineRule({
   },
 });
 
+// Match a single string or null at the start of the right-hand side, and the space behind it.
+const PLAIN_HTML_VALUE = /\s*(?:"(?:[^"\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*"|'(?:[^'\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*'|`(?:[^`\\$]|\\[\s\S]|\$(?!\{))*`|null)(\s*)/y;
+const EXPRESSION_CONTINUATION = /(?:[.([`?=!<>+*/%&|^:-]|(?:in|instanceof|as|satisfies)\b)/y;
+
+function isPlainHtmlAssignment(text, start) {
+  PLAIN_HTML_VALUE.lastIndex = start;
+  const match = PLAIN_HTML_VALUE.exec(text);
+  if (match === null) return false;
+
+  const end = PLAIN_HTML_VALUE.lastIndex;
+  if (end === text.length || ';,)]}'.includes(text[end])) return true;
+  // A line break can terminate the assignment, unless the next token can
+  // extend the value, such as a binary operator or property access.
+  if (!/[\r\n\u2028\u2029]/.test(match[1])) return false;
+  EXPRESSION_CONTINUATION.lastIndex = end;
+  return !EXPRESSION_CONTINUATION.test(text);
+}
+
 const dangerousHtmlSink = defineRule({
   id: 'repo/dangerous-html-sink',
   title: 'Code writes untrusted data into an HTML sink',
@@ -306,27 +339,37 @@ const dangerousHtmlSink = defineRule({
   fix: 'Use textContent, a templating engine that escapes by default, or a maintained sanitizer such as DOMPurify before assigning HTML.',
   appliesTo: [...JS_GLOBS, ...MARKUP_GLOBS],
   check(ctx) {
+    const source = isMarkupFile(ctx.file) ? maskHtmlComments(ctx.text) : ctx.text;
     let masked;
     if (ctx.file.ext === '.vue' || ctx.file.ext === '.svelte') {
-      masked = maskJsSource(maskHtmlComments(ctx.text), { strings: true });
+      masked = maskJsSource(source, { strings: true });
     } else if (isMarkupFile(ctx.file)) {
-      masked = maskHtmlComments(ctx.text);
+      masked = source;
     } else {
-      masked = maskJsSource(ctx.text, { strings: true });
+      masked = maskJsSource(source, { strings: true });
     }
 
+    const assignment = { name: 'innerHTML or outerHTML assignment', regex: /\.(?:inner|outer)HTML\s*=/g };
     const sinks = [
       { name: 'dangerouslySetInnerHTML', regex: /\bdangerouslySetInnerHTML\b/g },
-      { name: 'innerHTML or outerHTML assignment', regex: /\.(?:inner|outer)HTML\s*=/g },
+      assignment,
       { name: 'document.write()', regex: /\bdocument\.write(?:ln)?\s*\(/g },
     ];
 
     const findings = [];
     const seen = new Set();
+    let assignmentSource;
     for (const sink of sinks) {
       sink.regex.lastIndex = 0;
       let match = sink.regex.exec(masked);
       while (match !== null) {
+        if (sink === assignment) {
+          assignmentSource ??= maskJsSource(source);
+          if (isPlainHtmlAssignment(assignmentSource, sink.regex.lastIndex)) {
+            match = sink.regex.exec(masked);
+            continue;
+          }
+        }
         if (!seen.has(match.index)) {
           seen.add(match.index);
           const { line, column } = positionAt(masked, match.index);
@@ -654,8 +697,7 @@ function maskPythonSource(text) {
   while (index < text.length) {
     const char = text[index];
     if (char === '#') {
-      let end = text.indexOf('\n', index);
-      if (end === -1) end = text.length;
+      const end = lineEndAfter(text, index, PYTHON_LINE_END);
       blank(index, end);
       index = end;
       continue;
@@ -672,7 +714,7 @@ function maskPythonSource(text) {
         }
         if (triple) {
           if (text.slice(index, index + 3) === char.repeat(3)) break;
-        } else if (text[index] === char || text[index] === '\n') {
+        } else if (text[index] === char || text[index] === '\n' || text[index] === '\r') {
           break;
         }
         index += 1;
@@ -841,6 +883,255 @@ const pythonTempfileMktemp = defineRule({
   },
 });
 
+// Imports, function definitions, calls, every other bracket and debug=True,
+// read from masked text. A definition is consumed so that its name is never
+// read as a call.
+const FLASK_PART_RE =
+  /(?<![\w.])(?:from\b\s*(?<module>[\w.]+)\s+import\s+(?:\((?<bracket>[^()]*)\)|(?<names>(?:[^\n;\\]|\\(?:\r?\n|.))*))|import\s+(?<modules>(?:[^\n;\\]|\\(?:\r?\n|.))*)|def\s+\w+|(?<callee>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*){0,9})\s*\()|(?<chainedRun>\.\s*run\s*\()|[()]|(?<![\w.])(?<debug>debug\s*=\s*True)\b/g;
+const PYTHON_TARGET_RE = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
+
+/** The names that `app = `, `app: Flask = ` or `(app := ` in front of `index` assign to. */
+function assignedNames(masked, index) {
+  const before = masked.slice(Math.max(0, index - 200), index);
+  const start = Math.max(...['\n', ';', '('].map((char) => before.lastIndexOf(char)));
+  const parts = before.slice(start + 1).split('=');
+  if (parts.length < 2 || parts.pop().trim() !== '') return [];
+  // f(app=Flask(...)) names a parameter.
+  if (before[start] === '(' && !parts[0].trimEnd().endsWith(':')) return [];
+  const names = parts.map((part) => part.replace(/:.*$/, '').trim());
+  return names.every((name) => PYTHON_TARGET_RE.test(name)) ? names : [];
+}
+
+/** Where run is called with debug=True on a Flask(...) object or a name assigned from one. */
+function flaskDebugCalls(masked) {
+  const moduleNames = new Set();
+  const classNames = new Set();
+  const created = [];
+  const runs = new Set();
+  const open = [];
+  let closed = null;
+  let closedEnd = 0;
+  for (const match of masked.matchAll(FLASK_PART_RE)) {
+    const { module, bracket, names, modules, callee, chainedRun, debug } = match.groups;
+    if (module !== undefined || modules !== undefined) {
+      if (module !== undefined && module !== 'flask') continue;
+      for (const entry of (bracket ?? names ?? modules).replace(/\\\r?\n/g, ' ').split(',')) {
+        const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+        if (!imported) continue;
+        const [, original, alias] = imported;
+        if (module === undefined) {
+          if (original === 'flask') moduleNames.add(alias ?? original);
+        } else if (original === 'Flask' || original === '*') {
+          classNames.add(alias ?? 'Flask');
+        }
+      }
+    } else if (callee !== undefined) {
+      const path = callee.replace(/\s+/g, '');
+      const call = { index: match.index, path };
+      if (path.endsWith('.run')) call.receiver = path.slice(0, -'.run'.length);
+      else created.push(call);
+      open.push(call);
+    } else if (chainedRun !== undefined) {
+      const isChained = closed !== null && masked.slice(closedEnd, match.index).trim() === '';
+      open.push(isChained ? { index: closed.index, chainedTo: closed } : null);
+      closed = null; // the text behind it is read once
+    } else if (match[0] === '(') {
+      open.push(null);
+    } else if (match[0] === ')') {
+      closed = open.pop() ?? null;
+      closedEnd = match.index + 1;
+    } else if (debug !== undefined) {
+      const call = open.at(-1);
+      if (call) runs.add(call);
+    }
+  }
+
+  // The imports of the whole file are known only now.
+  const isFlask = ({ path = '' }) => {
+    const dot = path.lastIndexOf('.');
+    return dot === -1 ? classNames.has(path) : path.slice(dot) === '.Flask' && moduleNames.has(path.slice(0, dot));
+  };
+  const appNames = new Set(created.filter(isFlask).flatMap(({ index }) => assignedNames(masked, index)));
+  return [...runs]
+    .filter(({ receiver, chainedTo }) => (chainedTo ? isFlask(chainedTo) : appNames.has(receiver)))
+    .map(({ index }) => index)
+    .sort((left, right) => left - right);
+}
+
+const pythonFlaskDebugTrue = defineRule({
+  id: 'repo/python-flask-debug-true',
+  title: 'Flask app started with debug=True',
+  category: 'repo',
+  severity: 'warning',
+  cwe: 'CWE-489',
+  docsUrl: DOCS + 'repopython-flask-debug-true',
+  rationale:
+    'With debug=True, Flask starts the Werkzeug debugger. Its console runs Python code from the browser, protected only by a PIN, so anyone who reaches an exposed server may be able to run code on it.',
+  fix: 'Remove debug=True. Use flask run --debug on your own machine, and a production server such as gunicorn for deployments.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    const findings = [];
+    for (const start of flaskDebugCalls(maskPythonSource(ctx.text))) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, start);
+      findings.push({
+        line,
+        column,
+        message:
+          'This Flask app runs with debug=True, which starts a debugger that can run code from the browser. Remove it and use flask run --debug on your own machine.',
+      });
+    }
+    return findings;
+  },
+});
+
+const HASHLIB_FUNCTIONS = new Set(['md5', 'sha1', 'new']);
+const WEAK_HASH_NAME_RE = /^(md5|sha-?1)$/i;
+
+/** The text of a call argument list at its own level, nested brackets blanked. */
+function topLevelArguments(args) {
+  let depth = 0;
+  let out = '';
+  for (const char of args) {
+    if (char === '(' || char === '[' || char === '{') {
+      depth += 1;
+      out += ' ';
+    } else if (char === ')' || char === ']' || char === '}') {
+      depth = Math.max(0, depth - 1);
+      out += ' ';
+    } else {
+      out += depth === 0 ? char : ' ';
+    }
+  }
+  return out;
+}
+
+/** Offset and text of each argument of a masked call. */
+function maskedArguments(args) {
+  const parts = [];
+  let depth = 0;
+  let start = 0;
+  for (let index = 0; index < args.length; index += 1) {
+    const char = args[index];
+    if (char === '(' || char === '[' || char === '{') depth += 1;
+    else if (char === ')' || char === ']' || char === '}') depth = Math.max(0, depth - 1);
+    else if (char === ',' && depth === 0) {
+      parts.push({ offset: start, part: args.slice(start, index) });
+      start = index + 1;
+    }
+  }
+  parts.push({ offset: start, part: args.slice(start) });
+  return parts;
+}
+
+// An argument that is one string, in masked text, where its contents are blank.
+const MASKED_STRING_ARGUMENT_RE = /^(\s*(?<keyword>name\s*=\s*)?[rRfFuU]?('''|"""|'|"))(?<blank>\s*)\3\s*$/;
+
+/**
+ * Where hashlib.md5, hashlib.sha1 or hashlib.new with a weak name is called,
+ * through the module or an imported name, without usedforsecurity=False.
+ * Calls are read from the masked text, so comments and strings do not fire;
+ * the name given to hashlib.new is read back from the original text at the
+ * same offsets, because the mask blanks string contents.
+ */
+function weakHashCalls(masked, text, onLimit) {
+  // `hashlib.md5(...)` is reported with or without its import.
+  const moduleNames = new Set(['hashlib']);
+  const functionNames = new Map();
+  const calls = [];
+  for (const match of masked.matchAll(PYTHON_IMPORT_OR_CALL_RE)) {
+    const { module, bracket, names, modules, name, attribute } = match.groups;
+    if (name !== undefined) {
+      if (attribute === undefined || HASHLIB_FUNCTIONS.has(attribute)) {
+        calls.push({ index: match.index, name, attribute, openParen: match.index + match[0].length - 1 });
+      }
+      continue;
+    }
+    if (module !== undefined && module !== 'hashlib') continue;
+    const entries = (bracket ?? names ?? modules ?? '').replace(/\\\r?\n/g, ' ').split(',');
+    for (const entry of entries) {
+      const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+      if (!imported) continue;
+      const [, original, alias] = imported;
+      if (module === undefined) {
+        if (original === 'hashlib') moduleNames.add(alias ?? original);
+      } else if (original === '*') {
+        for (const fn of HASHLIB_FUNCTIONS) functionNames.set(fn, fn);
+      } else if (HASHLIB_FUNCTIONS.has(original)) {
+        functionNames.set(alias ?? original, original);
+      }
+    }
+  }
+
+  const findings = [];
+  let scanned = 0;
+  for (const call of calls) {
+    const original = call.attribute === undefined ? functionNames.get(call.name) : call.attribute;
+    const known = call.attribute === undefined ? original !== undefined : moduleNames.has(call.name);
+    if (!known) continue;
+    if (scanned > MAX_ARGUMENT_CHARACTERS) {
+      onLimit();
+      break;
+    }
+    const args = readCallArgument(masked, call.openParen, (length) => {
+      scanned += length;
+    });
+    if (/(?<![\w.])usedforsecurity\s*=\s*False\b/.test(topLevelArguments(args))) continue;
+    if (original !== 'new') {
+      findings.push({ index: call.index, algorithm: original, viaNew: false });
+      continue;
+    }
+    let weak = null;
+    for (const [position, { offset, part }] of maskedArguments(args).entries()) {
+      const string = MASKED_STRING_ARGUMENT_RE.exec(part);
+      if (!string || (position > 0 && string.groups.keyword === undefined)) continue;
+      const from = call.openParen + 1 + offset + string[1].length;
+      const algorithm = text.slice(from, from + string.groups.blank.length);
+      weak = WEAK_HASH_NAME_RE.exec(algorithm);
+      break;
+    }
+    if (weak) findings.push({ index: call.index, algorithm: weak[1].toLowerCase(), viaNew: true });
+  }
+  return findings;
+}
+
+const pythonHashlibWeakHash = defineRule({
+  id: 'repo/python-hashlib-weak-hash',
+  title: 'Python hashlib called with a weak hash algorithm',
+  category: 'repo',
+  severity: 'warning',
+  cwe: 'CWE-328',
+  docsUrl: DOCS + 'repopython-hashlib-weak-hash',
+  rationale:
+    'MD5 and SHA-1 are cryptographically broken. Practical collision attacks exist for both, so neither is safe for signatures, integrity checks or password hashing.',
+  fix: 'Use hashlib.sha256 or a stronger algorithm, and a password hash such as hashlib.scrypt for passwords. If MD5 or SHA-1 is only a checksum with no security purpose, pass usedforsecurity=False to say so.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    const masked = maskPythonSource(ctx.text);
+    const calls = weakHashCalls(masked, ctx.text, () => {
+      ctx.diagnostic?.('call-scan-work-limit', `${ctx.path}: too many nested hashlib calls; later calls were not checked`);
+    });
+    const findings = [];
+    for (const call of calls) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, call.index);
+      const called = call.viaNew ? `hashlib.new("${call.algorithm}")` : `hashlib.${call.algorithm}`;
+      findings.push({
+        line,
+        column,
+        message: `${called} uses a weak hash algorithm. Use hashlib.sha256 or stronger, or pass usedforsecurity=False if this is only a checksum.`,
+      });
+    }
+    return findings;
+  },
+});
+
 export const repoRules = Object.freeze([
   hardcodedToken,
   dangerousEval,
@@ -851,4 +1142,6 @@ export const repoRules = Object.freeze([
   tlsRejectUnauthorizedFalse,
   pythonSubprocessShellTrue,
   pythonTempfileMktemp,
+  pythonFlaskDebugTrue,
+  pythonHashlibWeakHash,
 ]);

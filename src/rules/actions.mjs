@@ -80,9 +80,13 @@ function scriptsOf(model) {
   return scripts;
 }
 
-/** Untrusted expressions of one script, without those in harmless comments. */
-function untrustedExpressions(node, scope) {
-  const found = describeScript(node, scope).filter((expression) => expression.described.untrusted);
+/**
+ * Untrusted expressions of one script, without those in harmless comments.
+ * With "reaches", only those where the outsider has a say in the text that
+ * comes out.
+ */
+function untrustedExpressions(node, scope, kind = 'untrusted') {
+  const found = describeScript(node, scope).filter((expression) => expression.described[kind]);
   if (found.length === 0) return found;
   node.lines ??= scriptLines(node.value);
   let cursor = 0;
@@ -110,7 +114,7 @@ const scriptInjection = defineRule({
     const findings = [];
     const seen = new Set();
     for (const { node, scope } of scriptsOf(model)) {
-      for (const found of untrustedExpressions(node, scope)) {
+      for (const found of untrustedExpressions(node, scope, 'reaches')) {
         const offset = scalarOffset(node, found.start);
         if (seen.has(offset)) continue;
         seen.add(offset);
@@ -147,7 +151,7 @@ const githubScriptInjection = defineRule({
       for (const node of step.githubScripts) {
         for (const found of describeScript(node, step.scope)) {
           const offset = scalarOffset(node, found.start);
-          if (!found.described.untrusted || seen.has(offset)) continue;
+          if (!found.described.reaches || seen.has(offset)) continue;
           seen.add(offset);
           const text = found.text.trim();
           const snippet = text.length > 70 ? `${text.slice(0, 70)}...` : text;

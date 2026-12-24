@@ -275,7 +275,8 @@ export const TOKEN_PATTERNS = Object.freeze([
   },
   {
     kind: 'Google API key',
-    regex: /\bAIza[0-9A-Za-z_-]{35}\b/g,
+    // A key may end in a hyphen, where no word boundary follows.
+    regex: /\bAIza[0-9A-Za-z_-]{35}(?:\b|(?![0-9A-Za-z_-]))/g,
   },
   {
     kind: 'npm token',
@@ -290,8 +291,24 @@ export const TOKEN_PATTERNS = Object.freeze([
     regex: /\bsk-(?!ant-)[A-Za-z0-9]{32,}\b/g,
   },
   {
+    // Such a key holds the marker T3BlbkFJ. Without it, only a long run without
+    // hyphens counts, because "sk-proj-" also starts class and file names.
+    kind: 'OpenAI API key',
+    regex: /\bsk-(?:proj|svcacct|admin)-(?:[A-Za-z0-9_-]{20,100}?T3BlbkFJ[A-Za-z0-9_-]{20,100}|(?=[A-Za-z]{0,100}[0-9])[A-Za-z0-9]{32,100})\b/g,
+  },
+  {
     kind: 'Hugging Face token',
     regex: /\bhf_[A-Za-z0-9]{30,}\b/g,
+  },
+  {
+    kind: 'Neon API key',
+    regex: /\bnapi_[A-Za-z0-9]{64}\b/g,
+  },
+  {
+    // Generated passwords have 12 characters in mixed case. Without a digit the
+    // text may be a name such as npg_createClient, so it has to stand in a URL.
+    kind: 'Neon database password',
+    regex: /\bnpg_(?=[a-z0-9]*[A-Z])(?=[A-Z0-9]*[a-z])(?:(?=[A-Za-z]*[0-9])[A-Za-z0-9]{12}\b|(?<=:npg_)[A-Za-z]{12}(?=@))/g,
   },
   {
     kind: 'private key block',

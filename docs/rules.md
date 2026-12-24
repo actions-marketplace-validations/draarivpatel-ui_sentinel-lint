@@ -46,8 +46,17 @@ Workflow inputs count as one line there.
 An env value that can only be fixed text, true or false, such as
 `${{ startsWith(github.event.issue.title, 'x') }}`, is not untrusted.
 
+The same holds for an expression directly in `run:`.
+`${{ inputs.beta && '--tag beta' || '' }}` can only print text that you wrote, so
+it is not reported. `${{ inputs.beta || '--tag beta' }}` can print the input, so
+it is reported. So is `${{ secrets[inputs.name] }}`, where the input picks the value.
+An input that only chooses between values you named, such as
+`${{ inputs.prod && secrets.LIVE || secrets.TEST }}`, is not reported.
+
 Not covered: `defaults.run.shell`, and untrusted text that arrives through a step output or a matrix
 value. The `script:` input of `actions/github-script` has its own rule, below.
+
+[`--fix`](configuration.md#fixing-findings) can repair many findings of this rule.
 
 ## actions/github-script-injection
 
@@ -81,7 +90,9 @@ runs that input as JavaScript, so the expanded text becomes code.
 An expression inside a JavaScript comment is still reported, because a newline
 in the value ends the comment. The rule uses the same list of untrusted contexts
 as `actions/script-injection` and reads the same spellings of an expression and
-of the YAML around it, including `env.NAME` with an untrusted value.
+of the YAML around it, including `env.NAME` with an untrusted value. An
+expression that can only be fixed text, true or false is not reported here
+either.
 
 ## actions/expression-dataflow
 
@@ -94,7 +105,7 @@ in a step `env:` mapping and then used in the same step's POSIX-like `run:`
 script. Safe double-quoted `"$NAME"` data uses are accepted. Unquoted expansion,
 command-position use, `eval`, `source`, `trap` and shell `-c` consumers are
 reported, including simple copies such as `COPY="$TAINTED"`, `COPY+=`,
-`printf -v`, `${COPY:=...}` and `set --`. The script in `trap '...'` is read
+`printf -v`, `${COPY:=...}`, `set --` and `for COPY in "$TAINTED"`. The script in `trap '...'` is read
 with the values that stand in front of it. So is a command that prints the text
 for a shell to run, as in `echo "$NAME" | bash`, `eval "$(echo "$NAME")"` and
 `bash <(echo "$NAME")`. Text quoted with `printf %q` or `@sh` of `jq` is
@@ -410,6 +421,11 @@ Protective warnings that tell the reader never to run the command are ignored.
 - OWASP: A05:2021-Security Misconfiguration
 - Files: `Dockerfile`, `Dockerfile.*` and `*.dockerfile`
 
+`Dockerfile.md` is documentation and is not read, in upper or lower case. A
+name with a common source code extension, such as `dockerfile.py` or
+`dockerfile.test.ts`, is not read either when it starts in lower case.
+`Dockerfile.go` is still read as a Dockerfile.
+
 Flags a final image stage with no effective `USER` instruction. A variable such
 as `USER ${APP_USER}` counts as an explicit decision because the scanner cannot
 evaluate build arguments. A final `FROM base` does not inherit `USER` evidence
@@ -480,6 +496,38 @@ A here-document is read when the `RUN` starts with it or with a shell, as in
 `RUN cat <<EOF | sh`, is not.
 
 Use a pinned artifact and verify a checksum or signature before execution.
+
+## container/mutable-base-image
+
+- Severity: warning
+- CWE: CWE-1357
+- OWASP: A08:2021-Software and Data Integrity Failures
+- Files: Dockerfiles
+
+Flags every `FROM` instruction whose base image reference has no tag, uses
+`latest` (any case), or uses a floating channel tag (`stable`, `edge`,
+`nightly` or `canary`). Unpinned base images change whenever the publisher
+pushes a new build, which breaks reproducible builds and can introduce
+unreviewed changes without editing the repository.
+
+```dockerfile
+# finding
+FROM ubuntu
+FROM node:latest
+FROM debian:stable
+
+# safe
+FROM node:20.11.1-bookworm-slim
+FROM alpine@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+Version tags, dated snapshot tags such as `stable-20240101` and images pinned
+with a valid digest (`@sha256:...`) are accepted. `FROM scratch`, references to
+earlier `AS <alias>` stages and values containing build variables such as
+`FROM $BASE` or `FROM node:${TAG}` are skipped. Default values declared in
+`ARG` (for example `ARG TAG=latest` with `FROM node:${TAG}`) are not resolved.
+Leading `FROM` flags such as `--platform=` are ignored when reading the image
+reference, and findings are capped at 100 per file.
 
 ## container/remote-add
 
@@ -620,6 +668,33 @@ under `environment` or other settings stay clean. Sharing the host PID or
 IPC namespace removes process or shared-memory isolation between the container
 and the host. Remove both settings or scope IPC to `ipc: shareable` or a named
 service instead.
+
+## container/compose-apparmor-unconfined
+
+- Severity: error
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: Compose YAML files
+
+Flags `security_opt` entries that disable AppArmor confinement, such as
+`apparmor:unconfined` or `apparmor=unconfined`. Quoted and unquoted values,
+inline flow lists, YAML aliases, `<<` merge keys and Compose
+`${VAR:-default}` expressions are recognized, and matches are case-insensitive.
+
+```yaml
+services:
+  app:
+    image: example/app:1.0.0
+    security_opt:
+      - no-new-privileges:true    # clean
+      - apparmor:docker-default   # clean
+      - apparmor:unconfined       # finding
+```
+
+Remove the unconfined entry and use the default profile or an approved named
+profile such as `apparmor:docker-default`. A service's own `security_opt`
+overrides a merged `<<` key. Comments and other `security_opt` values stay
+clean.
 
 ## k8s/privileged-container
 
@@ -833,6 +908,59 @@ templates (including regular, init and ephemeral containers), as well as the
 legacy pod annotation `container.apparmor.security.beta.kubernetes.io/<name>: unconfined`.
 This setting disables AppArmor mandatory access control restrictions. Use
 `RuntimeDefault` or `Localhost` with an approved profile.
+
+## k8s/host-port-exposed
+
+- Severity: warning
+- CWE: CWE-668
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports a positive `hostPort` in the `ports` of `containers`, `initContainers`
+and `ephemeralContainers`, for the same kinds and lists as
+`k8s/host-network-enabled`. It opens the port on the network interface of the
+node, so clients reach the container without going through a Service, and
+depending on the network plugin also past network policies.
+
+```yaml
+kind: Pod
+spec:
+  containers:
+  - name: app
+    ports:
+    - containerPort: 8080 # clean
+    - containerPort: 9090
+      hostPort: 9090 # finding
+```
+
+`hostPort: 0` means that no port is bound and stays clean. So does a quoted
+number, which Kubernetes rejects, and a value that a Helm template fills in. A
+port with `hostIP: 127.0.0.1` is reported too, because every process on the node
+can still reach it.
+
+## k8s/writable-root-filesystem
+
+- Severity: warning
+- CWE: CWE-732
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports explicit `readOnlyRootFilesystem: false` in the `securityContext` of
+`containers`, `initContainers` and `ephemeralContainers`, for the same kinds and
+lists as `k8s/host-network-enabled`. A compromised process can then change
+binaries or store its own tools in the container. Set the value to `true` and
+mount an `emptyDir` volume for each path the workload writes to.
+
+```yaml
+kind: Pod
+spec:
+  containers:
+  - name: app
+    securityContext:
+      readOnlyRootFilesystem: false # finding, clean when true
+```
+
+A container that leaves the setting out also has a writable root filesystem, but
+is not reported. Neither is a quoted `"false"`, which Kubernetes rejects, or a
+value that a Helm template fills in.
 
 ## k8s/proc-mount-unmasked
 
@@ -1100,7 +1228,8 @@ messages or evidence.
 
 Finds vendor credential shapes for AWS access key ids, GitHub tokens (classic
 and fine grained), Slack tokens, Stripe live keys, Google API keys, npm tokens,
-Anthropic and OpenAI style keys, Hugging Face tokens and PEM private key
+Anthropic and OpenAI keys, Hugging Face tokens, Neon API keys, Neon
+database passwords (also inside a connection string) and PEM private key
 headers. A match with a word such as `example`, `placeholder` or `your_` within
 120 characters on the same line is skipped.
 
@@ -1126,8 +1255,11 @@ and column values still match the source.
 - Files: the same JavaScript and markup globs
 
 Flags `dangerouslySetInnerHTML`, `.innerHTML =` / `.outerHTML =` and
-`document.write`. Use `textContent`, an escaping template engine or a
-maintained sanitizer.
+`document.write`. Assignments to `innerHTML` or `outerHTML` are ignored when
+the entire value is a single string literal, a template literal without
+interpolation, or `null`. Concatenation and interpolated templates are still
+reported. Use `textContent`, an escaping
+template engine or a maintained sanitizer.
 
 ## repo/child-process-injection
 
@@ -1287,6 +1419,76 @@ fd, path = tempfile.mkstemp()
 Use `tempfile.NamedTemporaryFile` or `tempfile.mkstemp`. Both create the file
 when they choose its name.
 
+## repo/python-flask-debug-true
+
+- Severity: warning
+- CWE: CWE-489
+- Files: `**/*.py`
+
+Flags `run(..., debug=True)` on a name that the file assigns from `Flask(...)`,
+and on `Flask(...)` directly. Flask then starts the Werkzeug debugger, whose
+console runs Python code from the browser and is protected only by a PIN.
+
+```python
+from flask import Flask
+app = Flask(__name__)
+app.run(debug=True)  # finding
+app.run(debug=os.environ.get("DEBUG") == "1")  # clean
+```
+
+A call under `if __name__ == "__main__":` is reported too, because
+`python app.py` also starts it on a server. Imported names such as
+`import flask as f` are followed. Other `run` functions, such as
+`asyncio.run(main(), debug=True)`, are not reported, and comments and string
+literals are ignored.
+
+The rule goes by the name in the whole file. Once a file assigns `app` from
+`Flask(...)`, every `app.run(debug=True)` in it is reported, also where a
+function has a parameter or another object with that name.
+
+Not covered: an app that only comes from another file or from a subclass of
+`Flask`, `app.debug = True`, and `debug` set in the app configuration, passed by
+position, or taken from a variable or `**kwargs`. A name such as `app` in
+`app = create_app()` is followed only if the file also assigns it from
+`Flask(...)`.
+
+## repo/python-hashlib-weak-hash
+
+- Severity: warning
+- CWE: CWE-328
+- Files: `**/*.py`
+
+Flags Python calls to `hashlib.md5`, `hashlib.sha1` and
+`hashlib.new("md5", ...)` or `hashlib.new("sha1", ...)`, including under an
+imported name such as `from hashlib import md5` or `import hashlib as hl`. A
+`md5(...)` that was not imported from `hashlib` is not reported, and neither
+are comments and string literals. A call that passes
+`usedforsecurity=False` is not reported, because that argument states the
+hash has no security purpose.
+
+MD5 and SHA-1 are cryptographically broken. Practical collision attacks exist
+for both, so neither is safe for signatures, integrity checks or password
+hashing.
+
+```python
+# finding
+digest = hashlib.md5(data).hexdigest()
+digest = hashlib.new("sha1", data).hexdigest()
+
+# safe
+digest = hashlib.sha256(data).hexdigest()
+digest = hashlib.blake2b(data).hexdigest()
+checksum = hashlib.md5(data, usedforsecurity=False).hexdigest()
+```
+
+Use `hashlib.sha256` or a stronger algorithm, and a password hash such as
+`hashlib.scrypt` for passwords. If MD5 or SHA-1 is only a checksum with no
+security purpose, pass `usedforsecurity=False` to say so.
+
+Not covered: an algorithm name taken from a variable, as in
+`hashlib.new(algorithm, data)`, and `usedforsecurity` passed through
+`**kwargs`.
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`
@@ -1389,6 +1591,28 @@ credentials. Comments, `index-url` alone, empty values and entries outside a
 `[section]` header in `pip.conf` stay clean. Replace `extra-index-url` with a
 single `--index-url` that combines or proxies both indexes, or pin exact
 versions with hashes. Findings are capped at 100 per file.
+
+## supply-chain/pip-http-index-url
+
+- Severity: warning
+- CWE: CWE-319
+- Files: `**/requirements*.txt`, `**/constraints*.txt`, `**/pip.conf`, `**/pip.ini`
+
+Reports plaintext `http://` package indexes set through `--index-url` or
+`-i` in requirements and constraints files, or through `index-url` inside
+a section of `pip.conf` or `pip.ini`. Use the HTTPS address of the index to
+protect downloads from on-path tampering.
+
+```text
+# finding
+--index-url http://packages.example.com/simple
+
+# safe
+--index-url https://packages.example.com/simple
+```
+
+Localhost and IPv4 and IPv6 loopback indexes stay clean. Finding messages omit
+URLs, which may contain credentials. Findings are capped at 100 per file.
 
 ## terraform/public-bucket-acl
 

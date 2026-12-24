@@ -192,6 +192,8 @@ export async function walkRepository(root, options = {}) {
     if (matchesAnyGlob(relative, globs)) return true;
     return targetPrefix !== '' && relative.startsWith(targetPrefix) && matchesAnyGlob(relative.slice(targetPrefix.length), globs);
   }
+  // Only a pattern for everything below a folder can leave the folder out unread.
+  const excludeBelow = exclude.filter((glob) => /(?:^|\/)\*\*(?:\/\*)?$/.test(glob));
   const isIncluded = (relative) => !matches(relative, exclude) && (include.length === 0 || matches(relative, include));
 
   /** Read one file into the result. Returns false when nothing was added. */
@@ -289,7 +291,7 @@ export async function walkRepository(root, options = {}) {
 
       if (entry.isDirectory()) {
         const skipped = belowGithub ? GITHUB_SKIP_DIRS.has(entry.name) || extraSkipDirs.has(entry.name) : skipDirs.has(entry.name);
-        if (skipped || matches(relative, exclude) || matches(`${relative}/__probe__`, exclude)) {
+        if (skipped || matches(relative, exclude) || matches(`${relative}/__probe__`, excludeBelow)) {
           stats.ignoredSkipped += 1;
           continue;
         }

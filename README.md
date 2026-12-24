@@ -8,9 +8,11 @@
 <p align="center">
   <a href="https://github.com/draarivpatel-ui/sentinel-lint/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/draarivpatel-ui/sentinel-lint/ci.yml?branch=main&label=tests" alt="Test status"></a>
   <a href="https://www.npmjs.com/package/sentinel-lint"><img src="https://img.shields.io/npm/v/sentinel-lint?color=2f6bff" alt="npm version"></a>
+  <a href="https://www.npmjs.com/package/sentinel-lint"><img src="https://img.shields.io/npm/dm/sentinel-lint?color=2f6bff" alt="npm downloads per month"></a>
   <a href="https://github.com/marketplace/actions/sentinel-lint"><img src="https://img.shields.io/badge/GitHub_Marketplace-sentinel--lint-2f6bff?logo=githubactions&logoColor=white" alt="GitHub Marketplace"></a>
   <a href="https://securityscorecards.dev/viewer/?uri=github.com/draarivpatel-ui/sentinel-lint"><img src="https://api.securityscorecards.dev/projects/github.com/draarivpatel-ui/sentinel-lint/badge" alt="OpenSSF Scorecard"></a>
   <a href="LICENSE"><img src="https://img.shields.io/npm/l/sentinel-lint?color=2f6bff" alt="MIT license"></a>
+  <a href="https://github.com/draarivpatel-ui/sentinel-lint/graphs/contributors"><img src="https://img.shields.io/github/contributors/draarivpatel-ui/sentinel-lint?color=2f6bff" alt="Number of contributors"></a>
 </p>
 
 <p align="center">
@@ -23,10 +25,12 @@
 </p>
 
 sentinel-lint finds the security mistakes that hide in configuration: GitHub
-Actions workflows, MCP manifests, AI agent instruction files, Dockerfiles and
-Compose files. It tells you what is wrong, where it is and how to fix it.
+Actions and GitLab CI pipelines, MCP manifests, AI agent instruction files,
+Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
+also finds committed credentials, such as cloud keys and database passwords. It
+tells you what is wrong, where it is and how to fix it.
 
-It ships **60 security rules**, runs offline and has no runtime dependencies.
+It ships **67 security rules**, runs offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -66,7 +70,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: draarivpatel-ui/sentinel-lint@v0.6.0
+      - uses: draarivpatel-ui/sentinel-lint@v0.9.0
         with:
           fail-on: high
 ```
@@ -83,18 +87,18 @@ To see findings in the Security tab of your repository, follow the
 | ---- | ----- | -------- |
 | GitHub Actions | 10 | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target`, self-hosted runners on PRs |
 | AI agent instructions | 4 | Hidden Unicode, remote shell installers, instructions that leak keys |
-| Containers | 10 | Root users, privileged mode, host PID/IPC, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
-| Kubernetes | 11 | Privileged containers, root users, privilege escalation, unmasked `/proc`, dangerous capabilities, seccomp turned off, host namespaces and `hostPath` volumes in manifests and Helm charts |
+| Containers | 12 | Root users, privileged mode, host PID/IPC, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
+| Kubernetes | 13 | Privileged containers, root users, privilege escalation, unmasked `/proc`, dangerous capabilities, seccomp turned off, host namespaces and `hostPath` volumes in manifests and Helm charts |
 | CircleCI | 1 | Orbs on `volatile`, major-only or missing versions |
 | GitLab CI | 1 | Job images with no tag or on `latest` |
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
-| Source hygiene | 9 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification, Python `shell=True` |
-| Supply chain | 4 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url` |
+| Source hygiene | 11 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification, Python `shell=True` |
+| Supply chain | 5 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url` or a plain `http://` index |
 | Terraform | 1 | S3 buckets with a public ACL or without public ACL blocking |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 60 rules</b></summary>
+<summary><b>See all 67 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
@@ -115,6 +119,7 @@ To see findings in the Security tab of your repository, follow the
 | [`container/missing-non-root-user`](docs/rules.md#containermissing-non-root-user) | warning | Final image stage has no non-root `USER` |
 | [`container/explicit-root-user`](docs/rules.md#containerexplicit-root-user) | error | Final image explicitly runs as root |
 | [`container/curl-pipe-shell`](docs/rules.md#containercurl-pipe-shell) | critical | `RUN` pipes `curl` or `wget` into a shell |
+| [`container/mutable-base-image`](docs/rules.md#containermutable-base-image) | warning | Dockerfile `FROM` image without a tag, on `latest`, or on a floating channel tag |
 | [`container/remote-add`](docs/rules.md#containerremote-add) | warning | Remote `ADD` without checksum verification |
 | [`container/secret-in-layer`](docs/rules.md#containersecret-in-layer) | error | Secret left in an image layer, `ENV` or build argument |
 | [`container/privileged-mode`](docs/rules.md#containerprivileged-mode) | critical | Compose service sets `privileged: true` |
@@ -122,16 +127,19 @@ To see findings in the Security tab of your repository, follow the
 | [`container/docker-socket-mount`](docs/rules.md#containerdocker-socket-mount) | critical | Compose service mounts `/var/run/docker.sock` |
 | [`container/compose-cap-add-dangerous`](docs/rules.md#containercompose-cap-add-dangerous) | error | Compose service adds a dangerous Linux capability via `cap_add` |
 | [`container/compose-pid-ipc-host`](docs/rules.md#containercompose-pid-ipc-host) | error | Compose service sets `pid: host` or `ipc: host` |
+| [`container/compose-apparmor-unconfined`](docs/rules.md#containercompose-apparmor-unconfined) | error | Compose service disables AppArmor confinement via `security_opt` |
 | [`k8s/privileged-container`](docs/rules.md#k8sprivileged-container) | critical | Kubernetes container sets `privileged: true` or passes `--privileged` |
 | [`k8s/host-network-enabled`](docs/rules.md#k8shost-network-enabled) | error | Kubernetes pod spec sets `hostNetwork`, `hostPID` or `hostIPC` to `true` |
 | [`k8s/share-process-namespace`](docs/rules.md#k8sshare-process-namespace) | warning | Kubernetes pod spec shares its process namespace across containers |
 | [`k8s/allow-privilege-escalation`](docs/rules.md#k8sallow-privilege-escalation) | error | Kubernetes container security context sets `allowPrivilegeEscalation: true` |
 | [`k8s/run-as-root-user`](docs/rules.md#k8srun-as-root-user) | error | Kubernetes security context sets `runAsUser: 0` or `runAsNonRoot: false` |
 | [`k8s/host-path-volume`](docs/rules.md#k8shost-path-volume) | error | Kubernetes pod mounts a path of its node with a `hostPath` volume |
+| [`k8s/host-port-exposed`](docs/rules.md#k8shost-port-exposed) | warning | Kubernetes container binds a port of its node with `hostPort` |
 | [`k8s/dangerous-linux-capabilities`](docs/rules.md#k8sdangerous-linux-capabilities) | error | Kubernetes container adds a capability such as `SYS_ADMIN`, `NET_ADMIN` or `ALL` |
 | [`k8s/proc-mount-unmasked`](docs/rules.md#k8sproc-mount-unmasked) | error | Kubernetes container sets `procMount: Unmasked` |
 | [`k8s/seccomp-profile-unconfined`](docs/rules.md#k8sseccomp-profile-unconfined) | error | Kubernetes security context disables seccomp filtering |
 | [`k8s/apparmor-profile-unconfined`](docs/rules.md#k8sapparmor-profile-unconfined) | error | Kubernetes security context or annotation disables AppArmor confinement |
+| [`k8s/writable-root-filesystem`](docs/rules.md#k8swritable-root-filesystem) | warning | Kubernetes container sets `readOnlyRootFilesystem: false` |
 | [`k8s/automount-service-account-token`](docs/rules.md#k8sautomount-service-account-token) | warning | Kubernetes pod spec sets `automountServiceAccountToken: true` |
 | [`circleci/mutable-orb`](docs/rules.md#circlecimutable-orb) | warning | CircleCI orb on `volatile`, a major-only version or no version |
 | [`gitlab/mutable-image-tag`](docs/rules.md#gitlabmutable-image-tag) | warning | GitLab CI job image without a tag or on `latest` |
@@ -153,10 +161,13 @@ To see findings in the Security tab of your repository, follow the
 | [`repo/tls-reject-unauthorized-false`](docs/rules.md#repotls-reject-unauthorized-false) | error | `NODE_TLS_REJECT_UNAUTHORIZED = 0` or `rejectUnauthorized: false` |
 | [`repo/python-subprocess-shell-true`](docs/rules.md#repopython-subprocess-shell-true) | error | Python `subprocess` call with `shell=True` |
 | [`repo/python-tempfile-mktemp`](docs/rules.md#repopython-tempfile-mktemp) | warning | Python `tempfile.mktemp` call, which does not create the file |
+| [`repo/python-flask-debug-true`](docs/rules.md#repopython-flask-debug-true) | warning | Flask app started with `debug=True` |
+| [`repo/python-hashlib-weak-hash`](docs/rules.md#repopython-hashlib-weak-hash) | warning | Python `hashlib` call with MD5 or SHA-1 |
 | [`supply-chain/lifecycle-script`](docs/rules.md#supply-chainlifecycle-script) | error | Install lifecycle script runs risky command |
 | [`supply-chain/git-url-dependency`](docs/rules.md#supply-chaingit-url-dependency) | warning | Dependency resolved from a git URL, HTTP tarball, `file:` path or GitHub shorthand |
 | [`supply-chain/npmrc-strict-ssl-off`](docs/rules.md#supply-chainnpmrc-strict-ssl-off) | error | `.npmrc` disables TLS verification or sets a registry without HTTPS |
 | [`supply-chain/pip-extra-index-url`](docs/rules.md#supply-chainpip-extra-index-url) | warning | `requirements*.txt` or `pip.conf` uses `extra-index-url` (dependency confusion risk) |
+| [`supply-chain/pip-http-index-url`](docs/rules.md#supply-chainpip-http-index-url) | warning | pip package index uses plaintext HTTP |
 | [`terraform/public-bucket-acl`](docs/rules.md#terraformpublic-bucket-acl) | critical | S3 bucket ACL grants public access or public ACL blocking is disabled |
 
 </details>
@@ -172,6 +183,8 @@ sentinel-lint scan . --fail-on error                   # tolerate warnings in CI
 sentinel-lint scan . --quiet                           # one summary line
 sentinel-lint scan . --write-baseline sentinel-baseline.json  # record old findings
 sentinel-lint scan . --baseline sentinel-baseline.json        # fail only on new ones
+sentinel-lint scan . --fix-dry-run                     # show repairs for script injection
+sentinel-lint scan . --fix                             # write them
 sentinel-lint rules                                    # list active rules
 sentinel-lint init .                                   # write .sentinelrc.json
 ```
@@ -179,6 +192,10 @@ sentinel-lint init .                                   # write .sentinelrc.json
 A [baseline](docs/configuration.md#baseline) lets a project adopt the scanner
 without fixing every old finding first. A pull request can edit a baseline
 that sits inside the scanned folder, so review changes to it.
+
+[`--fix`](docs/configuration.md#fixing-findings) moves untrusted expressions in
+`run:` scripts into `env:`. It leaves every case it is not sure about alone and
+says why.
 
 Turn rules on or off, change their severity or ignore one line with the options
 in [docs/configuration.md](docs/configuration.md). Add rules for your own team
@@ -204,6 +221,10 @@ New rules are the best first contribution. Pick an
 [open starter issue](https://github.com/draarivpatel-ui/sentinel-lint/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22),
 then follow the four steps in [CONTRIBUTING.md](CONTRIBUTING.md). Questions and
 ideas are welcome in [Discussions](https://github.com/draarivpatel-ui/sentinel-lint/discussions).
+
+Most of the newest rules come from the community. Thank you to
+[everyone who has contributed](https://github.com/draarivpatel-ui/sentinel-lint/graphs/contributors).
+The [changelog](CHANGELOG.md) names the author of each contributed rule.
 
 Please report security problems privately through [SECURITY.md](SECURITY.md).
 

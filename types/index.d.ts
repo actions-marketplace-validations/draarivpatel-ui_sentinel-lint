@@ -1,5 +1,5 @@
 /**
- * Type definitions for sentinel-lint 0.6.0.
+ * Type definitions for sentinel-lint 0.9.0.
  *
  * The package ships no JavaScript build step, so these declarations are the
  * contract for editor and TypeScript consumers. They are hand maintained and
@@ -255,6 +255,43 @@ export interface ScanOptions {
   rules?: readonly Rule[];
 }
 
+export interface FixedFinding {
+  file: string;
+  line: number;
+  column: number;
+  /** The env variable that now holds the expression. */
+  name: string;
+}
+
+export interface SkippedFinding {
+  file: string;
+  line: number;
+  column: number;
+  reason: string;
+}
+
+export interface FileFix {
+  path: string;
+  absolutePath: string;
+  before: string;
+  after: string;
+  edits: { start: number; end: number; text: string }[];
+  fixed: FixedFinding[];
+}
+
+export interface FixPlan {
+  files: FileFix[];
+  fixed: FixedFinding[];
+  skipped: SkippedFinding[];
+}
+
+/** Plan the edits for the actions/script-injection findings of a scan. Writes nothing. */
+export declare function planFixes(result: ScanResult, options?: { maxFileSize?: number }): FixPlan;
+/** Write a plan. Files that cannot be written safely move to the skipped list. */
+export declare function applyFixes(root: string, plan: FixPlan): Promise<FixPlan>;
+export declare function formatFixDiff(files: readonly FileFix[]): string;
+export declare function formatFixSummary(plan: FixPlan, options?: { dryRun?: boolean; quiet?: boolean }): string;
+
 export interface LoadConfigOptions {
   root?: string;
   configPath?: string;
@@ -270,6 +307,8 @@ export interface IgnoreMap {
   fileAll: boolean;
   fileRules: Set<string>;
   lineMap: Map<number, IgnoreStore>;
+  /** Lines with a marker whose text names no rule id. It suppresses nothing. */
+  unreadLines: number[];
   isFileIgnored(ruleId?: string): boolean;
   isSuppressed(line: number, ruleId: string): boolean;
 }
@@ -471,6 +510,8 @@ export interface CliOptions {
   baseline: string | null;
   writeBaseline: string | null;
   force: boolean;
+  fix: boolean;
+  fixDryRun: boolean;
   help: boolean;
   version: boolean;
 }

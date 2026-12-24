@@ -291,6 +291,40 @@ function requirementTokens(lines) {
   return tokens;
 }
 
+function* pipConfigOptions(lines) {
+  let inSection = false;
+  let pending = null;
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (/^\s*[#;]/.test(line) || line.trim() === '') continue;
+    // ConfigParser treats deeper indentation as a continuation of a value.
+    const indent = line.length - line.trimStart().length;
+    if (pending !== null && indent > pending.indent) {
+      if (!pending.hasValue) {
+        yield { ...pending, value: line.trim() };
+        pending.hasValue = true;
+      }
+      continue;
+    }
+    pending = null;
+    if (/^\s*\[[^\]]+\]\s*(?:[#;].*)?$/.test(line)) {
+      inSection = true;
+      continue;
+    }
+    const entry = /^(\s*)([^:=\s]+)\s*[:=]\s*(.*)$/.exec(line);
+    if (entry === null || !inSection) continue;
+    const value = entry[3].trim();
+    pending = {
+      indent,
+      key: entry[2].toLowerCase().replace(/_/g, '-').replace(/^--/, ''),
+      line: index + 1,
+      column: indent + 1,
+      hasValue: value !== '',
+    };
+    if (pending.hasValue) yield { ...pending, value };
+  }
+}
+
 export const pipExtraIndexUrlRule = defineRule({
   id: 'supply-chain/pip-extra-index-url',
   title: 'pip configuration uses extra-index-url, risking dependency confusion',
@@ -341,40 +375,76 @@ export const pipExtraIndexUrlRule = defineRule({
       return findings;
     }
 
-    let section = '';
-    let pending = null;
-    for (let index = 0; index < lines.length; index += 1) {
-      const line = lines[index];
-      if (/^\s*[#;]/.test(line) || line.trim() === '') continue;
-      // ConfigParser treats deeper indentation as a continuation of a value.
-      const indent = line.length - line.trimStart().length;
-      if (pending !== null && indent > pending.indent) {
-        if (pending.extra && !pending.reported) {
-          if (!report(pending.line, pending.column)) break;
-          pending.reported = true;
-        }
-        continue;
+    for (const option of pipConfigOptions(lines)) {
+      if (option.key === 'extra-index-url' && !report(option.line, option.column)) break;
+    }
+    return findings;
+  },
+});
+
+function* pipRequirementIndexOptions(lines) {
+  const tokens = requirementTokens(lines);
+  let optionsOnly = true;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token.value === '\n') {
+      optionsOnly = true;
+      continue;
+    }
+    if (!token.value.startsWith('-') || token.value === '--') optionsOnly = false;
+    if (!optionsOnly) continue;
+    if (token.value === '--index-url' || token.value === '-i') {
+      const next = tokens[index + 1];
+      if (next !== undefined && next.value !== '\n') {
+        yield { ...token, value: next.value };
+        index += 1;
       }
-      const header = /^\s*\[([^\]]+)\]\s*(?:[#;].*)?$/.exec(line);
-      if (header !== null) {
-        section = header[1];
-        pending = null;
-        continue;
+    } else if (token.value.startsWith('--index-url=')) {
+      yield { ...token, value: token.value.slice('--index-url='.length) };
+    } else if (token.value.startsWith('-i')) {
+      yield { ...token, value: token.value.slice(2) };
+    } else if (PIP_VALUE_OPTIONS.has(token.value) || token.value === '--extra-index-url') {
+      if (tokens[index + 1]?.value !== '\n') index += 1;
+    }
+  }
+}
+
+function isRemoteHttpIndex(value) {
+  if (!/^http:\/\//i.test(value)) return false;
+  let hostname;
+  try {
+    hostname = new URL(value).hostname;
+  } catch {
+    return false;
+  }
+  return !hostname.includes('${') && hostname !== 'localhost' && hostname !== 'localhost.' &&
+    hostname !== '[::1]' && !/^127\.\d+\.\d+\.\d+$/.test(hostname);
+}
+
+export const pipHttpIndexUrlRule = defineRule({
+  id: 'supply-chain/pip-http-index-url',
+  title: 'pip package index uses plaintext HTTP',
+  category: 'supply-chain',
+  severity: 'warning',
+  cwe: 'CWE-319',
+  owasp: [OWASP_INTEGRITY],
+  docsUrl: `${DOCS}supply-chainpip-http-index-url`,
+  rationale: 'Plaintext HTTP leaves the package index connection open to on-path tampering.',
+  fix: 'Use the HTTPS address of the package index.',
+  appliesTo: ['**/requirements*.txt', '**/constraints*.txt', '**/pip.conf', '**/pip.ini'],
+  check(ctx) {
+    const lines = ctx.text.split(/\r?\n/);
+    const isConfig = ctx.file.name === 'pip.conf' || ctx.file.name === 'pip.ini';
+    const options = isConfig ? pipConfigOptions(lines) : pipRequirementIndexOptions(lines);
+    const findings = [];
+    for (const { key, value, line, column } of options) {
+      if ((isConfig && key !== 'index-url') || !isRemoteHttpIndex(value)) continue;
+      if (findings.length >= MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
       }
-      const entry = /^(\s*)([^:=\s]+)\s*[:=]\s*(.*)$/.exec(line);
-      pending = null;
-      if (entry === null || section === '') continue;
-      pending = {
-        indent,
-        extra: entry[2].toLowerCase().replace(/_/g, '-').replace(/^--/, '') === 'extra-index-url',
-        line: index + 1,
-        column: entry[1].length + 1,
-        reported: false,
-      };
-      if (pending.extra && entry[3].trim() !== '') {
-        if (!report(pending.line, pending.column)) break;
-        pending.reported = true;
-      }
+      // The URL can contain credentials.
+      findings.push({ line, column, message: 'pip index-url uses plaintext HTTP. Use the HTTPS address of the package index.' });
     }
     return findings;
   },
@@ -385,4 +455,5 @@ export const supplyChainRules = Object.freeze([
   gitUrlDependencyRule,
   npmrcStrictSslOffRule,
   pipExtraIndexUrlRule,
+  pipHttpIndexUrlRule,
 ]);

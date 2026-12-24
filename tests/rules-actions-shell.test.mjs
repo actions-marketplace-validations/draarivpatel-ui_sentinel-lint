@@ -456,6 +456,28 @@ test('actions/expression-dataflow follows text that a builtin stores under a nam
   ]);
 });
 
+test('actions/expression-dataflow follows a value into the name of a loop', async (t) => {
+  await reports(t, [
+    'for x in "$T"; do eval "$x"; done',
+    'for x in a "$T" b; do sh -c "$x"; done',
+    'for x in a "${T}" b\ndo\n  y="$x"\n  eval "$y"\ndone',
+    'for x in "$(echo "$T")"; do eval "$x"; done',
+    'set -- "$T"\nfor x; do eval "$x"; done',
+    'set -- "$T"\nfor x in "$@"; do eval "$x"; done',
+    'select x in "$T"; do eval "$x"; done',
+    'for x in "$T"; do tar $x; done',
+    'x="$T"\nif true; then for x in a; do :; done; fi\neval "$x"',
+    'x="$T"\nfor x in $LIST; do :; done\neval "$x"',
+  ]);
+  await accepts(t, [
+    'for x in "$T"; do echo "$x"; done',
+    'for x in a b; do eval "$x"; done',
+    'for x in "$T"; do :; done\nfor y in a; do eval "$y"; done',
+    'for x in "$(echo "$T" | sha256sum | cut -c1-8)"; do echo $x; done',
+    'for ((i = 0; i < 3; i++)); do eval "echo $i"; done\necho "$T"',
+  ]);
+});
+
 test('actions/expression-dataflow reports trap and assignments in front of a shell', async (t) => {
   await reports(t, ['trap "$T" EXIT', 'trap -- "rm -rf $T" EXIT INT', 'x="$T" bash -c \'eval "$x"\'', 'env x="$T" bash -c \'tar $x\'']);
   await accepts(t, ['trap \'echo "$T"\' EXIT', 'trap - "$T"', 'x="$T" bash -c \'echo "$x"\'', 'T=a bash -c \'eval "$T"\'', 'trap -p "$T"']);

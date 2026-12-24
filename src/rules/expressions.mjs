@@ -132,6 +132,7 @@ function evaluate(text, scope) {
   const mentions = [];
   let index = 0;
   let depth = 0;
+  let picks = false;
   let steps = 100 + tokens.length * MAX_STEPS_PER_TOKEN;
 
   /** Count work on paths, which can grow faster than the text. */
@@ -182,12 +183,19 @@ function evaluate(text, scope) {
     if (DETACHED_FUNCTIONS.has(name)) return NOTHING;
     const value = args.length === 0 ? NOTHING : union(args);
     spend(value.refs.length);
-    if (name === 'tojson') return { ...value, refs: value.refs.map((ref) => ({ ...ref, json: true })) };
+    if (name === 'tojson') {
+      // What toJSON already made is a string. fromJSON gives that string back.
+      const text = asText({ ...value, refs: value.refs.filter((ref) => ref.json) });
+      return { ...text, refs: value.refs.filter((ref) => !ref.json).map((ref) => ({ ...ref, json: true })) };
+    }
     if (name === 'fromjson') {
       const text = asText({ ...value, refs: value.refs.filter((ref) => !ref.json) });
       return { ...text, refs: value.refs.filter((ref) => ref.json).map((ref) => ({ ...ref, json: false })) };
     }
-    return asText(value);
+    const text = asText(value);
+    // "format" and "join" build a string. Any other function can hand back an
+    // object it was given, as "case" does, so its properties are still followed.
+    return name === 'format' || name === 'join' ? text : { ...text, refs: value.refs };
   }
 
   function step(value, segment) {
@@ -228,7 +236,7 @@ function evaluate(text, scope) {
           index += 1;
           value = step(value, literal.type === 'string' ? literal.value.toLowerCase() : literal.type === '*' ? ANY : INDEX);
         } else {
-          parseOr();
+          if (asText(parseOr()).tainted) picks = true;
           value = step(value, UNKNOWN);
         }
         expect(']');
@@ -279,7 +287,7 @@ function evaluate(text, scope) {
   if (tokens.length === 0) return { mentions, tainted: false, multiline: false };
   const value = asText(parseOr());
   if (index < tokens.length) throw new ExpressionError('unexpected text after the expression');
-  return { mentions, tainted: value.tainted, multiline: value.multiline };
+  return { mentions, tainted: value.tainted, multiline: value.multiline, picks };
 }
 
 /** Paths named in text that is not a valid expression, so a typo hides nothing. */
@@ -300,7 +308,8 @@ function looseMentions(text) {
  * a field that an outside contributor controls, or it prints such a field
  * through a serialized object or an env value. `prints` is narrower: the text
  * itself can come out, which "contains(github.event.issue.title, 'x')" cannot
- * do. `paths` lists every context path it reads, with env values replaced by
+ * do. `reaches` adds an index such as "secrets[inputs.name]", where the outsider
+ * picks which value comes out. `paths` lists every context path it reads, with env values replaced by
  * the paths behind them.
  */
 export function describeExpression(expression, scope = EMPTY_SCOPE) {
@@ -315,6 +324,7 @@ export function describeExpression(expression, scope = EMPTY_SCOPE) {
     result = { mentions: looseMentions(text), tainted: limit, multiline: limit, loose: true };
   }
   const untrusted = result.mentions.filter(isUntrustedPath);
+  const prints = result.tainted || (result.loose === true && untrusted.length > 0);
   const paths = [];
   for (const path of result.mentions) {
     paths.push(path);
@@ -323,7 +333,8 @@ export function describeExpression(expression, scope = EMPTY_SCOPE) {
   }
   return {
     untrusted: untrusted.length > 0 || result.tainted,
-    prints: result.tainted || (result.loose === true && untrusted.length > 0),
+    prints,
+    reaches: prints || result.picks === true,
     multiline: untrusted.some(isMultilinePath) || result.multiline,
     paths,
   };
