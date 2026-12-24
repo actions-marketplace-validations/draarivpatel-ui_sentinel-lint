@@ -7,7 +7,9 @@
 import { actionRules } from './actions.mjs';
 import { agentRules } from './agent.mjs';
 import { chainRules } from './chains.mjs';
+import { circleciRules } from './circleci.mjs';
 import { containerRules } from './containers.mjs';
+import { kubernetesRules } from './kubernetes.mjs';
 import { mcpRules } from './mcp.mjs';
 import { repoRules } from './repo.mjs';
 import { supplyChainRules } from './supply-chain.mjs';
@@ -16,7 +18,9 @@ export const BUILTIN_RULES = Object.freeze([
   ...actionRules,
   ...agentRules,
   ...chainRules,
+  ...circleciRules,
   ...containerRules,
+  ...kubernetesRules,
   ...mcpRules,
   ...repoRules,
   ...supplyChainRules,

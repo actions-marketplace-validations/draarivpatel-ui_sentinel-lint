@@ -1032,7 +1032,8 @@ function parseEnvEntries(lines, entry, stepEndIndex, anchors) {
     let source;
     const assignmentLine = index + 1;
     const assignmentValueColumn = parsed.valueColumn;
-    if (isBlockIndicator(stripNodePropertiesDetailed(parsed.value, parsed.valueColumn).value) || parsed.value.trim() === '') {
+    const scalar = stripNodePropertiesDetailed(parsed.value, parsed.valueColumn).value;
+    if (isBlockIndicator(scalar) || parsed.value.trim() === '' || /^\*[A-Za-z0-9_-]+$/.test(scalar)) {
       const field = parseScalarField(lines, index, parsed.indent, parsed.value, parsed.valueColumn, stepEndIndex, anchors);
       source = field.source;
       if (field.endIndex > index) index = field.endIndex;

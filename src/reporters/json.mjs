@@ -29,6 +29,15 @@ export function toJson(result, options = {}) {
       diagnostics: result.summary.diagnostics,
       bySeverity: { ...result.summary.bySeverity },
     },
+    ...(result.baseline === undefined
+      ? {}
+      : {
+          baseline: {
+            known: result.baseline.known,
+            new: result.baseline.new,
+            stale: result.baseline.stale.map((entry) => ({ ...entry })),
+          },
+        }),
     findings: result.findings.map((finding) => ({
       ruleId: finding.ruleId,
       severity: finding.severity,
@@ -38,6 +47,7 @@ export function toJson(result, options = {}) {
       line: finding.line,
       column: finding.column,
       message: finding.message,
+      ...(finding.baselineState === undefined ? {} : { baselineState: finding.baselineState }),
       related: (finding.related ?? []).map((entry) => ({ ...entry })),
       fix: finding.fix,
       docsUrl: finding.docsUrl,

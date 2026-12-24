@@ -57,6 +57,16 @@ export interface Finding {
   endLine?: number;
   endColumn?: number;
   related?: FindingRelatedLocation[];
+  /** Set by --baseline: "unchanged" is a known finding. */
+  baselineState?: 'unchanged' | 'new';
+}
+
+export interface StaleBaselineEntry {
+  fingerprint: string;
+  ruleId: string;
+  file: string | null;
+  count: number;
+  matched: number;
 }
 
 export interface PartialFinding {
@@ -223,6 +233,8 @@ export interface ScanResult {
   stats: ScanStats;
   summary: ScanSummary;
   rules: Rule[];
+  /** Present only when a baseline was applied. */
+  baseline?: { known: number; new: number; stale: StaleBaselineEntry[] };
 }
 
 export interface ScanOptions {
@@ -271,6 +283,7 @@ export interface SarifResult {
   message: { text: string };
   locations: SarifLocation[];
   partialFingerprints: Record<string, string>;
+  baselineState?: 'unchanged' | 'new';
   properties?: Record<string, unknown>;
   relatedLocations?: SarifLocation[];
 }
@@ -437,6 +450,8 @@ export interface CliOptions {
   include: string[];
   exclude: string[];
   plugins: string[];
+  baseline: string | null;
+  writeBaseline: string | null;
   force: boolean;
   help: boolean;
   version: boolean;

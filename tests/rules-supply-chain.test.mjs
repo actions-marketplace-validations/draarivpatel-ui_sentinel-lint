@@ -165,3 +165,52 @@ test('supply-chain/git-url-dependency handles malformed JSON without throwing', 
   const result = await scanTree(t, { 'package.json': '{ "dependencies": \n' });
   assert.equal(byRule(result, 'supply-chain/git-url-dependency').length, 0);
 });
+
+test('supply-chain/npmrc-strict-ssl-off flags disabled verification in any spacing', async (t) => {
+  for (const line of [
+    'strict-ssl=false',
+    'strict-ssl = false',
+    '  strict-ssl\t=\tfalse  ',
+    'strict-ssl="false"',
+    'strict-ssl=false ; internal proxy',
+  ]) {
+    const result = await scanTree(t, { 'apps/web/.npmrc': `save-exact=true\r\n${line}\r\n` });
+    const findings = byRule(result, 'supply-chain/npmrc-strict-ssl-off');
+    assert.equal(findings.length, 1, line);
+    assert.equal(findings[0].severity, 'error');
+    assert.equal(findings[0].cwe, 'CWE-319');
+    assert.equal(findings[0].line, 2);
+    assert.equal(findings[0].column, line.indexOf('strict') + 1);
+    assert.match(findings[0].message, /certificate verification/);
+  }
+});
+
+test('supply-chain/npmrc-strict-ssl-off flags registries without https and hides the URL', async (t) => {
+  const result = await scanTree(t, {
+    '.npmrc': [
+      'registry=http://user:example@registry.example.com/',
+      '@example-org:registry = http://npm.example.com/',
+      '',
+    ].join('\n'),
+  });
+  const findings = byRule(result, 'supply-chain/npmrc-strict-ssl-off');
+  assert.deepEqual(findings.map((finding) => finding.line), [1, 2]);
+  assert.match(findings[1].message, /@example-org:registry/);
+  for (const finding of findings) assert.doesNotMatch(finding.message, /example\.com/);
+});
+
+test('supply-chain/npmrc-strict-ssl-off ignores comments, https and environment references', async (t) => {
+  const result = await scanTree(t, {
+    '.npmrc': [
+      '# strict-ssl=false',
+      '  ; registry=http://registry.example.com/',
+      'strict-ssl=true',
+      'registry=https://registry.example.com/',
+      '@example-org:registry="https://npm.example.com/"',
+      '@other-org:registry=${NPM_REGISTRY}',
+      'noproxy=registry=http',
+      '',
+    ].join('\n'),
+  });
+  assert.equal(byRule(result, 'supply-chain/npmrc-strict-ssl-off').length, 0);
+});

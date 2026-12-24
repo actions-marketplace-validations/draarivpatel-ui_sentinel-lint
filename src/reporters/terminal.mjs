@@ -80,7 +80,15 @@ export function formatTerminal(result, options = {}) {
     out.push('');
   }
 
-  const visible = quiet ? [] : result.findings.slice(0, maxFindings === Infinity ? undefined : maxFindings);
+  // New findings take the capped places first, so known ones cannot push them
+  // out of the report. The printed order stays the same.
+  const chosen = new Set(
+    [
+      ...result.findings.filter((finding) => finding.baselineState !== 'unchanged'),
+      ...result.findings.filter((finding) => finding.baselineState === 'unchanged'),
+    ].slice(0, maxFindings === Infinity ? undefined : maxFindings),
+  );
+  const visible = quiet ? [] : result.findings.filter((finding) => chosen.has(finding));
   let currentFile = null;
   let printed = 0;
 
@@ -97,7 +105,8 @@ export function formatTerminal(result, options = {}) {
       paint(color, SEVERITY_COLOR[finding.severity] ?? ANSI.yellow, severity),
       paint(color, ANSI.dim, finding.ruleId),
     ].join(' ');
-    out.push(`  ${head}  ${clean(finding.message)}`);
+    const known = finding.baselineState === 'unchanged' ? `${paint(color, ANSI.gray, '[known]')} ` : '';
+    out.push(`  ${head}  ${known}${clean(finding.message)}`);
     if (finding.fix !== null) {
       out.push(`  ${' '.repeat(9)} ${paint(color, ANSI.gray, `fix: ${clean(finding.fix)}`)}`);
     }
@@ -112,6 +121,17 @@ export function formatTerminal(result, options = {}) {
         'finding',
       )} not shown (raise --max-findings to see them)`),
     );
+  }
+
+  const stale = result.baseline?.stale ?? [];
+  if (!quiet && stale.length > 0) {
+    out.push('');
+    out.push('Stale baseline entries (remove them or write the baseline again):');
+    for (const entry of stale) {
+      out.push(
+        `  ${clean(entry.file ?? '(repository)')}  ${clean(entry.ruleId)}  ${entry.fingerprint}  ${entry.count} recorded, ${entry.matched} found`,
+      );
+    }
   }
 
   if (out.length > 0) out.push('');
@@ -129,6 +149,12 @@ export function formatTerminal(result, options = {}) {
       ? paint(color, ANSI.cyan, 'no findings')
       : `${findingCount} ${plural(findingCount, 'finding')} (${parts.join(', ')})`,
   ];
+  if (result.baseline !== undefined) {
+    summaryParts.push(`${result.baseline.known} known`, `${result.baseline.new} new`);
+    if (stale.length > 0) {
+      summaryParts.push(`${stale.length} stale baseline ${plural(stale.length, 'entry', 'entries')}`);
+    }
+  }
   if (result.summary.suppressed > 0) {
     summaryParts.push(`${result.summary.suppressed} suppressed`);
   }

@@ -13,8 +13,9 @@ import {
   runGitHubAction,
   splitExtraArgs,
 } from '../bin/github-action.mjs';
+import { formatBaseline } from '../src/baseline.mjs';
 import { VERSION } from '../src/version.mjs';
-import { captureStream, makeResult, writeTree } from './helpers.mjs';
+import { captureStream, makeResult, makeTree, writeTree } from './helpers.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../', import.meta.url));
 const API_URL = new URL('../src/rule-api.mjs', import.meta.url).href;
@@ -295,6 +296,95 @@ export default defineRule({
   assert.equal(result.summary.includes('<img src=x>'), false);
   assert.equal(result.summary.includes('[bad](https://example.com)'), false);
   assert.equal(result.summary.includes('\\nsecond'), false);
+});
+
+async function runWithBaseline(t, source, baselineFor, overrides = {}) {
+  return runAction(
+    t,
+    (temp) => ({
+      SENTINEL_INPUT_PATH: path.join(temp, 'project'),
+      SENTINEL_INPUT_BASELINE: path.join(temp, 'baseline.json'),
+      ...overrides,
+    }),
+    async (temp) => {
+      await writeTree(path.join(temp, 'project'), { 'SECURITY.md': '# Security\n', 'src/app.js': source });
+      await writeTree(temp, { 'baseline.json': baselineFor });
+    },
+  );
+}
+
+const KNOWN_EVAL = formatBaseline([
+  {
+    ruleId: 'repo/dangerous-eval',
+    file: 'src/app.js',
+    message: 'eval() executes a string as code. Replace it with a parser or a fixed dispatch table.',
+  },
+]);
+
+test('the action passes on known findings and still counts them', async (t) => {
+  const result = await runWithBaseline(t, 'eval(input);\n', KNOWN_EVAL);
+
+  assert.equal(result.code, 0);
+  assert.equal(result.outputs['findings-count'], '1');
+  assert.match(result.stdout, /1 known, 0 new, 0 stale/);
+  assert.match(result.summary, /\(1 known, 0 new, 0 stale baseline entries\)/);
+  assert.match(result.summary, /\| known \|/);
+  const sarif = JSON.parse(await readFile(result.sarifPath, 'utf8'));
+  assert.equal(sarif.runs[0].results[0].baselineState, 'unchanged');
+});
+
+test('the action fails on a second copy of a known finding', async (t) => {
+  const result = await runWithBaseline(t, 'eval(input);\neval(input);\n', KNOWN_EVAL);
+
+  assert.equal(result.code, 1);
+  assert.equal(result.outputs['findings-count'], '2');
+  assert.match(result.summary, /\| new \|[^]*\| known \|/);
+});
+
+test('the action lists stale baseline entries in the step summary', async (t) => {
+  const result = await runWithBaseline(t, 'export {};\n', KNOWN_EVAL);
+
+  assert.equal(result.code, 0);
+  assert.match(result.summary, /Stale baseline entries/);
+  assert.match(result.summary, /\| src\/app\.js \| repo\/dangerous-eval \| 1 \| 0 \|/);
+});
+
+test('the action exits two on a broken baseline', async (t) => {
+  const result = await runWithBaseline(t, 'eval(input);\n', '{ nope', { SENTINEL_INPUT_FAIL_ON: 'none' });
+
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /invalid baseline file .*not valid JSON/);
+  assert.equal(result.outputs['exit-code'], '2');
+  assert.equal(result.outputs['sarif-file'], '');
+});
+
+test('the action rejects a baseline outside the workspace', async (t) => {
+  const outside = await makeTree(t, { 'baseline.json': KNOWN_EVAL });
+  const result = await runAction(t, { SENTINEL_INPUT_BASELINE: path.join(outside, 'baseline.json') });
+
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /baseline must stay inside the GitHub workspace/);
+});
+
+test('the action will not write SARIF over the baseline', async (t) => {
+  const result = await runAction(
+    t,
+    (temp) => ({
+      SENTINEL_INPUT_BASELINE: path.join(temp, 'baseline.json'),
+      SENTINEL_INPUT_SARIF_FILE: path.join(temp, 'baseline.json'),
+    }),
+    async (temp) => {
+      await writeTree(temp, { 'baseline.json': KNOWN_EVAL });
+    },
+  );
+
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /must be different files/);
+});
+
+test('action.yml passes the baseline input to the runner', async () => {
+  const text = await readFile(path.join(REPO_ROOT, 'action.yml'), 'utf8');
+  assert.match(text, /SENTINEL_INPUT_BASELINE: \$\{\{ inputs\.baseline \}\}/);
 });
 
 test('extra args supports quoted values and validated scan flags', () => {

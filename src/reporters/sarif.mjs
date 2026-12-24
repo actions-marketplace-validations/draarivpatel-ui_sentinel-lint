@@ -144,6 +144,7 @@ function sarifResult(finding, ruleIndex) {
     ...(ruleIndex === undefined ? {} : { ruleIndex }),
     level: LEVEL_BY_SEVERITY[finding.severity] ?? 'warning',
     message: { text: finding.message },
+    ...(finding.baselineState === undefined ? {} : { baselineState: finding.baselineState }),
     locations: [location],
     ...(relatedLocations.length === 0 ? {} : { relatedLocations }),
     partialFingerprints: {
@@ -205,6 +206,15 @@ export function toSarif(result, options = {}) {
         properties: {
           severityCounts: { ...result.summary.bySeverity },
           suppressed: result.summary.suppressed,
+          ...(result.baseline === undefined
+            ? {}
+            : {
+                baseline: {
+                  known: result.baseline.known,
+                  new: result.baseline.new,
+                  stale: result.baseline.stale.map((entry) => ({ ...entry })),
+                },
+              }),
         },
       },
     ],

@@ -178,4 +178,63 @@ export const gitUrlDependencyRule = defineRule({
   },
 });
 
-export const supplyChainRules = Object.freeze([lifecycleScriptRule, gitUrlDependencyRule]);
+const NPMRC_ENTRY_RE = /^([ \t]*)([^=\s;#]+)[ \t]*=[ \t]*(.*)$/;
+
+/**
+ * Value of an .npmrc entry without its trailing comment and quotes. npm's ini
+ * parser ends an unquoted value at the first ";" or "#".
+ */
+function npmrcValue(raw) {
+  const quoted = /^(["'])(.*?)\1/.exec(raw);
+  return (quoted === null ? raw.split(/[;#]/, 1)[0] : quoted[2]).trim();
+}
+
+export const npmrcStrictSslOffRule = defineRule({
+  id: 'supply-chain/npmrc-strict-ssl-off',
+  title: 'npm configuration disables TLS verification or uses a registry without HTTPS',
+  category: 'supply-chain',
+  severity: 'error',
+  cwe: 'CWE-319',
+  owasp: [OWASP_INTEGRITY],
+  precision: 'high',
+  securitySeverity: '7.5',
+  docsUrl: `${DOCS}supply-chainnpmrc-strict-ssl-off`,
+  rationale:
+    'With strict-ssl=false npm accepts any certificate, and a plain HTTP registry has no certificate at all. Anyone on the network path can then replace package contents and read registry credentials.',
+  fix: 'Remove strict-ssl=false and use an https:// registry URL. For a registry with a private certificate authority, set cafile to its certificate instead of turning verification off.',
+  appliesTo: ['**/.npmrc'],
+  check(ctx) {
+    const findings = [];
+    const lines = ctx.text.split(/\r?\n/);
+    for (let index = 0; index < lines.length; index += 1) {
+      if (findings.length >= MAX_FINDINGS_PER_FILE) break;
+      const match = NPMRC_ENTRY_RE.exec(lines[index]);
+      if (match === null) continue;
+      const key = match[2];
+      const value = npmrcValue(match[3]);
+      const position = { line: index + 1, column: match[1].length + 1 };
+
+      if (key === 'strict-ssl' && value.toLowerCase() === 'false') {
+        findings.push({
+          ...position,
+          message: 'strict-ssl=false turns off TLS certificate verification for npm. Remove it, or set cafile for a private certificate authority.',
+        });
+      } else if (key === 'registry' || /^@[^:]+:registry$/.test(key)) {
+        // A value such as ${NPM_REGISTRY} is only known at install time.
+        if (value === '' || value.startsWith('${') || /^https:\/\//i.test(value)) continue;
+        // The URL is left out of the message because it can hold credentials.
+        findings.push({
+          ...position,
+          message: `"${safeEvidenceLabel(key, 64)}" does not use an https:// URL. Use the HTTPS address of the registry.`,
+        });
+      }
+    }
+    return findings;
+  },
+});
+
+export const supplyChainRules = Object.freeze([
+  lifecycleScriptRule,
+  gitUrlDependencyRule,
+  npmrcStrictSslOffRule,
+]);

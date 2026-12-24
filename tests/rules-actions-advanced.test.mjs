@@ -351,3 +351,105 @@ test('actions/unpinned-action is unchanged when no allowlist is configured', asy
   );
   assert.equal(byRule(result, 'actions/unpinned-action').length, 1);
 });
+
+const GITHUB_SCRIPT_RULE = 'actions/github-script-injection';
+
+function githubScript(stepLines, ref = PINNED) {
+  return workflow([
+    'on: issue_comment',
+    'jobs:',
+    '  test:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    `      - uses: actions/github-script@${ref}`,
+    ...stepLines,
+  ]);
+}
+
+test('actions/github-script-injection flags an inline script at the expression', async (t) => {
+  const line = '          script: console.log(`${{ github.event.comment.body }}`)';
+  for (const ref of [PINNED, 'v8']) {
+    const result = await scanTree(t, githubScript(['        with:', line], ref));
+    const findings = byRule(result, GITHUB_SCRIPT_RULE);
+    assert.equal(findings.length, 1, ref);
+    assert.equal(findings[0].severity, 'critical');
+    assert.equal(findings[0].cwe, 'CWE-94');
+    assert.equal(findings[0].line, 8);
+    assert.equal(findings[0].column, line.indexOf('${{') + 1);
+    assert.match(findings[0].message, /github\.event\.comment\.body.*process\.env/);
+    assert.equal(byRule(result, 'actions/script-injection').length, 0);
+  }
+});
+
+test('actions/github-script-injection reports every expression in a block scalar', async (t) => {
+  for (const indicator of ['|', '>-']) {
+    const result = await scanTree(
+      t,
+      githubScript([
+        '        with:',
+        `          script: ${indicator}`,
+        '            const sha = "${{ github.sha }}";',
+        '            const title = "${{ github.event.issue.title }}";',
+        '            // ${{ github.head_ref }}',
+      ]),
+    );
+    const findings = byRule(result, GITHUB_SCRIPT_RULE);
+    assert.deepEqual(
+      findings.map((finding) => [finding.line, finding.column]),
+      [[10, 28], [11, 16]],
+      indicator,
+    );
+  }
+});
+
+test('actions/github-script-injection resolves a script given as a YAML alias', async (t) => {
+  const result = await scanTree(
+    t,
+    githubScript([
+      '        with:',
+      '          script: &shared console.log("${{ github.event.comment.body }}")',
+      '      - uses: actions/github-script@v8',
+      '        with:',
+      '          script: *shared',
+      '      - uses: example-org/example-action@v1',
+      '        with:',
+      '          text: &other console.log("${{ github.event.issue.title }}")',
+      '      - uses: actions/github-script@v8',
+      '        with:',
+      '          script: *other',
+    ]),
+  );
+  const lines = new Set(byRule(result, GITHUB_SCRIPT_RULE).map((finding) => finding.line));
+  assert.deepEqual([...lines], [8, 14]);
+});
+
+test('actions/github-script-injection accepts runtime access and trusted contexts', async (t) => {
+  const result = await scanTree(
+    t,
+    githubScript([
+      '        env:',
+      '          BODY: ${{ github.event.comment.body }}',
+      '        with:',
+      '          script: |',
+      '            console.log(context.payload.comment.body);',
+      '            console.log(process.env.BODY);',
+      '            console.log("${{ github.sha }}");',
+    ]),
+  );
+  assert.equal(byRule(result, GITHUB_SCRIPT_RULE).length, 0);
+});
+
+test('actions/github-script-injection ignores other inputs and other actions', async (t) => {
+  const result = await scanTree(
+    t,
+    githubScript([
+      '        with:',
+      '          result-encoding: ${{ github.event.comment.body }}',
+      '          script: return 1',
+      '      - uses: example-org/github-script@v1',
+      '        with:',
+      '          script: ${{ github.event.comment.body }}',
+    ]),
+  );
+  assert.equal(byRule(result, GITHUB_SCRIPT_RULE).length, 0);
+});

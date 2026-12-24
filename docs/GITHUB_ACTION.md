@@ -81,6 +81,7 @@ correct files.
 | `format` | `sarif` | `sarif`, `text` or `json`. `text` uses the human terminal reporter. |
 | `sarif-file` | `sentinel-lint.sarif` | SARIF output file used when `format` is `sarif`. It must stay inside the workspace. |
 | `fail-on` | `high` | `critical`, `high`, `medium`, `low` or `none`. |
+| `baseline` | empty | Optional [baseline file](#baseline). Only findings that are not in it fail the step. It must stay inside the workspace. |
 | `args` | empty | Extra validated scan flags. Supported flags are `--include`, `--exclude`, `--plugin`, `--max-findings`, `--quiet`, `--color` and `--no-color`. |
 
 The action input severities map onto the CLI severity names like this:
@@ -98,7 +99,7 @@ The action input severities map onto the CLI severity names like this:
 | Output | Meaning |
 | ------ | ------- |
 | `sarif-file` | Path to the generated SARIF file, empty when `format` is not `sarif` |
-| `findings-count` | Total findings reported by the scan |
+| `findings-count` | Total findings reported by the scan, including known baseline findings |
 | `exit-code` | sentinel-lint exit code, using the same contract as the CLI |
 
 Example using outputs:
@@ -112,6 +113,55 @@ Example using outputs:
 - name: print count
   run: echo "findings=${{ steps.sentinel.outputs.findings-count }}"
 ```
+
+## Baseline
+
+Write a [baseline](configuration.md#baseline) with the CLI, using the same scan
+path as the `path` input, and commit it:
+
+```bash
+npx sentinel-lint scan . --write-baseline sentinel-baseline.json
+```
+
+```yaml
+- name: sentinel-lint
+  uses: draarivpatel-ui/sentinel-lint@v0.5.0
+  with:
+    baseline: sentinel-baseline.json
+```
+
+The `baseline` input needs a release that includes it; `v0.5.0` does not. A
+missing or invalid file fails the step with exit code 2. The step summary shows
+how many findings are known and new, and lists stale entries.
+
+A baseline inside the scanned folder can be edited by the pull request that is
+being checked. Require review for changes to it, for example with a
+`CODEOWNERS` entry and required code owner review:
+
+```text
+/sentinel-baseline.json @your-org/security
+```
+
+Or use the copy from the base branch, which the pull request cannot change:
+
+```yaml
+- uses: actions/checkout@v4
+- name: take the baseline from the base branch
+  if: github.event_name == 'pull_request'
+  env:
+    BASE_SHA: ${{ github.event.pull_request.base.sha }}
+  run: |
+    git fetch --no-tags --depth=1 origin "$BASE_SHA"
+    rm -rf -- base-baseline.json
+    git show "$BASE_SHA:sentinel-baseline.json" > base-baseline.json
+- uses: draarivpatel-ui/sentinel-lint@v0.5.0
+  with:
+    baseline: ${{ github.event_name == 'pull_request' && 'base-baseline.json' || 'sentinel-baseline.json' }}
+```
+
+The base branch must already hold the baseline, or the second step fails. A
+pull request can also edit the workflow, `.sentinelrc.json` and inline
+suppressions, so those need the same review.
 
 ## Extra arguments
 
@@ -144,6 +194,8 @@ The log is SARIF 2.1.0 and lists every rule under `tool.driver.rules`.
 | `critical`, `error` | `error` |
 | `warning` | `warning` |
 | `info` | `note` |
+
+With a baseline, each result also has a `baselineState`.
 
 Every result has a stable `partialFingerprints` hash that does not change when a
 finding moves down a file. Rule metadata includes CWE and OWASP taxonomy tags,

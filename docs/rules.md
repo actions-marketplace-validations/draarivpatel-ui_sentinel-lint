@@ -36,6 +36,39 @@ The engine reads workflow YAML line by line. That is deliberate: a partially
 malformed workflow is common in the wild and a line reader still finds the
 dangerous line instead of rejecting the whole file.
 
+## actions/github-script-injection
+
+- Severity: critical
+- CWE: CWE-94
+- Files: workflow files and composite action metadata
+
+Catches a GitHub expression from an attacker controlled context placed directly
+inside the `script` input of `actions/github-script`, at any version. The action
+runs that input as JavaScript, so the expanded text becomes code.
+
+```yaml
+# finding
+- uses: actions/github-script@0123456789abcdef0123456789abcdef01234567
+  with:
+    script: console.log(`${{ github.event.comment.body }}`)
+
+# safe
+- uses: actions/github-script@0123456789abcdef0123456789abcdef01234567
+  with:
+    script: console.log(context.payload.comment.body)
+
+# safe
+- uses: actions/github-script@0123456789abcdef0123456789abcdef01234567
+  env:
+    BODY: ${{ github.event.comment.body }}
+  with:
+    script: console.log(process.env.BODY)
+```
+
+An expression inside a JavaScript comment is still reported, because a newline
+in the value ends the comment. The rule uses the same list of untrusted contexts
+as `actions/script-injection`.
+
 ## actions/expression-dataflow
 
 - Severity: error
@@ -382,6 +415,114 @@ so write access is effectively host root. A target path that happens to be
 `/var/run/docker.sock` without the host socket as source is not enough for a
 finding.
 
+## k8s/privileged-container
+
+- Severity: critical
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports `privileged: true` inside a `securityContext`, and a `--privileged` flag
+in a `command` or `args` list. A privileged container can take over its node.
+
+```yaml
+# finding
+securityContext:
+  privileged: true
+
+# safe
+securityContext:
+  privileged: false
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: [ALL]
+```
+
+The rule reads literal values line by line. It does not render Helm templates,
+so `privileged: {{ .Values.privileged }}` is not reported, and it does not
+follow a `securityContext` written as a flow mapping over several lines. Text in
+block scalars outside `command` and `args`, such as ConfigMap data, is ignored.
+
+## k8s/host-network-enabled
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports `hostNetwork: true`, `hostPID: true` and `hostIPC: true` in a pod spec,
+one finding for each. The pod spec is located by `kind`: `Pod`, `PodTemplate`,
+`Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`,
+`ReplicationController`, `Job` and `CronJob`, also as items of a `List`.
+
+```yaml
+# finding
+kind: Pod
+spec:
+  hostNetwork: true
+
+# safe
+kind: Pod
+spec:
+  hostNetwork: false
+```
+
+The rule reads literal values line by line. It does not render Helm templates,
+so a templated value or `kind` is not reported. It does not resolve aliases, and
+it does not follow a flow mapping written over several lines or one that wraps a
+whole document. Other kinds, including custom resources, are ignored.
+
+## k8s/allow-privilege-escalation
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports explicit `allowPrivilegeEscalation: true` in a container `securityContext`
+for `Pod`, `Deployment`, `DaemonSet`, `StatefulSet`, `Job` and `CronJob`,
+including items of a `List`. Covers `containers`, `initContainers` and
+`ephemeralContainers`. Set the value to `false` to prevent child processes from
+gaining privileges through setuid binaries or file capabilities.
+
+```yaml
+kind: Pod
+spec:
+  containers:
+  - name: app
+    securityContext:
+      allowPrivilegeEscalation: true # finding; set to false to harden
+```
+
+A missing value or `allowPrivilegeEscalation: false` stays clean. Quoted strings,
+comments, block scalar text and keys outside container security contexts are
+ignored. Literal block YAML and one line flow collections are supported; Helm
+expressions, aliases, multiline flow collections and whole-document flow
+mappings are not resolved. The rule reports at most 100 findings per file.
+
+## circleci/mutable-orb
+
+- Severity: warning
+- CWE: CWE-1357
+- Files: `.circleci/config.yml`, `.circleci/config.yaml`
+
+Reports an entry in the top-level `orbs:` mapping that is `volatile`, pins only a
+major version such as `@1`, or has no version. A new orb release can then change
+what the pipeline runs without any change to the repository.
+
+```yaml
+# finding
+orbs:
+  node: circleci/node@volatile
+
+# safe
+orbs:
+  node: circleci/node@5.2.0
+```
+
+A `major.minor` version such as `@5.2` is not reported, and neither are `dev:`
+versions or references built from `<< ... >>` parameters. Inline orbs are not
+references, and the `orbs:` they declare themselves are not read. Flow mappings
+are read only when written on one line. Aliases and block scalars are not
+read.
+
 ## mcp/cross-server-toxic-flow
 
 - Severity: error
@@ -698,6 +839,31 @@ instead of a registry semver version.
 
 Pin an exact registry version backed by a lockfile with integrity hashes so
 upstream branch or tarball changes cannot alter builds silently.
+
+## supply-chain/npmrc-strict-ssl-off
+
+- Severity: error
+- CWE: CWE-319
+- Files: `**/.npmrc`
+
+Reports `strict-ssl=false` and any `registry` or `@scope:registry` value that is
+not an `https://` URL. Either one lets someone on the network path replace the
+packages npm installs.
+
+```ini
+# finding
+strict-ssl=false
+registry=http://registry.example.com/
+
+# safe
+registry=https://registry.example.com/
+cafile=./certs/internal-ca.pem
+```
+
+Comments are ignored. A registry value that starts with an environment
+reference such as `${NPM_REGISTRY}` is not reported, because its value is not in
+the file. Registry URLs are never repeated in the message, since they can hold
+credentials.
 
 ## Adding a rule
 
