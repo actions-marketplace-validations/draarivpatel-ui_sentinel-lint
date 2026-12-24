@@ -11,10 +11,10 @@
  * here-document, so it does not judge scripts with both. They and all others
  * that bash cannot read go to dash when it has everything they use, or to zsh.
  *
- * Left out, because the reader does not follow them: `printf -v`, `${x:=...}`,
- * positional parameters, `for x in`, `${!name}`, files, `$T` in a quoted
- * here-document that eval runs later, bare names in arithmetic, and output that
- * goes straight into a use, as in `eval "$(echo "$T")"` or `echo "$T" | bash`.
+ * Left out, because the reader does not follow them: the arguments of a
+ * function, `for x in`, `${!name}`, files, `$T` in a quoted here-document that
+ * eval runs later, bare names in arithmetic when a program printed the value,
+ * and output that goes straight into a word, as in `tar $(echo "$T")`.
  */
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -54,13 +54,16 @@ const ASSIGNMENTS = [
   'x=COPY', 'x=COPY', 'x=COPY', 'export x=COPY', 'readonly x=COPY', 'x=a; x=COPY', 'x=COPY; [ -n "$NONE" ] && x=a', 'x=COPY; if false; then x=a; fi',
   'x=COPY; ( x=a )', 'x=COPY; x=$(gh api x --jq .id)$x', 'x=COPY; { x=a; } | cat', 'y=COPY; x=$y', 'y=COPY; x="${y:-a}"', 'y=COPY; x="${NONE:-$y}"',
   'x=COPY; false && x=$(gh api "x/$T" --jq .id)', 'if true; then x=COPY; fi', 'x=COPY; g() { x=a; }', 'x=COPY; true || x=a', 'declare x=COPY', 'x=a; x+=COPY', 'export y=COPY x=COPY', 'x=COPY y=1', 'if x=COPY; then :; fi', 'x=COPY && true', '[ -z "$NONE" ] && x=COPY', 'x=$NONE; x=COPY', 'x=COPY; unset -f x', "x=COPY; echo '#' > /dev/null",
+  'printf -v x %s COPY', 'printf -v x "a %s" COPY', ': "${x:=COPY}"', ': ${x:=COPY}', 'set -- COPY; x=$1', 'set -- a COPY; x="$2"', 'set -- a COPY; shift; x="$1"', 'set -e -- COPY; x="$*"', 'x=COPY; set -- "$x"; x="${1}"',
 ];
 const USES = [
   'eval "$x"', 'eval "echo $x"', 'for i in $x; do tar "$i"; done', 'y=($x); tar "${y[@]}"', 'exec 3> "$x"', '[[ -n $x && $x -eq 1 ]]', 'eval "echo \\"$x\\""', 'bash -c "$x"', 'bash -c "echo \\"$x\\""', 'bash -c "echo \'a\' $x"', '[[ $x -eq 1 ]]', '[[ "$x" -eq 1 ]]', '[[ 1 -lt $x ]]',
   '[[ a && ( $x -gt 1 ) ]]', 'tar $x', 'gh pr view a$x', 'tar ${x:+$x}', 'tar ${x:+--title $x}', 'tar ${NONE:-$x}', 'echo > "$x"', 'echo a >> $x', ': > "${x:+$x}"',
   '$x', '"$x"', 'if [[ $x -gt 0 ]]; then :; fi', 'bash <<EOF\necho $x\nEOF', 'eval "${x:+echo # $x}"', 'eval "echo \\"${x:+PR #1: $x}\\""', '[[ ${x:+ #$x} -eq 1 ]]',
+  'eval "$(echo "$x")"', 'eval "$(echo "$x" | cat)"', 'echo "$x" | bash', 'printf %s "$x" | bash -s a', '{ echo a; echo "$x"; } | bash', '(echo "$x") | cat | bash', 'if true; then echo "$x"; fi | bash', 'echo "$x" 2>&1 | bash', 'echo "$x" |\n  bash -',
+  'bash <(echo "$x")', 'bash -e < <(echo "$x")', 'bash -c "$(echo "$x")"', 'trap "$x" EXIT', 'y="$x" bash -c \'eval "$y"\'', 'bash -c \'eval "$1"\' _ "$x"', 'bash -c \'tar $1\' _ "$x"', 'set -- "$x"; eval "$1"', 'set -- "$x"; tar $1', '(( $x ))', 'echo $(( $x + 1 ))', 'if (( 1 < $x )); then :; fi',
   // Plain data. bash shows nothing here for most titles, so these keep the comparison honest.
-  'echo "$x"', '[[ $x == a ]]', '[ -n "$x" ]', 'tar "$x"',
+  'echo "$x"', '[[ $x == a ]]', '[ -n "$x" ]', 'tar "$x"', 'echo "$x" | bash -c cat', 'bash -c \'tar "$1"\' _ "$x"', 'set -- "$x"; tar "$1"', 'echo "$x" | wc -c | bash',
 ];
 
 /** Commands with a here-document. BODY is its text, and END its last line. */
@@ -77,6 +80,8 @@ const TITLE_LINES = ['$T', '$T', 'a $T', '${T}', '${T:-x}', '"$T"', '$(echo "$T"
 const MIDDLE = [
   'echo a', ':', 'n=1; echo "$n"', "echo 'a b'", '# it is a note', 'b="$(NOTE)"', 'b="$(NOTE)"', 'b=$(NOTE)', 'gh pr create --body "$(NOTE)"', 'echo "v=$(NOTE)"', 'b="Title: $(NOTE)"', 'b="${NONE:-$(NOTE)}"',
   'b="$(echo "$(NOTE)")"', 'if true; then b="$(NOTE)"; fi', 'NOTE', 'b="`cat <<\\EOF\nIt\'s\nEOF\n`"', 'b=`cat <<\\EOF\na )\nEOF\n`', 'g() { NOTE\n}', '{ NOTE\n} | cat', '(NOTE)',
+  // Digit tests that guard nothing, one that does, and stores that x does not see.
+  '[[ $x =~ ^[0-9]+$ ]]', '[[ $x =~ ^[0-9]+$ ]] || true', 'false && [[ $x =~ ^[0-9]+$ ]]', 'if [[ ! $x =~ ^[0-9]+$ ]]; then :; fi', '( [[ $x =~ ^[0-9]+$ ]] || exit 1 )', '[[ $x =~ ^[0-9]+$ ]] || exit 1', '( printf -v x a )', ': "${x:=a}"', 'set -- a b; shift',
 ];
 
 function randomFrom(seed) {
@@ -146,7 +151,7 @@ run() (
 `;
 const UNREADABLE = 'syntax error near|syntax error: unexpected|unexpected EOF|unexpected end of file|Syntax error|Unterminated|Bad substitution|bad substitution|parse error|unmatched';
 // What dash does not have. It would run some of this as something else.
-const BASH_ONLY = /\[\[|<<<|\$'|\+=|=\(|\bdeclare\b|\btime\b|\$\{\w+[/:](?![-+=?])/;
+const BASH_ONLY = /\[\[|<<<|<\(|(?<!\$)\(\(|printf -v|\$'|\+=|=\(|\bdeclare\b|\btime\b|\$\{\w+[/:](?![-+=?])/;
 const OLD_BASH = spawnSync('bash', ['-c', '[ "${BASH_VERSINFO[0]}" -lt 4 ]']).status === 0;
 const JUDGES = [
   { name: 'bash', command: ['bash', '--noprofile', '--norc'], probe: '[ -n "$BASH_VERSION" ]', reads: (script) => !OLD_BASH || !/[$]\([^]*<<(?!<)/.test(script) },

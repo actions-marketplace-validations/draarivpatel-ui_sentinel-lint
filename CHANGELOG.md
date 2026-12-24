@@ -6,9 +6,33 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
+- Added `k8s/seccomp-profile-unconfined`, which reports a pod or container that turns seccomp filtering off. Contributed by [@AK-Lmn](https://github.com/AK-Lmn) in [#91](https://github.com/draarivpatel-ui/sentinel-lint/pull/91).
+- Added `gitlab/mutable-image-tag`, which reports a GitLab CI job image without a tag or on `latest`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#57](https://github.com/draarivpatel-ui/sentinel-lint/pull/57).
+
+## [0.6.0] - 2026-12-24
+
+### Added
+
 - Added `k8s/host-path-volume`, which reports Kubernetes workloads that mount a path of their node. Contributed by [@aaditya755](https://github.com/aaditya755) in [#60](https://github.com/draarivpatel-ui/sentinel-lint/pull/60).
 - Added `k8s/dangerous-linux-capabilities`, which reports Kubernetes containers that add capabilities such as `SYS_ADMIN` or `ALL`. Contributed by [@aaditya755](https://github.com/aaditya755) in [#61](https://github.com/draarivpatel-ui/sentinel-lint/pull/61).
 - Added `actions/unpinned-container-image`, which reports job and service containers in GitHub Actions without a SHA-256 digest. Contributed by [@atirupati7](https://github.com/atirupati7) in [#64](https://github.com/draarivpatel-ui/sentinel-lint/pull/64).
+- Added `repo/tls-reject-unauthorized-false`, which reports Node.js code that switches off the check of TLS certificates. Contributed by [@s0um1kx](https://github.com/s0um1kx) in [#71](https://github.com/draarivpatel-ui/sentinel-lint/pull/71).
+- Added `container/compose-pid-ipc-host`, which reports Compose services that share the process or memory space of the host. Contributed by [@Poda204](https://github.com/Poda204) in [#72](https://github.com/draarivpatel-ui/sentinel-lint/pull/72).
+- Added `actions/self-hosted-runner-on-pr`, which reports jobs that run code from a pull request on a self-hosted runner. Contributed by [@Poda204](https://github.com/Poda204) in [#73](https://github.com/draarivpatel-ui/sentinel-lint/pull/73).
+- Added `container/compose-cap-add-dangerous`, which reports Compose services that add capabilities such as `SYS_ADMIN` or `ALL`. Contributed by [@s0um1kx](https://github.com/s0um1kx) in [#74](https://github.com/draarivpatel-ui/sentinel-lint/pull/74).
+- Added `k8s/proc-mount-unmasked`, which reports Kubernetes containers with `procMount: Unmasked`. Contributed by [@Poda204](https://github.com/Poda204) in [#79](https://github.com/draarivpatel-ui/sentinel-lint/pull/79).
+- Added `k8s/share-process-namespace`, which reports Kubernetes pods whose containers share their process namespace. Contributed by [@AK-Lmn](https://github.com/AK-Lmn) in [#83](https://github.com/draarivpatel-ui/sentinel-lint/pull/83).
+- Added `supply-chain/pip-extra-index-url`, which reports a second package index in `requirements*.txt` and `pip.conf`. Contributed by [@s0um1kx](https://github.com/s0um1kx) in [#84](https://github.com/draarivpatel-ui/sentinel-lint/pull/84).
+- Added `repo/python-subprocess-shell-true`, which reports Python `subprocess` calls with `shell=True`. Contributed by [@anushkasingh-commits](https://github.com/anushkasingh-commits) in [#85](https://github.com/draarivpatel-ui/sentinel-lint/pull/85).
+- Added `k8s/automount-service-account-token`, which reports Kubernetes pods that ask for an API token with `automountServiceAccountToken: true`. Contributed by [@dfjskdfds](https://github.com/dfjskdfds) in [#87](https://github.com/draarivpatel-ui/sentinel-lint/pull/87).
+
+### Fixed
+
+- `actions/expression-dataflow` missed text from outside that a command prints for a shell to run, such as `echo "$T" | bash`, `eval "$(echo "$T")"` and `bash <(echo "$T")`, that `trap` runs later, also in single quotes, that stands in front of a shell as in `x="$T" bash -c ...` or behind its script as an argument, and that `printf -v`, `${x:=...}` or `set --` stores. 0.5.1 no longer reported `x+="$T"` in front of such a use, which 0.5.0 did.
+- `actions/expression-dataflow` missed a name without `$` in `(( ))`, `$(( ))` and `let`, where bash runs a command in the value. A count or hash that was looked up is accepted there, and so is a value behind a digit test that guards it, such as `[[ $T =~ ^[0-9]+$ ]] || exit 1`. The test alone, or with `|| true` behind it, changes nothing. Neither does one in a script that keeps code for later that can change the value, such as `trap 'eval "$c"' DEBUG`.
+- `actions/expression-dataflow` reported a here-document in `$( )` that a command such as `wc -l` only counts.
+- `agent/exfiltration-instruction` missed a second address behind `2>&1` or an output file, a proxy in a variable such as `https_proxy`, and an upload whose answer a shell runs. 0.5.0 reported these. The name of an output file no longer counts as an address.
+- The Kubernetes rules read typed lists such as `PodList` and `DeploymentList`, also in a `List`. `k8s/allow-privilege-escalation` and `k8s/run-as-root-user` also check `ReplicaSet`, `ReplicationController` and `PodTemplate`, and `runAsUser: !!int "0"` counts as root.
 
 ## [0.5.1] - 2026-12-24
 
@@ -139,7 +163,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.2.0...v0.4.0

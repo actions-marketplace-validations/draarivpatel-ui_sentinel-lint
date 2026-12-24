@@ -459,8 +459,15 @@ const WGET_VALUE_RE = /^(?:-[OPUaeio]|--(?:post-data|post-file|body-data|body-fi
 const CURL_DETOUR_RE = new RegExp(
   `^(?:-${CURL_FLAGS}[Kx]|--(?:proxy|preproxy|proxy1\\.0|socks[45]\\w*(?:-hostname)?|connect-to|resolve|config|unix-socket|abstract-unix-socket)(?:=|$))`,
 );
+const PROXY_VARIABLE_RE = /(?:^|[\s;&|(`"'])(?:https?|all)_proxy=(?=["']?[^\s;&|"'])/i;
 const WGET_DETOUR_RE = /^(?:-[ei]|--(?:execute|input-file|config)(?:=|$))/;
 const CURL_FLAGS_RE = new RegExp(`^-${CURL_FLAGS}$`);
+// What a shell does with text it gets in "$(...)" or `<(...)` behind one of these words.
+const EVALUATES_RE = /(?:^|["'/])(?:eval|source)$/;
+const SHELL_WORD_RE = /(?:^|["'/])(?:bash|dash|ksh|sh|zsh)$/;
+const SHELL_CODE_FLAG_RE = /^(["']?)-[A-Za-z]*c\1$/;
+// A redirection whose file is the next word.
+const OPEN_REDIRECTION_RE = /^(?:\d*|&)(?:>>?|>\||<)$/;
 const PLAIN_FLAG_RE = /^--(?:url|silent|show-error|fail(?:-with-body)?|location|insecure|compressed|verbose|get|quiet|no-\w[\w-]*)$/;
 const VARIABLE_LABEL = String.raw`(?:\$\{?\w+\}?|\{\w+\}|<[^>]*>)`;
 const UNKNOWN_HOST_RE = new RegExp(`^(?:${VARIABLE_LABEL}*|[\\w-]+\\.${VARIABLE_LABEL})$`);
@@ -499,14 +506,22 @@ function anotherVendor(vendor, hosts) {
  * `accept` gets the authorization headers that belong to their own request.
  */
 class RequestReader {
-  constructor(accept) {
+  constructor(accept, proxied) {
     this.accept = accept;
+    this.proxied = proxied;
     // Headers after "word curl": the word may print them into the next request.
     this.doubtful = [];
     this.request = null;
     this.words = 0;
     this.printsText = false;
+    this.shell = false;
+    this.lastWord = '';
     this.previous = '';
+  }
+
+  /** True when the command runs the output of the next substitution. */
+  runsOutput(isFile) {
+    return EVALUATES_RE.test(this.lastWord) || (this.lastWord === '.' && this.words === 1) || (this.shell && (isFile || SHELL_CODE_FLAG_RE.test(this.lastWord)));
   }
 
   /** `understood` is false when the rest of the request was not read. */
@@ -536,15 +551,19 @@ class RequestReader {
     else this.end(true);
     this.words = 0;
     this.printsText = false;
+    this.shell = false;
+    this.lastWord = '';
   }
 
   word(text, start, end) {
     this.words += 1;
+    this.shell ||= SHELL_WORD_RE.test(text);
+    this.lastWord = text;
     const [, program] = REQUEST_WORD_RE.exec(text) ?? [];
     if (program !== undefined && !this.printsText) {
       this.finish(true);
       this.doubtful = [];
-      this.request = { wget: program.toLowerCase() === 'wget', exact: this.words === 1, detour: false, headers: [], hosts: [] };
+      this.request = { wget: program.toLowerCase() === 'wget', exact: this.words === 1, detour: this.proxied, headers: [], hosts: [] };
       this.previous = '';
       return;
     }
@@ -553,7 +572,7 @@ class RequestReader {
     if (request === null) return;
 
     this.previous = '';
-    if ((request.wget ? WGET_VALUE_RE : CURL_VALUE_RE).test(before)) return;
+    if ((request.wget ? WGET_VALUE_RE : CURL_VALUE_RE).test(before) || OPEN_REDIRECTION_RE.test(before)) return;
     if ((request.wget ? WGET_DETOUR_RE : CURL_DETOUR_RE).test(text)) request.detour = true;
     const attached = text.startsWith('--header=') ? '--header='.length : 0;
     if (attached > 0 || before === '--header' || (before === '-H' && !request.wget)) {
@@ -580,7 +599,9 @@ const MAX_COMMAND_NESTING = 16;
 function ownAuthHeaders(line) {
   const spans = [];
   const accept = (span) => spans.push(span);
-  const open = (closing) => ({ closing, reader: new RequestReader(accept), start: -1, quote: '', parentheses: 0, separator: '' });
+  // A proxy variable sends every request on the line to another host first.
+  const proxied = PROXY_VARIABLE_RE.test(line);
+  const open = (closing, runs = false) => ({ closing, runs, reader: new RequestReader(runs ? () => {} : accept, proxied), start: -1, quote: '', parentheses: 0, separator: '' });
   const frames = [open('')];
   let index = 0;
 
@@ -608,7 +629,9 @@ function ownAuthHeaders(line) {
       index += 1;
       continue;
     }
-    if (frame.quote === '' && (char === ' ' || char === '\t' || char === '|' || char === ';' || char === '&')) {
+    // The & in 2>&1 and &> separates nothing.
+    const redirects = char === '&' && (/[<>]/.test(line[index - 1] ?? '') || line[index + 1] === '>');
+    if (frame.quote === '' && !redirects && (char === ' ' || char === '\t' || char === '|' || char === ';' || char === '&')) {
       endWord(frame);
       if (char !== ' ' && char !== '\t') frame.separator += char;
       index += 1;
@@ -635,7 +658,8 @@ function ownAuthHeaders(line) {
     const group = plain && char === '(' && (wordStart || /[<>=]/.test(line[index - 1]));
     if (substitution || group) {
       if (frames.length > MAX_COMMAND_NESTING) return [];
-      frames.push(open(char === '`' ? '`' : ')'));
+      const runs = frame.runs || (frame.separator === '' && frame.reader.runsOutput(line[index - 1] === '<'));
+      frames.push(open(char === '`' ? '`' : ')', runs));
       index += char === '$' ? 2 : 1;
       continue;
     }

@@ -72,6 +72,11 @@ const INPUTS = {
   'placeholder words in a row': ['.env', `A=${fill('-not-a-')}\n`],
   'repeated character samples': ['.env', fill(`KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx `)],
   'open JSON lists': ['mcp.json', fill('[')],
+  'one map in many gitlab jobs': ['.gitlab-ci.yml', `.a: &a {${Array.from({ length: 40_000 }, (_, i) => `k${i}: 1`).join(', ')}}\n${Array.from({ length: 25_000 }, (_, i) => `j${i}: {<<: *a}`).join('\n')}\n`],
+  'deeply nested gitlab images': [
+    '.gitlab-ci.yml',
+    Array.from({ length: 1400 }, (_, index) => `${' '.repeat(index)}image:\n`).join(''),
+  ],
 };
 
 // Close to the largest file that is read. Each of these took minutes, or would
@@ -96,7 +101,9 @@ const LARGE_INPUTS = {
   'one long blank shell for many steps': [W, `x: &x "${lines(' ')}"\n${HEAD}${lines('      - {run: a, shell: *x}\n', 40_000)}`],
   'one long version for many orbs': ['.circleci/config.yml', `x: &x "a@${lines('1')}"\norbs:\n${numbered((i) => `  a${i}: *x\n`, HALF / 14)}`],
   'one pod template used many times': ['k8s/a.yaml', `x: &x {${lines('spec: {a: 1}, ', HALF / 2)}}\ny: &y {${lines('template: *x, ', HALF / 2)}}\nkind: List\nitems: [${lines('{kind: Deployment, spec: *y}, ', HALF / 2)}]\n`, true],
-  'one list of merged settings for many pods': ['k8s/a.yaml', `x: &x [${lines('{a: 1}, ')}]\n${lines('---\nkind: Pod\nspec: {<<: *x}\n')}`, true],
+  'one list of merged settings for many pods': ['k8s/a.yaml', `x: &x [${lines('{a: 1}, ')}]\n${lines('---\nkind: Pod\nspec: {<<: *x}\n')}`],
+  'two lists of merged settings for many pods': ['k8s/a.yaml', `x: &x [${lines('{a: 1}, ')}]\n${lines('---\nkind: Pod\nspec: {<<: [*x, *x]}\n')}`, true],
+  'one chain of merged annotations for many pods': ['k8s/a.yaml', `x:\n  - &m0 {container.apparmor.security.beta.kubernetes.io/a: unconfined}\n${numbered((i) => `  - &m${i + 1} {<<: *m${i}}\n`, 16000)}${lines('---\nkind: Pod\nmetadata: {annotations: *m16000}\nspec: {}\n')}`],
   'one env for many steps': [W, `${MANY_NAMES}${HEAD}${lines('      - {run: a, env: *x}\n')}`, true],
   'one with for many steps': [W, `${MANY_NAMES}${HEAD}${lines('      - {uses: a, with: *x}\n')}`, true],
   'one env for many jobs': [W, `${MANY_NAMES}${JOBS}${numbered((i) => `  j${i}: {env: *x, steps: [{run: a}]}\n`, HALF / 45)}`, true],

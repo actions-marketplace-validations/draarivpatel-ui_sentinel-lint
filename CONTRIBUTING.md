@@ -49,7 +49,7 @@ finish. The exact files are named in each ready-to-claim specification.
 git clone <your fork>
 cd sentinel-lint
 npm ci            # install development-only test dependencies
-npm test          # 1960 tests
+npm test          # 1969 tests
 npm run self-scan # self scan must stay clean
 ```
 

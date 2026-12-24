@@ -1,5 +1,5 @@
 /**
- * Type definitions for sentinel-lint 0.5.1.
+ * Type definitions for sentinel-lint 0.6.0.
  *
  * The package ships no JavaScript build step, so these declarations are the
  * contract for editor and TypeScript consumers. They are hand maintained and

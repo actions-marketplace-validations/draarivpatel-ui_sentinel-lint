@@ -241,9 +241,13 @@ const expressionDataflow = defineRule({
         } else if (first.kind === 'redirection-target') {
           message = `Tainted step env variable "${sourceEnv}" is used as a shell redirection target, so attacker-controlled text can choose or alter an output path. Validate the path or replace it with a fixed location.`;
         } else if (first.kind === 'test-expansion') {
-          message = `Tainted step env variable "${sourceEnv}" is expanded in a shell test construct where attacker controlled text becomes a pattern, a regular expression, an arithmetic operand or a variable name. Validate the format or compare against fixed literals instead.`;
+          message = `Tainted step env variable "${sourceEnv}" is expanded in a shell test construct or in arithmetic where attacker controlled text becomes a pattern, a regular expression, an arithmetic operand or a variable name. Validate the format or compare against fixed literals instead.`;
         } else if (first.kind === 'prompt-expansion') {
           message = `Tainted step env variable "${sourceEnv}" is expanded with @P, which runs the commands in the value even inside quotes. Use "$${sourceEnv}" as data instead.`;
+        } else if (first.kind === 'shell-input') {
+          message = `Text from step env variable "${sourceEnv}" is in the output of a command that ${first.consumer} runs as code. Quoting does not make that safe. Pass the value to the script as an argument or in its environment.`;
+        } else if (first.consumer === 'trap') {
+          message = `Tainted step env variable "${sourceEnv}" is part of the command that trap runs later. Quoting does not make that safe. Put the trap command in single quotes and "$${sourceEnv}" inside it.`;
         } else if (first.kind === 'dangerous-consumer' || first.kind === 'shell-fed-heredoc') {
           message = `Tainted step env variable "${sourceEnv}" is passed to eval, source or a shell -c command. Quoting does not make that safe because the consumer interprets the value as code.`;
         } else {

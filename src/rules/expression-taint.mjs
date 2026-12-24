@@ -19,6 +19,9 @@ const COMPOUND_HEREDOC_TERMINATORS = new Set(['}', 'done', 'fi', 'esac']);
 const MAX_COMMAND_CANDIDATES = 8;
 const MAX_FRAME_STACK = 256;
 const WRAPPER_COMMANDS = new Set(['command', 'env', 'nice', 'sudo']);
+// The arguments of a script by number, and all of them.
+const POSITIONAL_RE = /^[0-9@*]$/;
+const POSITIONAL_NAMES = ['@', '*', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
 function isVariableStart(char) {
   return char !== undefined && VARIABLE_START.test(char);
@@ -158,11 +161,15 @@ function endOfBraces(text, index, reader, depth, inDouble) {
   return -1;
 }
 
-/** From behind `$(`. As in the shell, `$((` without a matching `))` starts a command in parentheses. */
+/**
+ * From behind `$(`. As in the shell, `$((` without a matching `))` starts a
+ * command in parentheses. `reader.arithmetic` tells which of the two it was.
+ */
 function endOfSubstitution(text, index, reader, depth) {
   if (depth > MAX_NESTING) return -1;
   const known = reader.documents?.found.length;
   const arithmeticEnd = text[index] === '(' ? endOfCommands(text, index, reader, depth, 'arithmetic') : -1;
+  reader.arithmetic = arithmeticEnd !== -1;
   if (arithmeticEnd !== -1) return arithmeticEnd;
   if (reader.documents !== null) reader.documents.found.length = known;
   return endOfCommands(text, index, reader, depth, 'substitution');
@@ -367,7 +374,7 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
     if (literal.length === 0) return;
     const word = ensureWord();
     const last = word.parts[word.parts.length - 1];
-    if (last !== undefined && last.kind === 'literal') {
+    if (last !== undefined && last.kind === 'literal' && last.name === undefined) {
       last.text += literal;
       last.end = baseOffset + end;
     } else {
@@ -389,7 +396,7 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
     current = null;
   }
 
-  function addSubstitution(start, end, unread) {
+  function addSubstitution(start, end, unread, arithmetic = false) {
     if (depth >= 8) {
       diagnostics.push({ code: 'shell-parser-depth-limit', message: 'shell parser recursion limit reached; nested command substitution was not analyzed' });
       return;
@@ -400,6 +407,7 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
       end: baseOffset + end,
       quoted: quote === '"' ? 'double' : 'unquoted',
       unread,
+      arithmetic,
       tokens: lexShell(text.slice(start, unread ? end : end - 1), baseOffset + start, depth + 1, diagnostics, budget, { doubleBrackets }),
     });
   }
@@ -410,7 +418,7 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
     let inValue = !replacement;
     for (const part of inner.flatMap((token) => token.parts)) {
       // In ${NAME/pattern/text}, only the text does.
-      if (part.kind === 'literal') inValue ||= part.text.includes('/');
+      if (part.kind === 'literal' && part.name === undefined) inValue ||= part.text.includes('/');
       else if (inValue) addPart(quote === '"' ? { ...part, quoted: 'double' } : part);
     }
   }
@@ -512,9 +520,10 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
     if (char === '$' && quote !== "'") {
       if (text.startsWith('$(', index)) {
         const end = endOfSubstitution(text, index + 2, reader, 0);
+        const isArithmetic = reader.arithmetic;
         if (end !== -1 || !line) {
           if (end === -1) unreadFrom = index + 2;
-          addSubstitution(index + 2, end === -1 ? text.length : end, end === -1);
+          addSubstitution(index + 2, end === -1 ? text.length : end, end === -1, end !== -1 && doubleBrackets && isArithmetic);
           index = end === -1 ? text.length : end;
           continue;
         }
@@ -539,7 +548,7 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
         const readsWord = end !== -1 && wordStart !== null && depth < 8;
         // ${NAME:+word} never prints NAME itself, only the word.
         if (readsWord && operator === '+') addPart({ kind: 'alternative', ...position });
-        else addPart({ kind: 'var', name, ...position, quoted: quote === '"' ? 'double' : 'unquoted', braced: true, prompt: braced.prompt });
+        else addPart({ kind: 'var', name, ...position, quoted: quote === '"' ? 'double' : 'unquoted', braced: true, prompt: braced.prompt, assigns: readsWord && operator === '=', whenEmpty: text[braced.nameEnd] === ':' });
         if (readsWord) addWordParts(wordStart, end - 1, operator === '/');
         index = end === -1 ? braced.nameEnd : end;
         continue;
@@ -560,6 +569,12 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
       }
 
       const next = text[index + 1];
+      if (next !== undefined && POSITIONAL_RE.test(next)) {
+        // It keeps its text, so a word such as "$1" is still a known one.
+        addPart({ ...makeLiteral(`$${next}`, baseOffset + index, baseOffset + index + 2), name: next, quoted: quote === '"' ? 'double' : 'unquoted' });
+        index += 2;
+        continue;
+      }
       if (next === '$' || (next !== undefined && /[0-9?@*#%!-]/.test(next))) {
         addLiteral(`$${next}`, index, index + 2);
         index += 2;
@@ -976,7 +991,27 @@ function findTestEnd(tokens, open) {
 }
 
 /**
- * Join `[[ ... ]]` test expressions into single commands. The plain lexer
+ * The `(( ... ))` commands, as the places of the first and the last parenthesis.
+ * As in the shell, `((` without `))` at its end only opens two subshells.
+ */
+function findArithmeticEnds(tokens) {
+  const closing = new Map();
+  const open = [];
+  for (const [index, token] of tokens.entries()) {
+    if (token.operator === '(') open.push(index);
+    if (token.operator === ')' && open.length > 0) closing.set(open.pop(), index);
+  }
+  const besideNext = (index) => tokens[index]?.end === tokens[index + 1]?.start;
+  const ends = new Map();
+  for (const [start, end] of closing) {
+    const attached = tokens[start - 1]?.type === 'word' && besideNext(start - 1);
+    if (!attached && closing.get(start + 1) === end - 1 && besideNext(start) && besideNext(end - 1)) ends.set(start, end);
+  }
+  return ends;
+}
+
+/**
+ * Join `[[ ... ]]` and `(( ... ))` into single commands. The plain lexer
  * reads `[[` as a command word and `&&` or `||` inside the test as command
  * separators, which moves later operands into command position. Inside a test
  * every operator becomes a plain word, because test syntax has no shell
@@ -984,11 +1019,23 @@ function findTestEnd(tokens, open) {
  */
 function markTestRegions(tokens) {
   const out = [];
+  const arithmeticEnds = findArithmeticEnds(tokens);
   let atCommandPosition = true;
   // A search that failed also fails for every `[[` it passed.
   let noTestBefore = 0;
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
+    const arithmeticEnd = arithmeticEnds.get(index);
+    if (arithmeticEnd !== undefined) {
+      for (const inner of tokens.slice(index, arithmeticEnd + 1)) {
+        if (inner.operator !== 'newline') out.push({ ...(inner.type === 'word' ? inner : operatorAsWord(inner)), arithmetic: true });
+      }
+      index = arithmeticEnd;
+      // "for ((...)) do" needs no semicolon. The words after it are a new command.
+      if (tokens[index + 1]?.type === 'word') pushOperator(out, ';', tokens[index].end, tokens[index].end);
+      atCommandPosition = tokens[index + 1]?.type === 'word';
+      continue;
+    }
     if (token.type === 'operator') {
       if (TEST_REGION_SEPARATORS.has(token.operator)) atCommandPosition = true;
       out.push(token);
@@ -1059,6 +1106,368 @@ function testCommandRoles(words) {
   return roles;
 }
 
+const NUMBER_PATTERN_RE = /^\^(?:\[(?:\d-\d|\d|\[:digit:\])+\]|\[[-+]{1,2}\]|\{[\d,]+\}|[-+*?()|\d])+\$$/;
+
+/** True for a regex that only a number matches from its start to its end. */
+function matchesNumber(words) {
+  if (words.length === 0 || words.some((word) => word.hadQuote === true || word.hadEscape === true)) return false;
+  const pattern = words.map(renderedWord).join('');
+  if (!NUMBER_PATTERN_RE.test(pattern)) return false;
+  // In ^[0-9]+|a$ each side has one of the two ends only.
+  let depth = 0;
+  for (const char of pattern) {
+    if (char === '(') depth += 1;
+    if (char === ')') depth -= 1;
+    if (depth < 0 || (char === '|' && depth === 0)) return false;
+  }
+  return depth === 0;
+}
+
+/** True for $NAME and ${NAME}, not for a piece of the value or an element of an array. */
+function isWholeValue(part) {
+  return part.name !== undefined && part.end - part.start === part.name.length + (part.braced === true ? 3 : 1);
+}
+
+/**
+ * The names that a `[[ ]]` with nothing around it but `if`, `elif` and `!`
+ * finds to be a number, when it is true and when it is false.
+ */
+function numberTest(words) {
+  const none = { whenTrue: [], whenFalse: [] };
+  let index = 0;
+  while (['if', 'elif', 'then', 'do', 'else', '{'].includes(unquotedStaticWordText(words[index]))) index += 1;
+  const negated = unquotedStaticWordText(words[index]) === '!';
+  if (negated) index += 1;
+  if (words[index]?.testRegion !== true || unquotedStaticWordText(words[index]) !== '[[' || unquotedStaticWordText(words.at(-1)) !== ']]') return none;
+  const terms = [[]];
+  const joins = new Set();
+  for (const word of words.slice(index + 1, -1)) {
+    if (word.testOperator === '&&' || word.testOperator === '||') {
+      joins.add(word.testOperator);
+      terms.push([]);
+    } else {
+      terms.at(-1).push(word);
+    }
+  }
+  if (joins.size > 1) return none;
+  const found = { whenTrue: [], whenFalse: [] };
+  for (const term of terms) {
+    const inverted = unquotedStaticWordText(term[0]) === '!';
+    const [subject, operator, ...pattern] = inverted ? term.slice(1) : term;
+    const part = subject?.parts[0];
+    if (subject?.parts.length !== 1 || !isWholeValue(part)) continue;
+    if (staticWordText(operator) !== '=~' || !matchesNumber(pattern)) continue;
+    // Each part of a && b holds when it is true, and no part of a || b when it is false.
+    if (inverted ? !joins.has('&&') : !joins.has('||')) found[inverted === negated ? 'whenTrue' : 'whenFalse'].push(part.name);
+  }
+  return found;
+}
+
+const NAME_WRITERS = new Set(['declare', 'export', 'getopts', 'local', 'mapfile', 'read', 'readarray', 'readonly', 'trap', 'typeset', 'unset', 'wait']);
+const CODE_WRITERS = new Set(['.', 'builtin', 'coproc', 'eval', 'source']);
+
+/**
+ * True when code that a command keeps for later can write a name that is not
+ * in its text, as in `trap 'eval "$CODE"' DEBUG`.
+ */
+function hidesWrites(code, depth) {
+  if (depth >= 4) return true;
+  const diagnostics = [];
+  const tokens = lexShell(code, 0, 0, diagnostics);
+  const { unknown } = collectWrites(splitSimpleCommands(tokens), depth + 1);
+  return diagnostics.length > 0 || unknown.count > 0 || unknown.later || unknown.installs;
+}
+
+/**
+ * Where the commands of a script can write a name. `count` leaves out
+ * `${NAME:=word}`, and `later` is set when a function or a trap writes it.
+ * `unknown` stands for commands such as `read "$NAME"` that can write any name,
+ * and `installs` is set when one of them can define a trap or a function.
+ */
+function collectWrites(commands, depth = 0) {
+  const names = new Map();
+  const unknown = { places: [], count: 0, later: false, installs: false };
+  for (const [index, command] of commands.entries()) {
+    let later = command.inFunctionBody;
+    const note = (entry, counted) => {
+      entry.places.push(index);
+      entry.count += counted;
+      entry.later ||= later;
+    };
+    const add = (name, counted = 1) => {
+      if (!names.has(name)) names.set(name, { places: [], count: 0, later: false });
+      note(names.get(name), counted);
+    };
+    const words = command.filter((item) => item.type === 'word').map((item) => item.word);
+    for (const item of command) for (const part of item.word?.parts ?? []) if (part.assigns === true) add(part.name, 0);
+    const { candidates, prefixEnd, assignmentOnly } = command.classification;
+    // The body of this function is not known as one, or an alias changes what commands do.
+    const operators = command.operatorsBehind.filter((operator) => operator !== 'newline');
+    const defines = (!assignmentOnly && operators.length === 2 && operators[0] === '(' && operators[1] === ')') || unquotedStaticWordText(words[0]) === 'function';
+    if ((defines && !command.inFunctionBody && commands[index + 1]?.inFunctionBody !== true) || candidates.some(({ commandName }) => commandName === 'alias' || commandName === 'enable')) {
+      unknown.later = true;
+    }
+    if (/^(?:for|select)$/.test(unquotedStaticWordText(words[prefixEnd - 1]) ?? '')) {
+      add(staticWordText(words[prefixEnd]) ?? '');
+      add('REPLY');
+      continue;
+    }
+    const first = assignmentOnly ? words.length : Math.min(words.length, ...candidates.map((candidate) => candidate.effectiveIndex));
+    for (const word of words.slice(prefixEnd, first)) {
+      const assignment = assignmentInfo(word);
+      if (assignment !== null) add(assignment.name);
+    }
+    for (const { effectiveIndex, commandName } of candidates) {
+      const operands = words.slice(effectiveIndex + 1);
+      // "$DIR/tool" is a program of its own, and that changes no name here.
+      if (commandName === null ? !renderedWord(words[effectiveIndex]).includes('/') : CODE_WRITERS.has(commandName)) {
+        note(unknown, 1);
+        // That code can set a trap or define a function as well. A file can come from the script itself.
+        unknown.installs = true;
+      }
+      const element = /^([A-Za-z_]\w*)\[/.exec(renderedWord(words[effectiveIndex]));
+      if (element !== null) add(element[1]);
+      if (commandName === 'set' || commandName === 'shift') for (const name of POSITIONAL_NAMES) add(name);
+      if (commandName === 'printf') {
+        if (operands.length > 0 && operands[0].parts[0]?.kind !== 'literal') note(unknown, 1);
+        if (!operands.some((word) => renderedWord(word).startsWith('-v'))) continue;
+      } else if (!NAME_WRITERS.has(commandName)) {
+        continue;
+      }
+      if (commandName === 'read') add('REPLY');
+      later ||= commandName === 'trap';
+      // Code for later: the command of a trap, or the one that mapfile -C calls.
+      if (commandName === 'trap' || (/^(?:mapfile|readarray)$/.test(commandName) && operands.some((word) => /^-\w*C/.test(staticWordText(word) ?? '')))) {
+        if (operands.some((word) => /[^\w-]/.test(staticWordText(word) ?? '') && hidesWrites(staticWordText(word).replace(/^-\w*C/, ''), depth))) {
+          note(unknown, 1);
+          unknown.later = true;
+        }
+      }
+      for (const word of operands) {
+        const assignment = assignmentInfo(word);
+        const text = staticWordText(word) ?? '';
+        // Braces can hold an option as well, as in -{n,g}.
+        const isDynamic = assignment === null && ((text === '' && word.parts.length > 0) || (commandName !== 'trap' && /[{}]/.test(text)));
+        // A name that is put together when it runs, or a second name for another one.
+        if (isDynamic || /^[-+][A-Za-z]*n/.test(text)) {
+          note(unknown, 1);
+          // Each later write to the second name changes the first one.
+          if (/^(?:declare|local|typeset)$/.test(commandName)) unknown.installs = true;
+        }
+        if (assignment !== null) add(assignment.name);
+        if (assignment === null || commandName === 'trap') for (const [name] of text.replace(/^-v/, '').matchAll(/(?<![\w$]|\$\{)[A-Za-z_]\w*/g)) add(name);
+      }
+    }
+  }
+  // Under set -x, bash reads the text of PS4 again in front of each command, also what $(( )) in it runs.
+  // BASH_ALIASES holds what a command name stands for.
+  if (names.has('PS4') || names.has('BASH_ALIASES')) unknown.installs = true;
+  return { names, unknown };
+}
+
+/** True when a name can be written from one command up to another, or at any time. */
+function isWritten(entry, from, to) {
+  if (entry === undefined) return false;
+  if (entry.later) return true;
+  let low = 0;
+  let high = entry.places.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (entry.places[middle] < from) low = middle + 1;
+    else high = middle;
+  }
+  return low < entry.places.length && entry.places[low] < to;
+}
+
+const BRANCH_WORDS = new Set(['then', 'do', 'else', 'elif']);
+const BLOCK_ENDS = new Map([['fi', 'if'], ['done', 'loop'], ['esac', 'case'], ['}', '{']]);
+const BLOCK_STARTS = new Map([['if', 'if'], ['while', 'loop'], ['until', 'loop'], ['for', 'loop'], ['select', 'loop'], ['case', 'case'], ['{', '{']]);
+
+/**
+ * The blocks of a script: a group, a subshell, or one condition or branch of
+ * an `if`, a loop or a `case`. Each has its first command, the one behind its
+ * last, and the statement it is a part of.
+ * @returns {object[]|null} The block of each command, or null when they do not match.
+ */
+function commandBlocks(commands) {
+  const blocks = [];
+  const newBlock = (statement, start, word) => {
+    const block = { statement, start, word, end: commands.length, place: statement?.parts.length ?? 0 };
+    statement?.parts.push(block);
+    return block;
+  };
+  const stack = [newBlock(null, 0, '')];
+  const open = (kind, start, word) => stack.push(newBlock({ kind, opened: start, closed: -1, outer: stack.at(-1), parts: [] }, start, word));
+  const next = (start, word) => {
+    const block = stack.pop();
+    block.end = start;
+    stack.push(newBlock(block.statement, start, word));
+  };
+  const close = (kind, index, end) => {
+    if (stack.at(-1).statement?.kind !== kind) return false;
+    const block = stack.pop();
+    block.end = end;
+    block.statement.closed = index;
+    return true;
+  };
+  for (const [index, command] of commands.entries()) {
+    const words = command.filter((item) => item.type === 'word').slice(0, command.classification.prefixEnd);
+    for (const { word } of words) {
+      const text = unquotedStaticWordText(word);
+      if (BRANCH_WORDS.has(text)) next(index, text);
+      else if (BLOCK_STARTS.has(text)) open(BLOCK_STARTS.get(text), index, text);
+      else if (BLOCK_ENDS.has(text) && !close(BLOCK_ENDS.get(text), index, index)) return null;
+    }
+    blocks.push(stack.at(-1));
+    for (const [at, operator] of command.operatorsBehind.entries()) {
+      if (operator === '(') open('(', index + 1, operator);
+      else if (operator === ')' && close('(', index, index + 1)) continue;
+      // The next arm of a case.
+      else if (operator === ')' || operator === ';;' || (operator === '&' && command.operatorsBehind[at - 1] === ';')) next(index + 1, operator);
+    }
+  }
+  return blocks;
+}
+
+/**
+ * Where a digit test guards the commands behind it. Only forms count that let
+ * nothing else through: the commands behind `test &&`, the branch of an `if`
+ * that the test chooses, and what follows `test || exit` or an `if` whose other
+ * branch ends in `exit`, up to the end of that block. `NAME=30` with a fixed
+ * number does as well as `exit`.
+ * @returns {Map<number, object[]>} By command, the names to add or to take away.
+ */
+function numberGuards(commands, writes) {
+  const steps = new Map();
+  const isPlain = (command) => command.every((item) => item.type === 'word');
+  const wordsOf = (command) => command.filter((item) => item.type === 'word').map((item) => item.word);
+  const tests = commands.map((command) => (isPlain(command) ? numberTest(wordsOf(command)) : { whenTrue: [], whenFalse: [] }));
+  if (!tests.some((found) => found.whenTrue.length + found.whenFalse.length > 0)) return steps;
+  const blocks = commandBlocks(commands);
+  if (blocks === null) return steps;
+
+  const addStep = (index, name, change) => {
+    if (!steps.has(index)) steps.set(index, []);
+    steps.get(index).push({ name, change });
+  };
+  // The commands since the test can write the name as well.
+  const guard = (names, since, from, to) => {
+    if (names.length === 0 || from >= to || writes.unknown.installs || isWritten(writes.unknown, since, to)) return;
+    for (const name of new Set(names)) {
+      if (isWritten(writes.names.get(name), since, to)) continue;
+      addStep(from, name, 1);
+      addStep(to, name, -1);
+    }
+  };
+  const isJoin = (operator) => operator === '&&' || operator === '||';
+  const behind = (index) => commands[index].operatorsBehind;
+  const joinBehind = (index) => isJoin(behind(index)[0]) && behind(index).slice(1).every((operator) => operator === 'newline');
+  // Nothing in front decides whether the command runs, or that decides on the group around it, and it is no body of a function.
+  const startsList = (index) => {
+    if (index === 0 || unquotedStaticWordText(wordsOf(commands[index])[0]) === '{') return true;
+    const operators = behind(index - 1).filter((operator) => operator !== 'newline');
+    const last = operators.at(-1);
+    return !isJoin(last) && last !== '|' && !(last === ')' && operators.at(-2) === '(') &&
+      !wordsOf(commands[index - 1]).some((word) => unquotedStaticWordText(word) === 'function');
+  };
+  // The last command of a list that runs in this shell, with >&2 behind it or without.
+  const endOfList = (index) => {
+    const isEnd = (at) => ['newline', ';', ';;', ')', undefined].includes(behind(at)[0]);
+    if (isPlain(commands[index])) return isEnd(index) ? index : -1;
+    const [last] = commands[index].slice(-1);
+    const target = commands[index + 1];
+    const toDescriptor = last.type === 'redirection-operator' && last.token.operator === '>' && isPlain(commands[index].slice(0, -1)) &&
+      behind(index).length === 1 && behind(index)[0] === '&' && target?.length === 1 && /^\d$/.test(staticWordText(target[0].word) ?? '');
+    return toDescriptor && isEnd(index + 1) ? index + 1 : -1;
+  };
+  const opens = (index) => commands[index].classification.frameOps.some((operation) => operation.op === 'open');
+  const leaves = (index) => {
+    if (!isPlain(commands[index])) return false;
+    const words = wordsOf(commands[index]);
+    while (['{', 'then', 'else'].includes(unquotedStaticWordText(words[0]))) words.shift();
+    const name = staticWordText(words[0]);
+    if (name !== 'exit' && (name !== 'return' || !commands[index].inFunctionBody)) return false;
+    return words.length === 1 || (words.length === 2 && /^\d+$/.test(staticWordText(words[1]) ?? ''));
+  };
+  // True when a command is the last of its block and always runs, unless one before it leaves.
+  const endsBlock = (block) => {
+    const last = block.end - 1;
+    return last >= block.start && blocks[last] === block && startsList(last) && endOfList(last) === last;
+  };
+  const blockLeaves = (block) => endsBlock(block) && leaves(block.end - 1);
+  // The names out of `names` that this command gives a fixed number, and nothing since the test gave them another value.
+  const reset = (names, since, index) => {
+    const { classification } = commands[index];
+    const word = wordsOf(commands[index])[classification.prefixEnd];
+    if (!isPlain(commands[index]) || !classification.assignmentOnly || commands[index].length !== classification.prefixEnd + 1) return [];
+    const [, name] = /^(\w+)=\d+$/.exec(staticWordText(word) ?? '') ?? [];
+    return names.includes(name) && !isWritten(writes.names.get(name), since, index) && !isWritten(writes.unknown, since, index) ? [name] : [];
+  };
+  // The place behind an `exit` or a group that ends in one, or -1.
+  const behindExit = (index) => {
+    if (!opens(index)) return leaves(index) ? endOfList(index) + 1 || -1 : -1;
+    const { statement } = blocks[index];
+    if (statement?.kind !== '{' || statement.opened !== index || statement.closed === -1 || !blockLeaves(blocks[index])) return -1;
+    if (wordsOf(commands[statement.closed]).length !== 1) return -1;
+    return endOfList(statement.closed) + 1 || -1;
+  };
+
+  // A block at the end of a list starts a list of its own.
+  for (let first = 0, last; first < commands.length; first = last > first && opens(last) ? last : last + 1) {
+    last = first;
+    while (last + 1 < commands.length && joinBehind(last) && (last === first || !opens(last))) last += 1;
+    if (!startsList(first)) continue;
+    const joins = commands.slice(first, last).map((command) => command.operatorsBehind[0]);
+    // How many commands from the first one are joined in the same way.
+    const same = joins.findIndex((operator) => operator !== joins[0]);
+    const lastAlike = first + (same === -1 ? joins.length : same);
+    const group = blocks[lastAlike].statement;
+    const behindAlike = group?.kind === '{' && group.opened === lastAlike && group.closed !== -1 ? group.closed : lastAlike + 1;
+    for (let index = first; index < lastAlike; index += 1) {
+      guard(joins[0] === '&&' ? tests[index].whenTrue : tests[index].whenFalse, index + 1, index + 1, behindAlike);
+    }
+    const whole = (from, to, value) => {
+      const operators = new Set(joins.slice(from - first, to - first));
+      if (operators.has(value ? '||' : '&&')) return [];
+      return tests.slice(from, to + 1).flatMap((found) => (value ? found.whenTrue : found.whenFalse));
+    };
+    if (last > first) {
+      const names = whole(first, last - 1, joins.at(-1) === '||');
+      const after = names.length > 0 ? behindExit(last) : -1;
+      // `exit` ends a block, so the first command says which one the list is in.
+      if (after !== -1) guard(names, first, after, blocks[first].end);
+      else if (endOfList(last) === last) guard(reset(names, first, last), last + 1, last + 1, blocks[first].end);
+    }
+    const condition = blocks[first];
+    const { statement } = condition;
+    if (statement?.kind !== 'if' || condition.start !== first || condition.end !== last + 1 || endOfList(last) !== last) continue;
+    const chosen = statement.parts[condition.place + 1];
+    const other = statement.parts[condition.place + 2];
+    if (chosen?.word !== 'then' || statement.closed === -1) continue;
+    const whenTrue = whole(first, last, true);
+    const whenFalse = whole(first, last, false);
+    guard(whenTrue, first, chosen.start, chosen.end);
+    guard(whenFalse, first, chosen.end, statement.closed);
+    if (condition.place !== 0 || !isPlain(commands[statement.closed]) || endOfList(statement.closed) === -1 || !startsList(statement.opened)) continue;
+    const from = statement.closed + 1;
+    if (whenFalse.length > 0 && blockLeaves(chosen)) guard(whenFalse, first, from, statement.outer.end);
+    else if (whenFalse.length > 0 && endsBlock(chosen)) guard(reset(whenFalse, first, chosen.end - 1), chosen.end, from, statement.outer.end);
+    if (whenTrue.length > 0 && other?.word === 'else' && blockLeaves(other)) guard(whenTrue, first, from, statement.outer.end);
+  }
+  return steps;
+}
+
+/** True when a word only holds fixed text and values that were found to be numbers. */
+function isNumberWord(word, state) {
+  return word.parts.every((part) => {
+    if (part.name === undefined) return part.kind === 'literal';
+    const provenance = state.get(part.name);
+    return part.assigns !== true && (provenance === undefined || (provenance.number === true && isWholeValue(part)));
+  });
+}
+
+const LOOPS = new Set(['for', 'select', 'until', 'while']);
+
 function splitSimpleCommands(tokens) {
   const commands = [];
   let current = [];
@@ -1068,7 +1477,12 @@ function splitSimpleCommands(tokens) {
   let continuationOperator = null;
   let frameOverflow = false;
   const frames = [];
+  let loops = 0;
   const functionBodyWords = collectFunctionBodyWords(tokens);
+  const operators = [];
+  // The first token of this pipeline, and the | in front of this command.
+  let pipelineStart = 0;
+  let lastPipe = -1;
 
   function innermostGroup() {
     for (let index = frames.length - 1; index >= 0; index -= 1) {
@@ -1088,6 +1502,8 @@ function splitSimpleCommands(tokens) {
       frameOverflow = true;
       return;
     }
+    if (LOOPS.has(frame.kind)) loops += 1;
+    frame.parent = frames[frames.length - 1] ?? null;
     frames.push(frame);
   }
 
@@ -1101,6 +1517,7 @@ function splitSimpleCommands(tokens) {
     const matching = kind === 'fi' ? ['if'] : kind === 'esac' ? ['case'] : ['while', 'until', 'for', 'select'];
     if (top?.type !== 'C' || !matching.includes(top.kind)) return null;
     frames.pop();
+    if (LOOPS.has(top.kind)) loops -= 1;
     return top;
   }
 
@@ -1122,21 +1539,36 @@ function splitSimpleCommands(tokens) {
       current.groupFrame = innermostGroup();
       current.appliesGroupBuffers = [];
       current.pipesToNext = options.pipeline === true;
+      current.inFunctionBody = inFunctionBody;
+      current.inLoop = loops > 0 || classification.frameOps.some((operation) => LOOPS.has(operation.kind));
+      current.pipedFrom = pipeline ? { start: pipelineStart, end: lastPipe } : null;
+      current.readsFrom = options.readsFrom ?? -1;
+      current.frame = frames[frames.length - 1] ?? null;
+      // Its changes to names are lost: a part of a pipeline, or behind it an &.
+      const opens = classification.frameOps.some((operation) => operation.op === 'open');
+      current.ownShell = (pipeline && !opens) || options.pipeline === true || options.ownShell === true;
+      current.operatorsBehind = [];
       commands.push(current);
+      const start = pipelineStart;
 
       const openedGroups = [];
       for (const operation of classification.frameOps) {
         if (operation.op === 'open') {
           if (operation.kind === 'group') {
-            const frame = { type: 'G', inherited: uncertainContext || opensControl, clears: new Set(), apply: false, parentGroup: innermostGroup() };
+            const frame = { type: 'G', inherited: uncertainContext || opensControl, clears: new Set(), apply: false, parentGroup: innermostGroup(), pipelineStart: start, ownShell: pipeline };
             pushFrame(frame);
             openedGroups.push(frame);
           } else {
-            pushFrame({ type: 'C', kind: operation.kind });
+            pushFrame({ type: 'C', kind: operation.kind, pipelineStart: start, ownShell: pipeline });
           }
           continue;
         }
         const closed = closeFrame(operation.kind);
+        if (closed !== null) {
+          pipelineStart = closed.pipelineStart;
+          closed.closedAt = commands.length;
+          closed.ownShell ||= current.ownShell;
+        }
         if (closed !== null && closed.type === 'G') {
           closed.apply = frameOverflow !== true && !(options.pipeline === true || options.async === true);
           current.appliesGroupBuffers.push(closed);
@@ -1150,13 +1582,22 @@ function splitSimpleCommands(tokens) {
         }
       }
       if (openGroup !== undefined) current.groupFrame = openGroup;
+      if (opens) current.frame = frames[frames.length - 1] ?? null;
       if (frameOverflow) current.executionCertain = false;
     }
     current = [];
     pendingRedirection = null;
   }
 
-  for (const token of tokens) {
+  /** The next command is the first of a pipeline. */
+  function endPipeline(index) {
+    conditional = false;
+    pipeline = false;
+    continuationOperator = null;
+    pipelineStart = index + 1;
+  }
+
+  for (const [index, token] of tokens.entries()) {
     if (token.type === 'word') {
       continuationOperator = null;
       if (pendingRedirection !== null) {
@@ -1172,53 +1613,59 @@ function splitSimpleCommands(tokens) {
       pendingRedirection = token.operator;
       continue;
     }
+    if (token.operator !== undefined) operators.push({ operator: token.operator, commands: commands.length + (current.length > 0 ? 1 : 0) });
     if (token.operator === '|') {
       finish({ pipeline: true });
       pipeline = true;
+      lastPipe = index;
       continuationOperator = '|';
       continue;
     }
     if (token.operator === '&&' || token.operator === '||') {
       finish();
+      endPipeline(index);
       conditional = true;
-      pipeline = false;
       continuationOperator = token.operator;
       continue;
     }
     if (token.operator === 'newline' && continuationOperator !== null) {
       continue;
     }
+    const before = tokens[index - 1];
+    const joined = before?.type === 'operator' && before.end === token.start ? before.operator : null;
     if (token.operator === '(') {
-      finish();
-      pushFrame({ type: 'S' });
-      conditional = false;
-      pipeline = false;
-      continuationOperator = null;
+      finish({ readsFrom: joined === '<' && pendingRedirection === '<' ? index : -1 });
+      pushFrame({ type: 'S', pipelineStart, ownShell: true });
+      endPipeline(index);
       continue;
     }
     if (token.operator === ')') {
       finish();
-      if (frames[frames.length - 1]?.type === 'S') frames.pop();
-      conditional = false;
-      pipeline = false;
-      continuationOperator = null;
+      endPipeline(index);
+      if (frames[frames.length - 1]?.type === 'S') {
+        const closed = frames.pop();
+        closed.closedAt = commands.length;
+        pipelineStart = closed.pipelineStart;
+      }
       continue;
     }
     if (token.operator === '&') {
-      finish({ async: true });
-      conditional = false;
-      pipeline = false;
-      continuationOperator = null;
+      if (joined === '|') continue;
+      const after = tokens[index + 1];
+      finish({ async: true, ownShell: joined !== '>' && !(after?.operator === '>' && after.start === token.end) });
+      const start = pipelineStart;
+      endPipeline(index);
+      // The & in 2>&1 ends no pipeline.
+      if (joined === '>') pipelineStart = start;
       continue;
     }
     if (SEPARATOR_OPERATORS.has(token.operator)) {
       finish();
-      conditional = false;
-      pipeline = false;
-      continuationOperator = null;
+      endPipeline(index);
     }
   }
   finish();
+  for (const { operator, commands: before } of operators) commands[Math.min(before, commands.length) - 1]?.operatorsBehind.push(operator);
   return commands;
 }
 
@@ -1231,10 +1678,13 @@ class TaintState {
   constructor(outer = null) {
     this.outer = outer;
     this.own = new Map();
+    this.forgetsNumbers = false;
   }
 
   get(name) {
-    return this.own.has(name) ? this.own.get(name) : this.outer?.get(name);
+    if (this.own.has(name)) return this.own.get(name);
+    const provenance = this.outer?.get(name);
+    return this.forgetsNumbers && provenance?.number === true ? { ...provenance, number: false } : provenance;
   }
 
   set(name, provenance) {
@@ -1269,14 +1719,19 @@ function stateWithLiveAssignments(preCommandState, state) {
   return { get: (name) => state.get(name) ?? preCommandState.get(name) };
 }
 
-/** A use of the attacker's own text wins over a use of a plain lookup result. */
-function strongerUse(left, right) {
-  if (left === null) return right;
-  if (right === null) return left;
-  return left.level === 'full' ? left : right.level === 'full' ? right : left;
+/** Text that was found to be a number or that a command quoted for the shell is weaker than the text as it is. */
+function useRank(use) {
+  if (use === null) return 0;
+  if (use.level !== 'full') return 1;
+  return use.shellQuoted === true || use.provenance.number === true ? 2 : 3;
 }
 
-const QUIET_COMMANDS = new Set(['[', '[[', 'test', ':', 'true', 'false', 'exit', 'return']);
+/** A use of the attacker's own text wins over a use of a plain lookup result. */
+function strongerUse(left, right) {
+  return useRank(right) > useRank(left) ? right : left;
+}
+
+const QUIET_COMMANDS = new Set(['[', '[[', '((', 'test', ':', 'true', 'false', 'exit', 'return']);
 const DIGEST_COMMANDS = new Set(['cksum', 'md5sum', 'sha1sum', 'sha256sum', 'sha512sum', 'shasum', 'wc']);
 const ARGUMENT_COPIES = new Set(['echo', 'printf']);
 const INPUT_COPIES = new Set(['awk', 'cat', 'cut', 'grep', 'head', 'sed', 'sort', 'tac', 'tail', 'tr', 'uniq']);
@@ -1371,10 +1826,21 @@ function startsWithTaint(word, state) {
   return word.parts.slice(0, first === -1 ? undefined : first).some((part) => part.kind !== 'var' || state.get(part.name) !== undefined);
 }
 
+/** What printf makes of its arguments, by the conversions in a fixed format. */
+function printfOutputKind([first, second]) {
+  const format = first === '--' ? second : first;
+  if (typeof format !== 'string' || first.startsWith('-v')) return 'arguments';
+  const conversions = format.replaceAll('%%', '').match(/%[-+ 0-9.#]*./gs) ?? [];
+  if (conversions.every((text) => /[diouxX]$/.test(text))) return 'plain';
+  // Quotes in the format would end the ones that %q writes.
+  return conversions.every((text) => /[diouxXq]$/.test(text)) && !/["'`]/.test(format) ? 'quoted' : 'arguments';
+}
+
 /**
  * What a command does with attacker text it gets: `plain` prints a number, a
  * hash or a fixed word instead of it, `arguments` and `input` copy it from
- * there. Any other command can print the text, so it counts as `other`.
+ * there, `quoted` prints it quoted for a shell. Any other command can print the
+ * text, so it counts as `other`.
  */
 function commandOutputKind(command, words, context, uses, state) {
   const { candidates, identityCertain } = command.classification;
@@ -1384,11 +1850,15 @@ function commandOutputKind(command, words, context, uses, state) {
   // GH_HOST="$NAME" gh ... changes who answers.
   if (words.slice(0, effectiveIndex).some((word) => uses.has(word))) return 'other';
   const args = words.slice(effectiveIndex + 1).map(staticWordText);
+  // ${NAME:=word} stores the text for a later command.
+  if (words.some((word) => word.parts.some((part) => part.assigns === true))) return 'other';
   if (QUIET_COMMANDS.has(baseName)) return 'plain';
+  if (baseName === 'printf') return printfOutputKind(args);
   if (ARGUMENT_COPIES.has(baseName)) return 'arguments';
   if (DIGEST_COMMANDS.has(baseName)) return args.includes(null) ? 'other' : 'plain';
   if (baseName === 'grep' && !args.includes(null) && /^(?:--count|-[EFGPhisvwx]*c[EFGPhisvwx]*)$/.test(args[0] ?? '')) return 'plain';
   if (INPUT_COPIES.has(baseName)) return 'input';
+  if (baseName === 'jq' && args.some((text) => text !== null && /@sh\b/.test(text))) return 'quoted';
   const plain =
     (baseName === 'gh' && isPlainGhLookup(args, (index) => startsWithTaint(words[effectiveIndex + 1 + index], state))) ||
     (baseName === 'git' && isPlainGitLookup(args)) ||
@@ -1412,17 +1882,28 @@ function strongestUse(parts, state, context, depth) {
   let incomplete = false;
   for (const part of parts) {
     if (!chargeAnalysisWork(context, 1)) return { found, incomplete: true };
-    if (part.kind === 'var') {
+    if (part.name !== undefined) {
       const provenance = state.get(part.name);
       if (provenance !== undefined) found = strongerUse(found, { part, provenance, level: provenance.weak === true ? 'weak' : 'full' });
     } else if (part.kind === 'substitution' && depth < 8) {
-      const nested = outputTaint(part, state, context, depth + 1);
+      // A name in arithmetic is reported there. What a command prints into it is not.
+      const nested = part.arithmetic === true
+        ? strongestUse(part.tokens.flatMap((token) => token.parts ?? []).filter((inner) => inner.kind === 'substitution'), state, context, depth + 1)
+        : outputTaint(part, state, context, depth + 1);
       found = strongerUse(found, nested.found);
       incomplete ||= nested.incomplete;
     }
-    if (found?.level === 'full') break;
+    if (useRank(found) === 3) break;
   }
   return { found, incomplete };
+}
+
+/** The attacker text of a here-document that a substitution prints, or null. */
+function printedHeredocUse(part, state, context) {
+  const use = heredocUse(part.tokens, state, context, 0);
+  if (use === null) return null;
+  const { found, incomplete } = outputTaint(part, state, context, 0);
+  return incomplete || found?.level === 'full' ? use : null;
 }
 
 /** The attacker text in the here-documents of a substitution, or null. */
@@ -1449,11 +1930,10 @@ const PLAIN_LIST_OPERATORS = new Set(['newline', ';', '&&', '||', '|', '<', '>',
 
 /**
  * The commands of a substitution when it is a plain list of pipelines, or null.
- * A group, a loop, a function, a here-document, a background command or text
- * that was not read to its end can move input around in ways that are not
- * followed here.
+ * A group, a loop, a function, a background command or text that was not read
+ * to its end can move input around in ways that are not followed here.
  */
-function plainCommands(tokens) {
+function plainCommands(tokens, context) {
   for (const [index, token] of tokens.entries()) {
     if (token.type === 'word') {
       if (token.parts.some((part) => part.kind === 'var' && EARLIER_TEXT_NAMES.has(part.name))) return null;
@@ -1463,6 +1943,7 @@ function plainCommands(tokens) {
     // In 2>&1, the word is a file descriptor and ends the command.
     if (token.operator === '&' && beside(index - 1) === '>' && tokens[index + 1]?.type === 'word' && tokens[index + 2]?.type !== 'word') continue;
     if (token.operator === '<<' && beside(index + 1) === '<') continue;
+    if (context.heredocsByOperator.get(token.start)?.shellFed === false) continue;
     if (!PLAIN_LIST_OPERATORS.has(token.operator)) return null;
   }
   const commands = splitSimpleCommands(tokens);
@@ -1541,10 +2022,10 @@ function outputTaint({ tokens, unread }, state, context, depth) {
     strongest = strongerUse(strongest, use.found);
   }
   if (strongest === null) return { found: null, incomplete };
-  const commands = unread === true ? null : plainCommands(tokens);
+  const commands = unread === true ? null : plainCommands(tokens, context);
   if (commands === null) {
     const fixed = unread !== true && printsFixedWords(tokens, context);
-    return { found: { ...strongest, level: fixed ? 'weak' : 'full' }, incomplete };
+    return { found: { ...strongest, level: fixed ? 'weak' : 'full', derived: true }, incomplete };
   }
 
   let found = null;
@@ -1554,9 +2035,9 @@ function outputTaint({ tokens, unread }, state, context, depth) {
     let fromArguments = null;
     let fromInput = null;
     for (const [index, item] of command.entries()) {
-      const use = uses.get(item.word) ?? null;
+      const use = uses.get(item.word ?? item.token) ?? null;
       if (use === null) continue;
-      const hereString = item.type === 'redirection-target' && item.operator === '<' && command[index - 2]?.token?.operator === '<<';
+      const hereString = item.type === 'redirection-operator' || item.type === 'redirection-target' && item.operator === '<' && command[index - 2]?.token?.operator === '<<';
       if (hereString) fromInput = strongerUse(fromInput, use);
       else fromArguments = strongerUse(fromArguments, item.type === 'word' ? use : { ...use, level: 'full' });
     }
@@ -1567,10 +2048,10 @@ function outputTaint({ tokens, unread }, state, context, depth) {
     const any = strongerUse(fromArguments, fromInput);
     if (any === null) continue;
     const kind = commandOutputKind(command, words, context, uses, state);
-    let output = { ...any, level: 'full' };
+    let output = { ...any, level: 'full', shellQuoted: kind === 'quoted', derived: true };
     if (kind === 'plain' && !mixed) output = { ...any, level: 'weak' };
     else if (kind === 'arguments') output = fromArguments;
-    else if (kind === 'input' && fromArguments === null) output = fromInput;
+    else if (kind === 'input' && fromArguments === null) output = { ...fromInput, derived: fromInput.derived === true || command.classification.candidates[0].baseName !== 'cat' };
     if (command.pipesToNext === true) piped = output;
     else found = strongerUse(found, output);
   }
@@ -1588,6 +2069,22 @@ function assignmentTaint(word, state, context) {
   return { use: found, level: found !== null && incomplete ? 'full' : found?.level ?? null, incomplete };
 }
 
+/**
+ * What is known about a name after it got a copy of tainted text from a word.
+ * `derived` says that a program made the value from that text.
+ */
+function copyProvenance(name, word, { provenance, derived }, weak) {
+  return {
+    sourceEnv: provenance.sourceEnv,
+    original: false,
+    copyName: name,
+    copyStart: word.start,
+    copyEnd: word.end,
+    weak,
+    derived: derived === true || provenance.derived === true,
+  };
+}
+
 function propagateAssignment(word, state, scanState, canClear, mustRun, context, clearName, keep, noteTaintAddition = null) {
   const assignment = assignmentInfo(word);
   if (assignment === null) return false;
@@ -1602,14 +2099,9 @@ function propagateAssignment(word, state, scanState, canClear, mustRun, context,
   // The attacker's text stays in the name when this assignment may not run or only adds to it.
   if (weak && (!mustRun || assignment.appends) && current !== undefined && current.weak !== true) return true;
   keep(assignment.name);
-  state.set(assignment.name, {
-    sourceEnv: scan.use.provenance.sourceEnv,
-    original: false,
-    copyName: assignment.name,
-    copyStart: word.start,
-    copyEnd: word.end,
-    weak,
-  });
+  const copy = copyProvenance(assignment.name, word, scan.use, weak);
+  if ((!mustRun || assignment.appends) && current !== undefined) copy.derived &&= current.derived === true;
+  state.set(assignment.name, copy);
   if (noteTaintAddition !== null) noteTaintAddition(assignment.name);
   return true;
 }
@@ -1916,6 +2408,162 @@ function shellCodeOperand(words, commandIndex) {
   return -1;
 }
 
+/** The words that `set` makes the arguments of the script, or null when it only sets options. */
+function positionalWords(words, commandIndex) {
+  for (let index = commandIndex + 1; index < words.length; index += 1) {
+    const text = staticWordText(words[index]);
+    if (text === '--' || text === '-') return words.slice(index + 1);
+    if (text === null || !/^[-+]/.test(text)) return words.slice(index);
+    if (/^[-+][A-Za-z]*o$/.test(text)) index += 1;
+  }
+  return null;
+}
+
+/** The tainted arguments by the names they get, such as `2`, `@` and `*`. */
+function positionalUses(words, state, context) {
+  const uses = new Map();
+  // Behind a word that can become several, the numbers are not known.
+  let open = false;
+  for (const [index, word] of words.entries()) {
+    open ||= word.parts.some((part) => part.name === '@' || (part.kind !== 'literal' && part.quoted === 'unquoted'));
+    const { use, level } = assignmentTaint(word, state, context);
+    if (use === null) continue;
+    const names = ['@', '*'];
+    for (let number = index + 1; number <= (open ? 9 : Math.min(index + 1, 9)); number += 1) names.push(String(number));
+    const number = !open && isNumberWord(word, state);
+    for (const name of names) {
+      if (uses.get(name)?.weak !== false) uses.set(name, { ...copyProvenance(name, word, use, level === 'weak'), number: number && /\d/.test(name) });
+    }
+  }
+  return uses;
+}
+
+/** The names a script given to a shell starts with: its own arguments and the variables set in front of the shell. */
+function nestedShellState(words, codeIndex, shellIndex, state, context) {
+  const nested = new TaintState(state);
+  for (const name of POSITIONAL_NAMES) nested.delete(name);
+  for (const [name, provenance] of positionalUses(words.slice(codeIndex + 2), state, context)) nested.set(name, provenance);
+  for (const word of words.slice(0, shellIndex)) {
+    propagateAssignment(word, nested, state, true, true, context, (name) => nested.delete(name), () => {});
+  }
+  return nested;
+}
+
+/** The operand of `trap` that runs later, or -1. */
+function trapOperand(words, commandIndex) {
+  const text = staticWordText(words[commandIndex + 1]);
+  const index = text === '--' ? commandIndex + 2 : commandIndex + 1;
+  if ((index === commandIndex + 1 && text?.startsWith('-')) || index + 1 >= words.length) return -1;
+  return index;
+}
+
+/** The name and the arguments of `printf -v NAME FORMAT ...`, or null. */
+function printfTarget(words, commandIndex) {
+  const option = staticWordText(words[commandIndex + 1]);
+  if (option === null || !option.startsWith('-v')) return null;
+  const separate = option === '-v';
+  const name = /^[A-Za-z_]\w*/.exec(separate ? staticWordText(words[commandIndex + 2]) ?? '' : option.slice(2))?.[0];
+  return name === undefined ? null : { name, operands: words.slice(commandIndex + (separate ? 3 : 2)) };
+}
+
+const INPUT_FILES = new Set(['/dev/stdin', '/dev/fd/0', '/proc/self/fd/0']);
+
+/** True when a shell takes its script from its input. */
+function runsInput(words, { commandName, baseName, effectiveIndex }) {
+  const isShell = commandName !== null && POSIX_SHELLS.has(baseName);
+  if (!isShell && commandName !== 'source' && commandName !== '.') return false;
+  for (let index = effectiveIndex + 1; index < words.length; index += 1) {
+    const text = staticWordText(words[index]);
+    if (INPUT_FILES.has(text)) return true;
+    if (!isShell || text === null || !/^[-+]/.test(text)) return false;
+    if (text === '-' || text === '--') return index + 1 === words.length || INPUT_FILES.has(staticWordText(words[index + 1]));
+    if (/^-[A-Za-z]*c/.test(text)) return false;
+    if (/^-[A-Za-z]*s/.test(text)) return true;
+    if (/^(?:[-+][A-Za-z]*[oO]|--rcfile|--init-file)$/.test(text)) index += 1;
+  }
+  return isShell;
+}
+
+/** The place behind the parenthesis that closes the one at `open`. */
+function groupEnd(tokens, open) {
+  let depth = 0;
+  for (let index = open; index < tokens.length; index += 1) {
+    if (tokens[index].operator === '(') depth += 1;
+    if (tokens[index].operator === ')' && (depth -= 1) === 0) return index;
+  }
+  return tokens.length;
+}
+
+/**
+ * The commands whose output this command runs as a script, as in
+ * `echo "$T" | bash` and `bash <(echo "$T")`, or null.
+ */
+function scriptSource(command, words, tokens, context) {
+  const { pipedFrom, readsFrom, classification } = command;
+  if (pipedFrom === null && readsFrom === -1) return null;
+  const operators = command.filter((item) => item.type === 'redirection-operator').map((item) => item.token.operator);
+  const runner = classification.candidates.find((candidate) => (
+    // `source <(echo a)` has no other operand.
+    (readsFrom !== -1 && operators.length === 1 && words.length === candidate.effectiveIndex + 1 && /^(?:source|\.)$/.test(candidate.commandName ?? '')) ||
+    runsInput(words, candidate)
+  ));
+  if (runner === undefined || (readsFrom === -1 && operators.some((operator) => operator.startsWith('<')))) return null;
+  const [start, end] = readsFrom === -1 ? [pipedFrom.start, pipedFrom.end] : [readsFrom + 1, groupEnd(tokens, readsFrom)];
+  if (!chargeAnalysisWork(context, Math.max(1, end - start))) return null;
+  return { tokens: tokens.slice(start, end), consumer: runner.commandName };
+}
+
+/** Report attacker text in the output of commands that a shell runs. */
+function reportOutput(source, state, events, context, consumer) {
+  const { found } = outputTaint(source, state, context, 0);
+  if (useRank(found) === 3) addEvent(events, found.part, found.provenance, 'shell-input', consumer);
+}
+
+/**
+ * Report attacker text in arithmetic. There bash also reads a bare name as a
+ * variable, and it runs a command in a subscript of the value. A bare name is
+ * most often a number that a program printed, so only the text itself counts.
+ */
+function analyzeArithmetic(tokens, state, events, context) {
+  if (tokens.length === 0) return;
+  const base = tokens[0].start;
+  const pieces = [];
+  let length = 0;
+  const put = (text, start) => {
+    pieces.push(' '.repeat(Math.max(0, start - base - length)), text);
+    length = Math.max(length, start - base) + text.length;
+  };
+  const use = (part) => {
+    const provenance = state.get(part.name);
+    if (provenance === undefined || provenance.weak === true || (provenance.number === true && (part.kind === undefined || isWholeValue(part)))) return;
+    if (part.kind !== undefined || provenance.derived !== true) addEvent(events, part, provenance, 'test-expansion', null);
+  };
+  for (const token of tokens) {
+    if (token.type === 'operator') {
+      if (token.operator !== 'newline') put(token.operator, token.start);
+      continue;
+    }
+    for (const part of token.parts) {
+      if (part.kind === 'substitution') analyzeSubstitution(part, state, events, context);
+      if (part.name !== undefined) use(part);
+      put(part.kind === 'literal' && part.name === undefined ? part.text : '$', part.start);
+    }
+  }
+  if (!chargeAnalysisWork(context, tokens.length)) return;
+  // ${#NAME} is a length, and NAME = 1 does not read the name.
+  const code = pieces.join('').replace(/\$\{[#!][^}]*\}?/g, (text) => '$'.repeat(text.length));
+  for (const match of code.matchAll(/(?<![\w#$.])[A-Za-z_]\w*(?!\w)(?!\s*=(?!=))/g)) {
+    const start = base + match.index;
+    use({ name: match[0], start, end: start + match[0].length });
+  }
+}
+
+function analyzeSubstitution(part, state, events, context) {
+  const nested = { ...context, depth: context.depth + 1 };
+  if (part.arithmetic === true) analyzeArithmetic(part.tokens, state, events, nested);
+  else analyzeTokens(part.tokens, new TaintState(state), events, nested);
+}
+
 function analyzeNestedShellCode(word, state, events, context, shell) {
   if (context.depth >= 8) {
     context.diagnostics.push({ code: 'shell-parser-depth-limit', message: 'shell parser recursion limit reached; nested shell code was not analyzed' });
@@ -1925,7 +2573,7 @@ function analyzeNestedShellCode(word, state, events, context, shell) {
   if (code === null || code.trim() === '') return;
   const firstPart = word.parts.find((part) => part.kind === 'literal');
   const baseOffset = firstPart === undefined ? word.start : firstPart.start;
-  analyzeShellText(code, new TaintState(state), events, {
+  analyzeShellText(code, state, events, {
     baseOffset,
     depth: context.depth + 1,
     diagnostics: context.diagnostics,
@@ -1934,7 +2582,7 @@ function analyzeNestedShellCode(word, state, events, context, shell) {
     lexBudget: context.lexBudget,
     analysisBudget: context.analysisBudget,
     taintClearingEnabled: context.taintClearingEnabled,
-    doubleBrackets: DOUBLE_BRACKET_SHELLS.has(commandBaseName(shell)),
+    doubleBrackets: shell === null ? context.doubleBrackets : DOUBLE_BRACKET_SHELLS.has(commandBaseName(shell)),
   });
 }
 
@@ -2025,11 +2673,47 @@ function noteTaintAdditionForCommand(command, name) {
   }
 }
 
-function analyzeTokens(tokens, state, events, context) {
+function analyzeTokens(tokens, state, events, outerContext) {
   const commands = splitSimpleCommands(tokens);
+  const writes = collectWrites(commands);
+  // What the script around this one found to be a number can be written here.
+  if (writes.unknown.count > 0) state.forgetsNumbers = true;
+  for (const name of writes.names.keys()) if (state.get(name)?.number === true) state.set(name, { ...state.get(name), number: false });
+  const functions = definedFunctionNames(tokens);
+  const ownExit = ['exit', 'return'].some((name) => functions.has(name) || outerContext.functionNames.has(name));
+  const guards = ownExit ? new Map() : numberGuards(commands, writes);
+  const guarded = new Map();
+  // Names with one fixed value from here on, and whether that is empty.
+  const fixed = new Map();
+  let current = 0;
+  const isSet = (name, whenEmpty) => {
+    const written = writes.names.get(name);
+    // What a loop or a function runs next can stand behind this command.
+    const to = commands[current].inFunctionBody || commands[current].inLoop ? commands.length : current;
+    if ((written?.count ?? 0) === 0) return !isWritten(writes.unknown, 0, to) && outerContext.isSet?.(name, whenEmpty) === true;
+    if (written.count !== 1 || !fixed.has(name) || (whenEmpty && fixed.get(name) === '')) return false;
+    return !isWritten(writes.unknown, 0, to);
+  };
+  const context = { ...outerContext, isSet };
+  // What a subshell changed with a builtin, to be put back behind it.
+  const subshells = [];
 
-  for (const command of commands) {
+  for (const [commandIndex, command] of commands.entries()) {
     if (!chargeAnalysisWork(context, Math.max(1, command.length))) return;
+    current = commandIndex;
+    while (subshells.length > 0 && subshells.at(-1).frame.closedAt <= commandIndex) {
+      for (const [name, provenance] of subshells.pop().previous) {
+        // An assignment in a subshell counts also behind it.
+        if (state.get(name) !== undefined && state.get(name).stored !== true) continue;
+        if (provenance === undefined) state.delete(name);
+        else state.set(name, provenance);
+      }
+    }
+    for (const { name, change } of guards.get(commandIndex) ?? []) {
+      guarded.set(name, (guarded.get(name) ?? 0) + change);
+      const provenance = state.get(name);
+      if (provenance !== undefined) state.set(name, { ...provenance, number: guarded.get(name) > 0 });
+    }
     const words = command.filter((item) => item.type === 'word').map((item) => item.word);
     const wordIndexes = new Map(words.map((word, index) => [word, index]));
     const classification = command.classification ?? classifyCommand(words);
@@ -2044,7 +2728,9 @@ function analyzeTokens(tokens, state, events, context) {
       }
     }
     const canClearTaint = context.taintClearingEnabled !== false && command.executionCertain !== false && classification.identityCertain === true;
-    const preCommandState = new PreCommandState(state);
+    // A function has arguments of its own.
+    const visible = command.inFunctionBody ? { get: (name) => (POSITIONAL_RE.test(name) ? undefined : state.get(name)) } : state;
+    const preCommandState = new PreCommandState(visible);
     const keep = (name) => preCommandState.keep(name);
     const candidates = classification.candidates;
     const commandWordIndexes = new Set(candidates.map((candidate) => candidate.effectiveIndex));
@@ -2052,12 +2738,36 @@ function analyzeTokens(tokens, state, events, context) {
     for (const candidate of candidates) {
       if (candidate.commandName === null || !POSIX_SHELLS.has(candidate.baseName)) continue;
       const operand = shellCodeOperand(words, candidate.effectiveIndex);
-      if (operand !== -1 && !operandConsumers.has(operand)) operandConsumers.set(operand, candidate.commandName);
+      if (operand !== -1 && !operandConsumers.has(operand)) operandConsumers.set(operand, candidate);
     }
+    const trapped = resolved.commandName === 'trap' ? trapOperand(words, resolved.effectiveIndex) : -1;
     const clearName = (name) => {
       keep(name);
       clearTaintForCommand(command, state, name);
     };
+    // A builtin gives a name a value, or takes it away. A subshell keeps that to itself.
+    const store = (name, provenance) => {
+      if (command.ownShell) return;
+      let { frame } = command;
+      while (frame !== null && frame.ownShell !== true) frame = frame.parent;
+      if (frame !== null) {
+        if (subshells.at(-1)?.frame !== frame) subshells.push({ frame, previous: new Map() });
+        const { previous } = subshells.at(-1);
+        if (!previous.has(name)) previous.set(name, state.get(name));
+      }
+      keep(name);
+      if (provenance === undefined) state.delete(name);
+      else state.set(name, provenance);
+      noteTaintAdditionForCommand(command, name);
+    };
+    // The text that a name already has stays when this may not replace it.
+    const addTaint = (name, provenance, replaces) => {
+      const current = state.get(name);
+      if (current !== undefined && (provenance.weak || (!replaces && current.weak !== true))) return;
+      store(name, { ...provenance, stored: current === undefined || current.stored === true });
+    };
+    const script = scriptSource(command, words, tokens, context);
+    if (script !== null) reportOutput(script, preCommandState, events, context, script.consumer);
 
     for (const item of command) {
       if (item.type === 'redirection-operator') continue;
@@ -2067,22 +2777,27 @@ function analyzeTokens(tokens, state, events, context) {
       if (item.type === 'redirection-target') {
         for (const part of word.parts) {
           if (part.kind === 'substitution') {
-            analyzeTokens(part.tokens, new TaintState(stateWithLiveAssignments(preCommandState, state)), events, { ...context, depth: context.depth + 1 });
-            const use = heredocUse(part.tokens, preCommandState, context, 0);
+            analyzeSubstitution(part, stateWithLiveAssignments(preCommandState, visible), events, context);
+            const use = printedHeredocUse(part, preCommandState, context);
             if (use !== null) addEvent(events, { ...part, name: use.part.name }, use.provenance, 'redirection-target', item.operator);
             continue;
           }
-          if (part.kind !== 'var' || item.operator === '<<' || item.operator === '<<-') continue;
+          if (part.name === undefined || item.operator === '<<' || item.operator === '<<-') continue;
           const provenance = preCommandState.get(part.name);
           if (provenance !== undefined) addEvent(events, part, provenance, 'redirection-target', item.operator);
         }
         continue;
       }
 
+      if (word.arithmetic === true) continue;
+
       for (const part of word.parts) {
-        if (part.kind === 'substitution') {
-          analyzeTokens(part.tokens, new TaintState(stateWithLiveAssignments(preCommandState, state)), events, { ...context, depth: context.depth + 1 });
-        }
+        if (part.kind === 'substitution') analyzeSubstitution(part, stateWithLiveAssignments(preCommandState, visible), events, context);
+        if (part.assigns !== true) continue;
+        // ${NAME:=word} stores the word in a name that is empty.
+        if (isSet(part.name, part.whenEmpty)) continue;
+        const { found } = strongestUse(word.parts.filter((inner) => inner !== part && inner.start >= part.start && inner.end <= part.end), preCommandState, context, 0);
+        if (found !== null) addTaint(part.name, copyProvenance(part.name, word, found, found.level === 'weak'), false);
       }
 
       const assignment = assignmentInfo(word);
@@ -2096,7 +2811,7 @@ function analyzeTokens(tokens, state, events, context) {
       );
 
       if (assignmentContext && (assignmentOnlyCommand || builtinAssignment)) {
-        const assignmentScanState = stateWithLiveAssignments(preCommandState, state);
+        const assignmentScanState = stateWithLiveAssignments(preCommandState, visible);
         propagateAssignment(
           word,
           state,
@@ -2108,13 +2823,31 @@ function analyzeTokens(tokens, state, events, context) {
           keep,
           (name) => noteTaintAdditionForCommand(command, name),
         );
+        const { count } = writes.names.get(assignment.name) ?? {};
+        if (count === 1 && !assignment.appends) {
+          const copy = state.get(assignment.name);
+          if (copy === undefined) {
+            if (canClearTaint && staticWordText(word) !== null) fixed.set(assignment.name, staticWordText(word).slice(assignment.name.length + 1));
+          } else if (writes.unknown.count === 0 && copy.copyStart === word.start && preCommandState.get(assignment.name) === undefined && isNumberWord(word, assignmentScanState)) {
+            state.set(assignment.name, { ...copy, number: true });
+          }
+        }
       }
+
+      const dangerousEval = candidates.find((candidate) => (
+        wordIndex > candidate.effectiveIndex &&
+        (candidate.commandName === 'eval' || candidate.commandName === 'source' || candidate.commandName === '.')
+      ));
+      const consumer = dangerousEval?.commandName ?? operandConsumers.get(wordIndex)?.commandName ?? (wordIndex === trapped ? 'trap' : undefined);
 
       for (const written of word.parts) {
         // Text from a here-document in a substitution is used like a variable.
-        const use = written.kind === 'substitution' && !assignmentContext ? heredocUse(written.tokens, preCommandState, context, 0) : null;
+        const use = written.kind === 'substitution' && !assignmentContext ? printedHeredocUse(written, preCommandState, context) : null;
         const part = use === null ? written : { ...written, kind: 'var', name: use.part.name };
-        if (part.kind !== 'var') continue;
+        if (part.kind === 'substitution' && part.arithmetic !== true && consumer !== undefined && !assignmentContext) {
+          reportOutput(part, preCommandState, events, context, consumer);
+        }
+        if (part.name === undefined) continue;
         const provenance = use === null ? preCommandState.get(part.name) : use.provenance;
         if (provenance !== undefined && part.prompt === true) {
           addEvent(events, part, provenance, 'prompt-expansion');
@@ -2141,13 +2874,8 @@ function analyzeTokens(tokens, state, events, context) {
           if (provenance.weak !== true) addEvent(events, part, provenance, 'test-expansion', null);
           continue;
         }
-        const dangerousEval = candidates.find((candidate) => (
-          wordIndex > candidate.effectiveIndex &&
-          (candidate.commandName === 'eval' || candidate.commandName === 'source' || candidate.commandName === '.')
-        ));
-        const shellConsumer = operandConsumers.get(wordIndex);
-        if (dangerousEval !== undefined || shellConsumer !== undefined) {
-          addEvent(events, part, provenance, 'dangerous-consumer', dangerousEval?.commandName ?? shellConsumer);
+        if (consumer !== undefined) {
+          addEvent(events, part, provenance, 'dangerous-consumer', consumer);
         } else if (commandWordIndexes.has(wordIndex)) {
           addEvent(events, part, provenance, 'command-word');
         } else if (part.quoted === 'unquoted' && provenance.weak !== true) {
@@ -2155,11 +2883,52 @@ function analyzeTokens(tokens, state, events, context) {
         }
       }
 
-      if (operandConsumers.has(wordIndex)) analyzeNestedShellCode(word, preCommandState, events, context, operandConsumers.get(wordIndex));
+      const shell = operandConsumers.get(wordIndex);
+      if (shell !== undefined) {
+        const nested = nestedShellState(words, wordIndex, shell.effectiveIndex, preCommandState, context);
+        analyzeNestedShellCode(word, nested, events, context, shell.commandName);
+      }
+      if (wordIndex === trapped && wordIndex !== -1) {
+        // It runs when the names can have other values.
+        const nested = new TaintState(preCommandState);
+        nested.forgetsNumbers = true;
+        analyzeNestedShellCode(word, nested, events, context, null);
+      }
     }
+
+    const arithmetic = resolved.commandName === 'let' ? words.slice(resolved.effectiveIndex + 1) : words.filter((word) => word.arithmetic === true);
+    analyzeArithmetic(arithmetic, preCommandState, events, context);
 
     if (resolved.commandName === 'unset' && canClearTaint) {
       for (const name of unsetVariableNames(words, resolved.effectiveIndex)) clearName(name);
+    }
+
+    if (resolved.commandName === 'printf') {
+      const target = printfTarget(words, resolved.effectiveIndex);
+      const kind = target === null ? 'plain' : printfOutputKind(target.operands.map(staticWordText));
+      const uses = kind === 'arguments' ? [...positionalUses(target.operands, preCommandState, context).values()] : [];
+      if (uses.length > 0) addTaint(target.name, { ...uses[0], copyName: target.name, number: false }, canClearTaint);
+      // What an assignment gave the name stays: a later `read` is not followed.
+      else if (target !== null && canClearTaint) {
+        const current = state.get(target.name);
+        if (current !== undefined) store(target.name, current.stored === true ? undefined : { ...current, derived: true });
+      }
+    }
+
+    const newArguments = resolved.commandName === 'set' && !command.inFunctionBody ? positionalWords(words, resolved.effectiveIndex) : null;
+    if (newArguments !== null) {
+      const uses = positionalUses(newArguments, preCommandState, context);
+      if (canClearTaint) for (const name of POSITIONAL_NAMES) if (state.get(name) !== undefined) store(name, undefined);
+      for (const [name, provenance] of uses) addTaint(name, provenance, canClearTaint);
+    }
+    if (resolved.commandName === 'shift' && !command.inFunctionBody && state.get('@') !== undefined) {
+      const operands = words.slice(resolved.effectiveIndex + 1).map(staticWordText);
+      const by = operands.length === 0 ? 1 : operands.length === 1 && /^\d$/.test(operands[0] ?? '') ? Number(operands[0]) : -1;
+      // Where it is not known how far they move, nothing is said about them.
+      const moves = canClearTaint && by !== -1;
+      const uses = POSITIONAL_NAMES.map((name) => [name, state.get(moves && /[1-9]/.test(name) ? String(Number(name) + by) : name)]);
+      const left = uses.find(([name, provenance]) => moves && /[1-9]/.test(name) && provenance !== undefined)?.[1];
+      for (const [name, provenance] of uses) store(name, /[1-9]/.test(name) ? (moves ? provenance : undefined) : name === '0' ? provenance : left);
     }
 
     applyGroupBuffers(command, state);
@@ -2171,7 +2940,7 @@ function analyzeTokens(tokens, state, events, context) {
         context.scannedHeredocs.add(heredoc.operatorStart);
         scanOneHeredoc(context.script, heredoc, state, events, context);
         for (const part of heredoc.shellFed ? [] : heredoc.parts) {
-          if (part.kind === 'substitution') analyzeTokens(part.tokens, new TaintState(state), events, { ...context, depth: context.depth + 1 });
+          if (part.kind === 'substitution') analyzeSubstitution(part, state, events, context);
         }
       }
     }
@@ -2189,7 +2958,7 @@ function heredocParts(text, { expands, bodyStart, contentEnd, maskEnd }, baseOff
   const body = text.slice(bodyStart, contentEnd);
   if (!/[$`]/.test(body)) return [];
   const words = lexShell(body, baseOffset + bodyStart, depth, diagnostics, budget, { doubleBrackets, line: true, word: 'double' });
-  return words.flatMap((word) => word.parts).filter((part) => part.kind !== 'literal');
+  return words.flatMap((word) => word.parts).filter((part) => part.kind !== 'literal' || part.name !== undefined);
 }
 
 function analyzeShellText(text, initialState, events, options) {
@@ -2221,6 +2990,7 @@ function analyzeShellText(text, initialState, events, options) {
     heredocsByOperator: new Map(heredocs.map((entry) => [entry.operatorStart, entry])),
     scannedHeredocs: new Set(),
     script: text,
+    doubleBrackets,
   });
   return { tokens, heredocs, diagnostics };
 }
@@ -2250,11 +3020,14 @@ export function analyzeShellTaint(script, initialTaint, { shell = 'bash' } = {})
   // Text behind something that never closes is read twice. Each use counts once.
   const inHeredoc = new Set(events.filter((event) => event.kind === 'shell-fed-heredoc').map((event) => event.start));
   const unread = diagnostics.some((entry) => entry.code === UNREAD_CODE);
+  // So does a use whose output a shell runs, however it is written.
+  const runs = new Set(events.filter((event) => event.kind === 'shell-input').map((event) => event.start));
   const counted = new Set();
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const { kind, start } = events[index];
-    if ((kind !== 'shell-fed-heredoc' && inHeredoc.has(start)) || (unread && counted.has(start))) events.splice(index, 1);
-    counted.add(start);
+    const isStronger = kind === 'shell-fed-heredoc' || (kind === 'shell-input' && !inHeredoc.has(start));
+    if ((!isStronger && (inHeredoc.has(start) || runs.has(start))) || ((unread || kind === 'shell-input') && counted.has(start))) events.splice(index, 1);
+    else counted.add(start);
   }
   events.sort((left, right) => left.start - right.start || left.end - right.end || compareText(left.sourceEnv, right.sourceEnv));
   return { events, tokens: analyzed.tokens, heredocs: analyzed.heredocs, diagnostics };

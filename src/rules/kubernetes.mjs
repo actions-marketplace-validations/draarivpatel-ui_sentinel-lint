@@ -21,6 +21,7 @@ const MAX_FINDINGS_PER_FILE = 100;
 // Every container can merge the same long chain of mappings.
 const MAX_MERGE_STEPS = 1_000_000;
 const BOOLEAN_TAGS = new Set(['!!bool', '!<tag:yaml.org,2002:bool>']);
+const INTEGER_TAGS = new Set(['!!int', '!<tag:yaml.org,2002:int>']);
 const STRING_TAGS = new Set(['!', '!!str', '!<tag:yaml.org,2002:str>']);
 const PRIVILEGED_FLAG_RE = /(?:^|[\s"',[])(--privileged)(?:=(?:true|t|1))?(?=$|[\s"',\]])/gi;
 
@@ -158,11 +159,14 @@ function maskHelmActions(text) {
 /**
  * Looks up settings by name. The own entry of a mapping replaces those that
  * come in through `<<` merge keys. What is known about a mapping is kept, so a
- * large one is read once. `steps` counts the work, `limited` says that it ended.
+ * large one is read once, and so is a merged one that many others share.
+ * `steps` counts the work, `limited` says that it ended. A caller that reads
+ * merged mappings by itself adds its work and asks `step` before it starts.
  */
 function settingReader(names) {
   const index = new Map();
-  const reader = { steps: 0, limited: false, find };
+  const shared = new Map();
+  const reader = { steps: 0, limited: false, find, step };
 
   function fieldsOf(map) {
     let fields = index.get(map);
@@ -179,28 +183,49 @@ function settingReader(names) {
     return fields;
   }
 
-  function find(node, name) {
+  function step() {
+    if (reader.steps > MAX_MERGE_STEPS) reader.limited = true;
+    else reader.steps += 1;
+    return !reader.limited;
+  }
+
+  /** The entries of a name in all mappings that merge keys bring in. */
+  function findMerged(sources, name) {
     const found = [];
     const visited = new Set();
-    const queue = [node];
+    const queue = [...sources];
     for (let next = 0; next < queue.length; next += 1) {
-      if (reader.steps > MAX_MERGE_STEPS) {
-        reader.limited = true;
-        return found;
-      }
-      reader.steps += 1;
-      const map = resolveNode(queue[next]);
+      if (!step()) return found;
+      const map = queue[next];
       if (map === null || visited.has(map)) continue;
       visited.add(map);
-      if (map.kind === 'seq' && next > 0) for (const item of map.items) queue.push(item);
+      if (map.kind === 'seq') for (const item of map.items) queue.push(resolveNode(item));
       if (map.kind !== 'map') continue;
       const fields = fieldsOf(map);
       for (const entry of fields.get(name) ?? []) found.push(entry);
-      if (next === 0 && found.length > 0) break;
-      for (const entry of fields.get('<<') ?? []) queue.push(entry.value);
+      for (const entry of fields.get('<<') ?? []) queue.push(resolveNode(entry.value));
     }
     reader.steps += found.length;
     return found;
+  }
+
+  /** The same list for the same source, so that a caller can know it again. */
+  function find(node, name) {
+    if (!step()) return [];
+    const map = resolveNode(node);
+    if (map?.kind !== 'map') return [];
+    const fields = fieldsOf(map);
+    const own = fields.get(name);
+    if (own !== undefined) {
+      reader.steps += own.length;
+      return own;
+    }
+    const sources = (fields.get('<<') ?? []).map((entry) => resolveNode(entry.value));
+    if (sources.length !== 1) return findMerged(sources, name);
+    let known = shared.get(sources[0]);
+    if (known === undefined) shared.set(sources[0], known = new Map());
+    if (!known.has(name)) known.set(name, findMerged(sources, name));
+    return known.get(name);
   }
   return reader;
 }
@@ -240,9 +265,9 @@ function isBoolean(value, words) {
 const isTrue = (value) => isBoolean(value, YAML_TRUE_WORDS);
 const isFalse = (value) => isBoolean(value, YAML_FALSE_WORDS);
 
-/** The number zero in any YAML spelling. */
+/** The number zero in any YAML spelling. As above, a quoted one needs a tag. */
 function isZero(value) {
-  return value !== null && value.style === 'plain' && !STRING_TAGS.has(value.tag) && /^[-+]?0(?:[0_]*(?:\.0+)?|[xob][0_]*0)$/.test(value.value);
+  return value !== null && (value.style === 'plain' ? !STRING_TAGS.has(value.tag) : INTEGER_TAGS.has(value.tag)) && /^[-+]?0(?:[0_]*(?:\.0+)?|[xob][0_]*0)$/.test(value.value);
 }
 
 /** Collects one finding for each place in the file, up to the limit. */
@@ -358,10 +383,11 @@ function follow(settings, object, path) {
 }
 
 /**
- * Calls `check` once for each pod spec of the given kinds, also in the items of
- * a List. `names` are the settings that it looks up.
+ * Calls `check` once for each pod spec, also in the items of a List or of a
+ * typed one such as PodList. `names` are the settings that it looks up.
+ * `checkTemplate` gets the mapping around the spec, which has the metadata.
  */
-function checkPodSpecs(ctx, supported, names, check) {
+function checkPodSpecs(ctx, names, check, checkTemplate) {
   const { findings, add } = findingList(ctx);
   const settings = settingReader(new Set(['kind', 'items', ...names, ...[...POD_SPEC_PATHS.values()].flat()]));
   const kindsOf = (object) => settings.find(object, 'kind').map((entry) => scalarNode(entry.value)?.value);
@@ -370,13 +396,34 @@ function checkPodSpecs(ctx, supported, names, check) {
     const addAt = (node, message) => add(yaml, scalarNode(node).start, message);
     const addSetting = (setting, message) => addAt(setting.key, message);
     const checked = new Set();
+    const checkedTemplates = new Set();
     const checkObject = (object, kinds) => {
       for (const kind of new Set(kinds)) {
-        if (!supported.includes(kind)) continue;
-        for (const spec of follow(settings, object, POD_SPEC_PATHS.get(kind))) {
-          if (checked.has(spec)) continue;
-          checked.add(spec);
-          check(spec, settings, addSetting, addAt);
+        const path = POD_SPEC_PATHS.get(kind);
+        if (path === undefined) continue;
+        for (const template of follow(settings, object, path.slice(0, -1))) {
+          if (checkTemplate !== undefined && !checkedTemplates.has(template)) {
+            checkedTemplates.add(template);
+            checkTemplate(template, settings, addSetting);
+          }
+          for (const spec of follow(settings, template, [path[path.length - 1]])) {
+            if (checked.has(spec)) continue;
+            checked.add(spec);
+            check(spec, settings, addSetting, addAt);
+          }
+        }
+      }
+    };
+    // A List can hold typed lists, but those hold no lists.
+    const checkItems = (object, kinds, isOuter) => {
+      const listed = kinds.filter((kind) => kind?.endsWith('List')).map((kind) => kind.slice(0, -'List'.length));
+      if (listed.length === 0) return;
+      for (const list of follow(settings, object, ['items'])) {
+        if (list?.kind !== 'seq') continue;
+        for (const item of new Set(list.items.map(resolveNode))) {
+          const own = kindsOf(item);
+          checkObject(item, own.length > 0 ? own : listed);
+          if (isOuter && kinds.includes('List')) checkItems(item, own, false);
         }
       }
     };
@@ -387,11 +434,7 @@ function checkPodSpecs(ctx, supported, names, check) {
       const kinds = [...new Set(parts.flatMap(kindsOf))];
       for (const part of parts) {
         checkObject(part, kinds);
-        if (!kinds.includes('List')) continue;
-        for (const list of follow(settings, part, ['items'])) {
-          if (list?.kind !== 'seq') continue;
-          for (const item of new Set(list.items.map(resolveNode))) checkObject(item, kindsOf(item));
-        }
+        checkItems(part, kinds, true);
       }
       parts = [];
     };
@@ -407,7 +450,6 @@ function checkPodSpecs(ctx, supported, names, check) {
   return findings;
 }
 
-const WORKLOAD_KINDS = ['Pod', 'Deployment', 'DaemonSet', 'StatefulSet', 'Job', 'CronJob'];
 const CONTAINER_KEYS = ['containers', 'initContainers', 'ephemeralContainers'];
 
 /** The different security contexts of the containers in a pod spec. */
@@ -440,10 +482,34 @@ export const hostNetworkEnabledRule = defineRule({
   fix: 'Remove hostNetwork, hostPID and hostIPC or set them to false. Expose ports through a Service and keep node level access to workloads that need it.',
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
-    return checkPodSpecs(ctx, [...POD_SPEC_PATHS.keys()], HOST_NAMESPACE_KEYS, (spec, settings, add) => {
+    return checkPodSpecs(ctx, HOST_NAMESPACE_KEYS, (spec, settings, add) => {
       for (const key of HOST_NAMESPACE_KEYS) {
         for (const setting of settings.find(spec, key)) {
           if (isTrue(scalarNode(setting.value))) add(setting, `This pod spec sets ${key}: true and shares that namespace with the node. Remove it or set it to false.`);
+        }
+      }
+    });
+  },
+});
+
+export const shareProcessNamespaceRule = defineRule({
+  id: 'k8s/share-process-namespace',
+  title: 'Kubernetes pod shares its process namespace across containers',
+  category: 'k8s',
+  severity: 'warning',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8sshare-process-namespace`,
+  rationale:
+    "Containers in a shared process namespace can see each other's processes, signal them when permitted and inspect process information exposed under /proc.",
+  fix: 'Remove shareProcessNamespace or set it to false to isolate container processes.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    const key = 'shareProcessNamespace';
+    return checkPodSpecs(ctx, [key], (spec, settings, add) => {
+      for (const setting of settings.find(spec, key)) {
+        if (isTrue(scalarNode(setting.value))) {
+          add(setting, 'This pod spec sets shareProcessNamespace: true. Remove it or set it to false to isolate container processes.');
         }
       }
     });
@@ -463,7 +529,7 @@ export const allowPrivilegeEscalationRule = defineRule({
   fix: 'Set allowPrivilegeEscalation: false in each container securityContext to prevent child processes from gaining additional privileges.',
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
-    return checkPodSpecs(ctx, WORKLOAD_KINDS, [...CONTAINER_KEYS, 'securityContext', 'allowPrivilegeEscalation'], (spec, settings, add) => {
+    return checkPodSpecs(ctx, [...CONTAINER_KEYS, 'securityContext', 'allowPrivilegeEscalation'], (spec, settings, add) => {
       for (const context of containerContexts(settings, spec)) {
         for (const setting of settings.find(context, 'allowPrivilegeEscalation')) {
           if (isTrue(scalarNode(setting.value))) add(setting, 'This container sets allowPrivilegeEscalation: true. Set allowPrivilegeEscalation: false in its securityContext.');
@@ -484,7 +550,7 @@ export const runAsRootUserRule = defineRule({
   fix: 'Set runAsNonRoot: true and choose a nonzero runAsUser in the pod or container securityContext.',
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
-    return checkPodSpecs(ctx, WORKLOAD_KINDS, [...CONTAINER_KEYS, 'securityContext', 'runAsUser', 'runAsNonRoot'], (spec, settings, add) => {
+    return checkPodSpecs(ctx, [...CONTAINER_KEYS, 'securityContext', 'runAsUser', 'runAsNonRoot'], (spec, settings, add) => {
       for (const context of new Set([...follow(settings, spec, ['securityContext']), ...containerContexts(settings, spec)])) {
         for (const [key, isUnsafe, value] of [['runAsUser', isZero, '0'], ['runAsNonRoot', isFalse, 'false']]) {
           for (const setting of settings.find(context, key)) {
@@ -519,7 +585,7 @@ export const hostPathVolumeRule = defineRule({
   fix: 'Use an emptyDir, configMap, secret or persistentVolumeClaim volume. If a node agent really needs a hostPath, mount the narrowest path with readOnly: true and ignore this finding with a reason.',
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
-    return checkPodSpecs(ctx, WORKLOAD_KINDS, ['volumes', 'hostPath', 'path'], (spec, settings, add) => {
+    return checkPodSpecs(ctx, ['volumes', 'hostPath', 'path'], (spec, settings, add) => {
       for (const volumes of follow(settings, spec, ['volumes'])) {
         if (volumes?.kind !== 'seq') continue;
         for (const volume of new Set(volumes.items.map(resolveNode))) {
@@ -558,7 +624,7 @@ export const dangerousLinuxCapabilitiesRule = defineRule({
   check(ctx) {
     // Many containers can share one list through an alias. It is read once.
     const lists = new Set();
-    return checkPodSpecs(ctx, WORKLOAD_KINDS, [...CONTAINER_KEYS, 'securityContext', 'capabilities', 'add'], (spec, settings, _add, addAt) => {
+    return checkPodSpecs(ctx, [...CONTAINER_KEYS, 'securityContext', 'capabilities', 'add'], (spec, settings, _add, addAt) => {
       for (const context of containerContexts(settings, spec)) {
         for (const list of follow(settings, context, ['capabilities', 'add'])) {
           if (list?.kind !== 'seq' || lists.has(list)) continue;
@@ -590,7 +656,7 @@ export const procMountUnmaskedRule = defineRule({
   fix: 'Set procMount: Default or omit procMount so the container runtime preserves default /proc masking.',
   appliesTo: KUBERNETES_GLOBS,
   check(ctx) {
-    return checkPodSpecs(ctx, WORKLOAD_KINDS, [...CONTAINER_KEYS, 'securityContext', 'procMount'], (spec, settings, add) => {
+    return checkPodSpecs(ctx, [...CONTAINER_KEYS, 'securityContext', 'procMount'], (spec, settings, add) => {
       for (const context of containerContexts(settings, spec)) {
         for (const setting of settings.find(context, 'procMount')) {
           if (isUnmaskedProcMount(scalarNode(setting.value))) {
@@ -602,7 +668,159 @@ export const procMountUnmaskedRule = defineRule({
   },
 });
 
+export const seccompProfileUnconfinedRule = defineRule({
+  id: 'k8s/seccomp-profile-unconfined',
+  title: 'Kubernetes security context disables seccomp',
+  category: 'k8s',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8sseccomp-profile-unconfined`,
+  rationale: 'An Unconfined seccomp profile disables system call filtering and exposes the workload to a wider range of kernel interfaces.',
+  fix: 'Set seccompProfile.type to RuntimeDefault or use Localhost with an approved profile.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    const keys = [...CONTAINER_KEYS, 'securityContext', 'seccompProfile', 'type'];
+    return checkPodSpecs(ctx, keys, (spec, settings, add) => {
+      const contexts = new Set([...follow(settings, spec, ['securityContext']), ...containerContexts(settings, spec)]);
+      for (const context of contexts) {
+        for (const profile of follow(settings, context, ['seccompProfile'])) {
+          for (const setting of settings.find(profile, 'type')) {
+            if (scalarNode(setting.value)?.value === 'Unconfined') {
+              add(setting, 'This security context disables seccomp filtering. Set seccompProfile.type to RuntimeDefault or Localhost with an approved profile.');
+            }
+          }
+        }
+      }
+    });
+  },
+});
+
+const APPARMOR_ANNOTATION_PREFIX = 'container.apparmor.security.beta.kubernetes.io/';
+
+/**
+ * Reports the unconfined AppArmor entries of pod annotations. The name of the
+ * container is part of the key, so they cannot be looked up by name. As with
+ * other settings, an own entry replaces one that comes in through a `<<` merge
+ * key. Each mapping is read once, and each set of annotations is checked once.
+ */
+function apparmorAnnotationCheck(settings) {
+  const index = new Map();
+  const checked = new Set();
+
+  function read(map) {
+    let known = index.get(map);
+    if (known === undefined) {
+      known = { names: new Set(), unconfined: [], merges: [] };
+      for (const entry of map.entries) {
+        const key = scalarNode(entry.key)?.value;
+        if (key === '<<') known.merges.push(resolveNode(entry.value));
+        if (!key?.startsWith(APPARMOR_ANNOTATION_PREFIX)) continue;
+        known.names.add(key);
+        if (scalarNode(entry.value)?.value === 'unconfined') known.unconfined.push([key, entry]);
+      }
+      index.set(map, known);
+    }
+    return known;
+  }
+
+  return (annotations, report) => {
+    if (!settings.step()) return;
+    let start = annotations;
+    // Annotations that only merge one other mapping say the same as that one.
+    for (;;) {
+      if (start?.kind !== 'map' || checked.has(start)) return;
+      checked.add(start);
+      const { names, merges } = read(start);
+      if (names.size > 0 || merges.length !== 1 || merges[0]?.kind !== 'map') break;
+      start = merges[0];
+    }
+
+    const maps = new Set([start]);
+    for (const map of maps) {
+      if (map?.kind === 'seq') for (const item of map.items) maps.add(resolveNode(item));
+      if (map?.kind === 'map') for (const merged of read(map).merges) maps.add(merged);
+    }
+    const sources = [...maps].filter((map) => map?.kind === 'map').map(read);
+    settings.steps += maps.size;
+    if (sources.every((source) => source.unconfined.length === 0)) return;
+    const names = new Set();
+    for (const source of sources) {
+      // An entry that was reported once needs no second look.
+      source.unconfined = source.unconfined.filter(([key, entry]) => {
+        if (names.has(key)) return true;
+        report(entry);
+        return false;
+      });
+      for (const key of source.names) names.add(key);
+      settings.steps += source.names.size;
+    }
+  };
+}
+
+export const apparmorProfileUnconfinedRule = defineRule({
+  id: 'k8s/apparmor-profile-unconfined',
+  title: 'Kubernetes security context disables AppArmor',
+  category: 'k8s',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8sapparmor-profile-unconfined`,
+  rationale: 'An Unconfined AppArmor profile disables mandatory access control restrictions on container processes.',
+  fix: 'Set appArmorProfile.type to RuntimeDefault or Localhost with an approved profile, and remove any unconfined AppArmor pod annotations.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    const lists = new Set();
+    let checkAnnotations;
+    const keys = [...CONTAINER_KEYS, 'securityContext', 'appArmorProfile', 'type', 'metadata', 'annotations'];
+    return checkPodSpecs(ctx, keys, (spec, settings, add) => {
+      const contexts = new Set([...follow(settings, spec, ['securityContext']), ...containerContexts(settings, spec)]);
+      for (const context of contexts) {
+        for (const profile of follow(settings, context, ['appArmorProfile'])) {
+          for (const setting of settings.find(profile, 'type')) {
+            if (scalarNode(setting.value)?.value === 'Unconfined') {
+              add(setting, 'This security context disables AppArmor confinement. Set appArmorProfile.type to RuntimeDefault or Localhost with an approved profile.');
+            }
+          }
+        }
+      }
+    }, (template, settings, add) => {
+      checkAnnotations ??= apparmorAnnotationCheck(settings);
+      const report = (setting) => add(setting, 'This pod annotation disables AppArmor confinement. Use runtime/default or securityContext.appArmorProfile.type: RuntimeDefault.');
+      for (const metadata of follow(settings, template, ['metadata'])) {
+        const list = settings.find(metadata, 'annotations');
+        if (lists.has(list)) continue;
+        lists.add(list);
+        for (const entry of list) checkAnnotations(resolveNode(entry.value), report);
+      }
+    });
+  },
+});
+
+export const automountServiceAccountTokenRule = defineRule({
+  id: 'k8s/automount-service-account-token',
+  title: 'Kubernetes pod mounts a service account token',
+  category: 'k8s',
+  severity: 'warning',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8sautomount-service-account-token`,
+  rationale:
+    'A mounted service account token lets every container of the pod call the Kubernetes API with the rights of that account. A compromised workload that never needed the API can read the token from disk and use it against the cluster.',
+  fix: 'Set automountServiceAccountToken: false in the pod spec. If the workload really calls the Kubernetes API, give it its own service account with narrow roles and ignore this finding with a reason.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    return checkPodSpecs(ctx, ['automountServiceAccountToken'], (spec, settings, add) => {
+      for (const setting of settings.find(spec, 'automountServiceAccountToken')) {
+        if (isTrue(scalarNode(setting.value))) add(setting, 'This pod spec sets automountServiceAccountToken: true and mounts a Kubernetes API token into its containers. Set it to false unless the workload calls the API.');
+      }
+    });
+  },
+});
+
 export const kubernetesRules = Object.freeze([
   privilegedContainerRule, hostNetworkEnabledRule, allowPrivilegeEscalationRule, runAsRootUserRule,
   hostPathVolumeRule, dangerousLinuxCapabilitiesRule, procMountUnmaskedRule,
+  shareProcessNamespaceRule, automountServiceAccountTokenRule, seccompProfileUnconfinedRule,
+  apparmorProfileUnconfinedRule,
 ]);

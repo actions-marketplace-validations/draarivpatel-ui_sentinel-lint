@@ -553,3 +553,164 @@ test('repo/tls-reject-unauthorized-false ignores types, prose in templates and l
   });
   assert.equal(byRule(result, 'repo/tls-reject-unauthorized-false').length, 0);
 });
+
+test('repo/python-subprocess-shell-true flags subprocess calls with shell=True', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'import subprocess',
+      'subprocess.run("echo hi", shell=True)',
+      'subprocess.Popen(["sh", "-c", cmd], shell=True)',
+      'subprocess.call(cmd, shell=True)',
+      'subprocess.check_call(cmd, shell=True)',
+      'subprocess.check_output(\n  cmd,\n  shell = True\n)',
+    ].join('\n') + '\n',
+  });
+  const findings = byRule(result, 'repo/python-subprocess-shell-true');
+  assert.equal(findings.length, 5);
+  assert.deepEqual(
+    findings.map((f) => f.line),
+    [2, 3, 4, 5, 6]
+  );
+});
+
+test('repo/python-subprocess-shell-true flags calls under an imported name', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'from subprocess import run, Popen as P',
+      'import subprocess as sp',
+      '',
+      'run(cmd, shell=True)',
+      'P(cmd, shell=True)',
+      'sp.run(cmd, shell=True)',
+      'from subprocess import (',
+      '    check_output,',
+      '    PIPE,',
+      ')',
+      'check_output(cmd, shell=True)',
+      'import os, subprocess as sub',
+      'sub.call(cmd, shell=True)',
+    ].join('\n') + '\n',
+  });
+  const findings = byRule(result, 'repo/python-subprocess-shell-true');
+  assert.deepEqual(
+    findings.map((f) => f.line),
+    [4, 5, 6, 11, 13]
+  );
+});
+
+test('repo/python-subprocess-shell-true ignores a name that was not imported from subprocess', async (t) => {
+  const result = await scanTree(t, {
+    'bare.py': 'run(cmd, shell=True)\nsp.run(cmd, shell=True)\n',
+    'other.py': 'from helpers import run\nrun(cmd, shell=True)\n',
+    'other-module.py': 'from helpers import subprocess as sp\nsp.run(cmd, shell=True)\n',
+    'commented.py': [
+      '# from subprocess import run',
+      '# import subprocess as sp',
+      'DOC = "from subprocess import Popen as P"',
+      'run(cmd, shell=True)',
+      'sp.run(cmd, shell=True)',
+      'P(cmd, shell=True)',
+    ].join('\n') + '\n',
+    'not-a-function.py': 'from subprocess import PIPE as run\nrun(cmd, shell=True)\n',
+    'plain.py': 'import subprocess\nsp.run(cmd, shell=True)\n',
+    'wrapper.py': 'from subprocess import call\n\nclass Tool:\n    def call(self, cmd, shell=True):\n        pass\n',
+    'nested.py': 'from subprocess import run\nrun(build(shell=True))\nrun(cmd, shell=False)\n',
+  });
+  assert.equal(byRule(result, 'repo/python-subprocess-shell-true').length, 0);
+});
+
+test('repo/python-subprocess-shell-true ignores comments, strings and near-misses', async (t) => {
+  const result = await scanTree(t, {
+    'clean.py': [
+      'import subprocess',
+      '# subprocess.run("echo hi", shell=True)',
+      'DOC = """subprocess.run("echo hi", shell=True)"""',
+      "MSG = 'Never pass shell=True to subprocess.run'",
+      'subprocess.run(["echo", "shell=True"])',
+      'subprocess.run(["echo", arg], shell=False)',
+      'subprocess.run(["echo", arg])',
+    ].join('\n') + '\n',
+  });
+  assert.equal(byRule(result, 'repo/python-subprocess-shell-true').length, 0);
+});
+
+test('repo/python-subprocess-shell-true looks at the arguments of the call itself, also in broken files', async (t) => {
+  const result = await scanTree(t, {
+    'nested.py': [
+      'subprocess.run(build(shell=True))',
+      'subprocess.run(build("(", a), shell=True)',
+      'subprocess.run(subprocess.run(cmd, shell=True).stdout)',
+      'subprocess.run(cmd, shell=True, input=subprocess.check_output(cmd, shell=True))',
+    ].join('\n') + '\n',
+  });
+  const found = byRule(result, 'repo/python-subprocess-shell-true');
+  assert.deepEqual(found.map((f) => [f.line, f.column]), [[2, 1], [3, 16], [4, 1], [4, 39]]);
+
+  const start = performance.now();
+  const open = await scanTree(t, { 'open.py': 'subprocess.run('.repeat(60000) });
+  assert.equal(byRule(open, 'repo/python-subprocess-shell-true').length, 0);
+  assert.ok(performance.now() - start < 5000);
+});
+
+test('repo/python-tempfile-mktemp flags calls through the module and imported names', async (t) => {
+  const result = await scanTree(t, {
+    'module.py': 'import tempfile\npath = tempfile.mktemp()\nother = tempfile . mktemp(suffix=".log")\n',
+    'alias.py': 'import os, tempfile as tf\npath = tf.mktemp()\n',
+    'direct.py': 'from tempfile import mktemp\npath = mktemp()\n',
+    'renamed.py': 'from tempfile import (\n    mkstemp,\n    mktemp as temp_name,\n)\npath = temp_name()\n',
+    'star.py': 'from tempfile import *\npath = mktemp()\n',
+    'nested.py': 'import tempfile\nopen(tempfile.mktemp(), "w").write(tempfile.mktemp())\n',
+  });
+  const findings = byRule(result, 'repo/python-tempfile-mktemp');
+  assert.deepEqual(
+    findings.map((f) => [f.file, f.line, f.column]),
+    [
+      ['alias.py', 2, 8],
+      ['direct.py', 2, 8],
+      ['module.py', 2, 8],
+      ['module.py', 3, 9],
+      ['nested.py', 2, 6],
+      ['nested.py', 2, 36],
+      ['renamed.py', 5, 8],
+      ['star.py', 2, 8],
+    ]
+  );
+  assert.match(findings[0].message, /mkstemp/);
+});
+
+test('repo/python-tempfile-mktemp ignores safe calls, comments, strings and other mktemp names', async (t) => {
+  const result = await scanTree(t, {
+    'safe.py': [
+      'import tempfile',
+      'from tempfile import mkstemp, NamedTemporaryFile',
+      'fd, path = tempfile.mkstemp()',
+      'with tempfile.NamedTemporaryFile() as handle:',
+      '    pass',
+      'with tempfile.TemporaryDirectory() as folder:',
+      '    pass',
+      'root = tempfile.mkdtemp()',
+      'mkstemp()',
+    ].join('\n') + '\n',
+    'text.py': [
+      '# tempfile.mktemp() is unsafe',
+      'DOC = """tempfile.mktemp()"""',
+      "MSG = 'from tempfile import mktemp'",
+      'mktemp()',
+    ].join('\n') + '\n',
+    'other.py': 'from helpers import mktemp\nmktemp()\n',
+    'method.py': 'import tempfile\nself.tempfile.mktemp()\ntmp_path_factory.mktemp("data")\n',
+    'defined.py': 'from tempfile import mktemp\n\nclass Files:\n    def mktemp(self):\n        pass\n',
+    'uncalled.py': 'import tempfile\nname = tempfile.mktemp\n',
+  });
+  assert.equal(byRule(result, 'repo/python-tempfile-mktemp').length, 0);
+});
+
+test('repo/python-tempfile-mktemp stays fast on broken files', async (t) => {
+  const start = performance.now();
+  const result = await scanTree(t, {
+    'open.py': 'mktemp('.repeat(60000),
+    'imports.py': 'from tempfile import ('.repeat(20000),
+  });
+  assert.equal(byRule(result, 'repo/python-tempfile-mktemp').length, 0);
+  assert.ok(performance.now() - start < 5000);
+});

@@ -253,8 +253,136 @@ export const npmrcStrictSslOffRule = defineRule({
   },
 });
 
+const PIP_VALUE_OPTIONS = new Set([
+  '-i', '--index-url', '--trusted-host', '-f', '--find-links',
+  '-r', '--requirement', '-c', '--constraint', '--only-binary',
+  '--no-binary', '--use-feature', '--use-deprecated', '--hash',
+]);
+
+function requirementTokens(lines) {
+  const tokens = [];
+  let token = null;
+  let quote = null;
+  for (let row = 0; row < lines.length; row += 1) {
+    const line = lines[row];
+    const continued = line.endsWith('\\');
+    const end = continued ? line.length - 1 : line.length;
+    for (let column = 0; column < end; column += 1) {
+      const char = line[column];
+      if (quote === null && char === '#' && (column === 0 || /\s/.test(line[column - 1]))) break;
+      if (quote === null && /\s/.test(char)) {
+        if (token !== null) tokens.push(token);
+        token = null;
+        continue;
+      }
+      if (token === null) token = { value: '', line: row + 1, column: column + 1 };
+      if (char === quote) quote = null;
+      else if (quote === null && (char === '"' || char === "'")) quote = char;
+      else token.value += char;
+    }
+    if (!continued) {
+      if (token !== null) tokens.push(token);
+      tokens.push({ value: '\n' });
+      token = null;
+      quote = null;
+    }
+  }
+  if (token !== null) tokens.push(token);
+  return tokens;
+}
+
+export const pipExtraIndexUrlRule = defineRule({
+  id: 'supply-chain/pip-extra-index-url',
+  title: 'pip configuration uses extra-index-url, risking dependency confusion',
+  category: 'supply-chain',
+  severity: 'warning',
+  cwe: 'CWE-427',
+  owasp: [OWASP_INTEGRITY],
+  precision: 'high',
+  securitySeverity: '6.5',
+  docsUrl: `${DOCS}supply-chainpip-extra-index-url`,
+  rationale:
+    'Configuring an extra package index makes pip search both the private and public indexes and pick the highest matching version. An attacker who registers the same package name on the public index with a higher version can achieve dependency confusion.',
+  fix: 'Replace extra-index-url with a single --index-url (or index-url in pip.conf) that combines or proxies both indexes. If both indexes must stay configured, pin exact versions with hashes.',
+  appliesTo: ['**/requirements*.txt', '**/pip.conf'],
+  check(ctx) {
+    const lines = ctx.text.split(/\r?\n/);
+    const findings = [];
+    const message =
+      'extra-index-url configures a second package index, risking dependency confusion. Use --index-url with a single index that serves both, or pin packages with hashes.';
+    const report = (line, column) => {
+      if (findings.length >= MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        return false;
+      }
+      // The URL is left out of the message because it can hold credentials.
+      findings.push({ line, column, message });
+      return true;
+    };
+
+    if (ctx.file.name !== 'pip.conf') {
+      const tokens = requirementTokens(lines);
+      for (let index = 0; index < tokens.length; index += 1) {
+        const token = tokens[index];
+        if (PIP_VALUE_OPTIONS.has(token.value)) {
+          if (tokens[index + 1]?.value !== '\n') index += 1;
+          continue;
+        }
+        if (token.value.startsWith('--extra-index-url=') && token.value.length > '--extra-index-url='.length) {
+          if (!report(token.line, token.column)) break;
+        } else if (token.value === '--extra-index-url') {
+          const value = tokens[index + 1]?.value;
+          if (value && value !== '\n' && !value.startsWith('-')) {
+            if (!report(token.line, token.column)) break;
+            index += 1;
+          }
+        }
+      }
+      return findings;
+    }
+
+    let section = '';
+    let pending = null;
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index];
+      if (/^\s*[#;]/.test(line) || line.trim() === '') continue;
+      // ConfigParser treats deeper indentation as a continuation of a value.
+      const indent = line.length - line.trimStart().length;
+      if (pending !== null && indent > pending.indent) {
+        if (pending.extra && !pending.reported) {
+          if (!report(pending.line, pending.column)) break;
+          pending.reported = true;
+        }
+        continue;
+      }
+      const header = /^\s*\[([^\]]+)\]\s*(?:[#;].*)?$/.exec(line);
+      if (header !== null) {
+        section = header[1];
+        pending = null;
+        continue;
+      }
+      const entry = /^(\s*)([^:=\s]+)\s*[:=]\s*(.*)$/.exec(line);
+      pending = null;
+      if (entry === null || section === '') continue;
+      pending = {
+        indent,
+        extra: entry[2].toLowerCase().replace(/_/g, '-').replace(/^--/, '') === 'extra-index-url',
+        line: index + 1,
+        column: entry[1].length + 1,
+        reported: false,
+      };
+      if (pending.extra && entry[3].trim() !== '') {
+        if (!report(pending.line, pending.column)) break;
+        pending.reported = true;
+      }
+    }
+    return findings;
+  },
+});
+
 export const supplyChainRules = Object.freeze([
   lifecycleScriptRule,
   gitUrlDependencyRule,
   npmrcStrictSslOffRule,
+  pipExtraIndexUrlRule,
 ]);
