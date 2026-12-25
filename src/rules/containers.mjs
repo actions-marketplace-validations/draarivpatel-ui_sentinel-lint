@@ -832,11 +832,14 @@ function composeServices(yaml) {
   const read = new Set();
   const resolveServices = createServiceKeyResolver('services');
   const resolveJobs = createServiceKeyResolver('jobs');
+  const container = ['image', 'build'].map(createServiceKeyResolver);
   const services = yaml.documents.flatMap((root) => {
     const entries = resolveServices(root);
-    const containers = [...entries, ...resolveJobs(root)].flatMap((entry) => servicesIn(entry.value, read));
-    // Legacy Compose files put services directly at the document root, where `jobs` is a name like any other.
-    return entries.length > 0 ? containers : [...containers, ...servicesIn(root, read)];
+    const jobs = resolveJobs(root);
+    if (entries.length > 0) return [...entries, ...jobs].flatMap((entry) => servicesIn(entry.value, read));
+    // Legacy Compose files put services directly at the document root, where one can be named `jobs`.
+    const groups = jobs.filter((entry) => container.every((resolve) => resolve(entry.value).length === 0));
+    return [...groups.flatMap((entry) => servicesIn(entry.value, read)), ...servicesIn(root, read)];
   });
   services.push(...yaml.strays);
   return [...services, ...listItems(services, 'pre_start')];

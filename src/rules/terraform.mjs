@@ -201,7 +201,7 @@ function readAssignments(text, names, listNames = names) {
         continue;
       }
       if (match[0] === '\n' && parentheses > 0) continue;
-      if ('=!?<>+-*/%&|.['.includes(match[0][0]) && !settlesExpression(text, match.index, literal.word, parentheses)) {
+      if ('=!?<>+-*/%&|.['.includes(match[0][0]) && !settlesExpression(text, match.index, literal.word ?? literal.text, parentheses)) {
         literal.word = undefined;
         literal.text = undefined;
       }

@@ -803,6 +803,7 @@ test('a literal that decides a whole condition is the assigned value', async (t)
     ['true || var.a && "${var.b ? "}" : ")"}" == ""', '(false && var.a && var.b)'],
     ['(true || var.a) || var.b', '((false && var.a) && var.b) // var.c || var.d'],
     ['true || contains(["?"], var.a) /* ? */', '(false &&\n    var.a)'],
+    ['"true" || var.a', '("false" && var.a)'],
   ];
   for (const [expose, encrypt] of settled) {
     const result = await scanTree(t, { 'main.tf': database(expose, encrypt) });
