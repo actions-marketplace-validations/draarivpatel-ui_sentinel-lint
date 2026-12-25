@@ -49,6 +49,8 @@ function readAssignments(text, names) {
   let head = [];
   // The assignment whose value comes next.
   let pending = null;
+  // A bracket list whose strings belong to the assignment that started it.
+  let list = null;
   let afterDot = false;
   let index = 0;
 
@@ -71,7 +73,9 @@ function readAssignments(text, names) {
     } else if (match[0] === '"') {
       open.pop();
       const value = string.plain ? text.slice(string.start, match.index) : undefined;
-      if (pending !== null) pending.text = value;
+      if (list !== null && open.length === 0) {
+        if (value !== undefined) list.assignment.list.push(value);
+      } else if (pending !== null) pending.text = value;
       else if (head.length > 0) head.push({ value });
       pending = null;
     }
@@ -101,6 +105,24 @@ function readAssignments(text, names) {
     }
     // The value can stand in brackets.
     if (match[0] === '(' && pending !== null) continue;
+    if (match[0] === '[' && pending !== null) {
+      pending.list = [];
+      list = { assignment: pending, depth: 1 };
+      pending = null;
+      head = [];
+      continue;
+    }
+    if (match[0] === '[' && list !== null) {
+      list.depth += 1;
+      head = [];
+      continue;
+    }
+    if (match[0] === ']' && list !== null) {
+      list.depth -= 1;
+      if (list.depth === 0) list = null;
+      head = [];
+      continue;
+    }
     if (word !== undefined && pending === null && !dotted) {
       head.push({ value: word, offset: match.index });
       continue;
@@ -111,10 +133,15 @@ function readAssignments(text, names) {
     if (heredoc !== undefined) {
       index = heredocEnd(text, index + 1, heredoc);
     } else if (match[0] === '=' && head.length === 1 && open.length === 0 && names.has(head[0].value)) {
-      pending = { name: head[0].value, text: undefined, word: undefined, block, offset: head[0].offset };
+      pending = { name: head[0].value, text: undefined, word: undefined, list: undefined, block, offset: head[0].offset };
       found.push(pending);
     } else if (match[0] === '{') {
-      block = { type: head[0]?.value ?? null, labels: head.slice(1).map((label) => label.value), parent: block };
+      block = {
+        type: head[0]?.value ?? null,
+        labels: head.slice(1).map((label) => label.value),
+        parent: block,
+        offset: head[0]?.offset ?? match.index,
+      };
     } else if (match[0] === '}' && block !== null) {
       block = block.parent;
     } else if (match[0] === '}' && top !== undefined) {
@@ -220,4 +247,130 @@ const unencryptedRdsInstance = defineRule({
   },
 });
 
-export const terraformRules = Object.freeze([publicBucketAcl, unencryptedEbsVolume, unencryptedRdsInstance]);
+const SECURITY_GROUP_NAMES = new Set([
+  'type',
+  'from_port',
+  'to_port',
+  'protocol',
+  'ip_protocol',
+  'cidr_blocks',
+  'ipv6_cidr_blocks',
+  'cidr_ipv4',
+  'cidr_ipv6',
+]);
+const PUBLIC_CIDRS = new Set(['0.0.0.0/0', '::/0']);
+const CIDR_NAMES = ['cidr_blocks', 'ipv6_cidr_blocks', 'cidr_ipv4', 'cidr_ipv6'];
+
+function assignmentValue(assignment) {
+  return assignment.word ?? assignment.text;
+}
+
+function assignmentValues(assignment) {
+  if (assignment === undefined) return [];
+  const values = [];
+  if (assignment.text !== undefined) values.push(assignment.text);
+  if (assignment.word !== undefined) values.push(assignment.word);
+  if (Array.isArray(assignment.list)) values.push(...assignment.list);
+  return values;
+}
+
+function portNumber(assignment) {
+  const value = assignment === undefined ? undefined : assignmentValue(assignment);
+  return typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : null;
+}
+
+function portExposed(from, to, port) {
+  return from === port || to === port || (from !== null && to !== null && from <= port && port <= to);
+}
+
+function publicCidrs(attrs) {
+  const found = [];
+  for (const name of CIDR_NAMES) {
+    for (const value of assignmentValues(attrs.get(name))) {
+      if (PUBLIC_CIDRS.has(value) && !found.includes(value)) found.push(value);
+    }
+  }
+  return found;
+}
+
+function ingressRuleKind(block) {
+  if (
+    block.type === 'ingress' &&
+    block.parent?.type === 'resource' &&
+    block.parent.labels[0] === 'aws_security_group'
+  ) {
+    return 'inline';
+  }
+  if (block.type !== 'resource') return null;
+  if (block.labels[0] === 'aws_vpc_security_group_ingress_rule') return 'ingress-rule';
+  if (block.labels[0] === 'aws_security_group_rule') return 'security-group-rule';
+  return null;
+}
+
+const openSecurityGroupIngress = defineRule({
+  id: 'terraform/open-security-group-ingress',
+  title: 'Security group ingress is open to the internet',
+  category: 'terraform',
+  severity: 'critical',
+  cwe: 'CWE-284',
+  docsUrl: DOCS + 'terraformopen-security-group-ingress',
+  rationale:
+    'Security group ingress rules that expose SSH, RDP or every port to 0.0.0.0/0 or ::/0 allow any internet host to reach administrative services or the full port range.',
+  fix: 'Restrict cidr_blocks, ipv6_cidr_blocks, cidr_ipv4 or cidr_ipv6 to trusted addresses and narrow the port range to the ports you need.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const groups = new Map();
+    for (const assignment of readAssignments(ctx.text, SECURITY_GROUP_NAMES)) {
+      if (assignment.block === null) continue;
+      let group = groups.get(assignment.block);
+      if (group === undefined) {
+        group = { block: assignment.block, values: new Map() };
+        groups.set(assignment.block, group);
+      }
+      group.values.set(assignment.name, assignment);
+    }
+
+    const findings = [];
+    const ordered = [...groups.values()].sort((a, b) => a.block.offset - b.block.offset);
+    for (const { block, values } of ordered) {
+      const kind = ingressRuleKind(block);
+      if (kind === null) continue;
+      if (kind === 'security-group-rule') {
+        const type = values.get('type');
+        if (type === undefined || assignmentValue(type) !== 'ingress') continue;
+      }
+
+      const from = portNumber(values.get('from_port'));
+      const to = portNumber(values.get('to_port'));
+      const protocol = values.get('protocol') ?? values.get('ip_protocol');
+      const allPorts = (from === 0 && to === 65535) || (protocol !== undefined && assignmentValue(protocol) === '-1');
+      const ssh = portExposed(from, to, 22);
+      const rdp = portExposed(from, to, 3389);
+      if (!allPorts && !ssh && !rdp) continue;
+
+      const cidrs = publicCidrs(values);
+      if (cidrs.length === 0) continue;
+
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      const exposes = [];
+      if (allPorts) exposes.push('all ports');
+      if (ssh) exposes.push('SSH (port 22)');
+      if (rdp) exposes.push('RDP (port 3389)');
+      findings.push({
+        ...positionAt(ctx.text, block.offset),
+        message: `Security group ingress exposes ${exposes.join(', ')} to ${cidrs.join(', ')}. Restrict the CIDR blocks to trusted networks and narrow the port range.`,
+      });
+    }
+    return findings;
+  },
+});
+
+export const terraformRules = Object.freeze([
+  publicBucketAcl,
+  unencryptedEbsVolume,
+  unencryptedRdsInstance,
+  openSecurityGroupIngress,
+]);

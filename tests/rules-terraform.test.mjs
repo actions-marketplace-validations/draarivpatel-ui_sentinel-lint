@@ -344,3 +344,110 @@ resource "aws_db_instance" "nested" {
 
   assert.deepEqual(byRule(result, RDS_RULE_ID), []);
 });
+
+const OPEN_SECURITY_GROUP_RULE_ID = 'terraform/open-security-group-ingress';
+
+test('flags public SSH, RDP, all-port and VPC ingress rules', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_security_group" "web" {
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_security_group_rule" "rdp" {
+  type              = "ingress"
+  from_port         = 3380
+  to_port           = 3390
+  protocol          = "tcp"
+  ipv6_cidr_blocks  = ["::/0"]
+}
+
+resource "aws_vpc_security_group_ingress_rule" "all" {
+  ip_protocol = "-1"
+  cidr_ipv4   = "0.0.0.0/0"
+}
+
+resource "aws_vpc_security_group_ingress_rule" "every" {
+  from_port  = 0
+  to_port    = 65535
+  cidr_ipv6  = "::/0"
+}
+`,
+  });
+  const findings = byRule(result, OPEN_SECURITY_GROUP_RULE_ID);
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [[2, 3], [10, 1], [18, 1], [23, 1]]);
+  assert.equal(findings[0].severity, 'critical');
+  assert.equal(findings[0].cwe, 'CWE-284');
+  assert.match(findings[0].message, /SSH \(port 22\)/);
+  assert.match(findings[2].message, /all ports/);
+});
+
+test('keeps restricted ports, private CIDRs and egress rules clean', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_security_group" "private" {
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["10.0.0.0/8"]
+  }
+  ingress {
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+resource "aws_security_group_rule" "out" {
+  type              = "egress"
+  from_port         = 0
+  to_port           = 0
+  protocol          = "-1"
+  cidr_blocks       = ["0.0.0.0/0"]
+}`,
+  });
+  assert.deepEqual(byRule(result, OPEN_SECURITY_GROUP_RULE_ID), []);
+});
+
+test('ignores open ingress findings in comments, strings and heredocs', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `# resource "aws_security_group_rule" "commented" {
+#   type = "ingress"
+#   from_port = 22
+#   to_port = 22
+#   cidr_blocks = ["0.0.0.0/0"]
+# }
+locals {
+  note = "resource \\"aws_vpc_security_group_ingress_rule\\" \\"fake\\" { from_port = 22 to_port = 22 cidr_ipv4 = \\"0.0.0.0/0\\" }"
+  policy = <<-EOT
+    resource "aws_vpc_security_group_ingress_rule" "fake" {
+      from_port = 22
+      to_port = 22
+      cidr_ipv4 = "0.0.0.0/0"
+    }
+  EOT
+}
+resource "aws_security_group" "private" {
+  ingress {
+    # from_port = 22
+    /* from_port = 0
+       to_port = 65535 */
+    from_port   = 22
+    to_port     = 22
+    cidr_blocks = ["192.168.0.0/16"]
+  }
+}`,
+    'example.txt': 'resource "aws_security_group_rule" "ignored" { type = "ingress" }',
+  });
+  assert.deepEqual(byRule(result, OPEN_SECURITY_GROUP_RULE_ID), []);
+});

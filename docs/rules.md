@@ -1912,6 +1912,45 @@ Terraform reads it as `false`. Comments, strings and heredoc text are skipped.
 Only direct attributes of the resource are checked, and variables are not
 resolved. Findings are capped at 100 per file.
 
+## terraform/open-security-group-ingress
+
+Severity: `critical` | CWE: CWE-284 | Applies to: `**/*.tf`
+
+Flags AWS security group ingress rules that expose SSH (port 22), RDP (port
+3389) or all ports to `0.0.0.0/0` or `::/0`. The rule covers inline `ingress`
+blocks in `aws_security_group`, `aws_security_group_rule` resources with
+`type = "ingress"`, and `aws_vpc_security_group_ingress_rule` resources. Public
+addresses are read from `cidr_blocks`, `ipv6_cidr_blocks`, `cidr_ipv4` and
+`cidr_ipv6`. All ports are exposed when `from_port = 0` and `to_port = 65535`,
+or when `protocol` or `ip_protocol` is `"-1"`.
+
+```hcl
+# finding
+resource "aws_security_group" "ssh" {
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+# clean
+resource "aws_security_group" "ssh" {
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["10.0.0.0/8"]
+  }
+}
+```
+
+Restrict CIDR blocks to trusted networks and narrow the port range. Egress
+blocks and `type = "egress"` rules, private CIDRs and ports such as 443 are not
+reported. Comments, strings and heredocs are skipped, and findings are capped
+at 100 per file.
+
 ## Adding a rule
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the contract and
