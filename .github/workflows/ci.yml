@@ -22,12 +22,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        # A pull request runs the oldest and the newest Node on Windows, and main runs all four there too.
         node: [18, 20, 22, 24]
-        pull: ["${{ github.event_name == 'pull_request' }}"]
-        exclude:
-          - { os: windows-latest, pull: "true", node: 20 }
-          - { os: windows-latest, pull: "true", node: 22 }
+        # A pull request runs the oldest and the newest Node on Windows, and main runs all four there too.
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"windows-latest","node":20},{"os":"windows-latest","node":22}]' || '[]') }}
     steps:
       - name: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
