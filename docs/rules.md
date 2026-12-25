@@ -1362,7 +1362,8 @@ and column values still match the source.
 - Files: the same JavaScript and markup globs
 
 Flags `dangerouslySetInnerHTML`, `.innerHTML =` / `.outerHTML =` and
-`document.write`. Assignments to `innerHTML` or `outerHTML` are ignored when
+`document.write`. The assignment can also be `+=`, `??=`, `||=` or `&&=`, and a
+comparison is not one. Assignments to `innerHTML` or `outerHTML` are ignored when
 the entire value is a single string literal, a template literal without
 interpolation, or `null`. Concatenation and interpolated templates are still
 reported. Use `textContent`, an escaping
