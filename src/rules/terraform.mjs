@@ -10,7 +10,21 @@ const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
 const EBS_NAMES = new Set(['encrypted']);
 const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
 const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
-const KMS_KEY_ROTATION_NAMES = new Set(['enable_key_rotation']);
+const KMS_ROTATION_NAMES = new Set([
+  'enable_key_rotation',
+  'customer_master_key_spec',
+  'key_usage',
+  'custom_key_store_id',
+]);
+
+function kmsKeyCannotRotate(values) {
+  const spec = values.get('customer_master_key_spec');
+  if (spec !== undefined && spec.text !== 'SYMMETRIC_DEFAULT') return true;
+  const usage = values.get('key_usage');
+  if (usage !== undefined && usage.text !== 'ENCRYPT_DECRYPT') return true;
+  if (values.has('custom_key_store_id')) return true;
+  return false;
+}
 const PUBLIC_ACL_VALUES = [
   'public-read',
   'public-read-write',
@@ -275,18 +289,35 @@ const kmsKeyRotationDisabled = defineRule({
     'Set enable_key_rotation = true on the aws_kms_key resource so AWS rotates the key material automatically each year.',
   appliesTo: ['**/*.tf'],
   check(ctx) {
-    const findings = [];
-    for (const { text, word, block, offset } of readAssignments(ctx.text, KMS_KEY_ROTATION_NAMES)) {
-      // Terraform reads the string "false" as the value false.
-      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_kms_key') continue;
-      if (findings.length === MAX_FINDINGS_PER_FILE) {
-        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
-        break;
+    const groups = new Map();
+    for (const assignment of readAssignments(ctx.text, KMS_ROTATION_NAMES)) {
+      if (assignment.block === null) continue;
+      let group = groups.get(assignment.block);
+      if (group === undefined) {
+        group = { block: assignment.block, values: new Map(), rotation: [] };
+        groups.set(assignment.block, group);
       }
-      findings.push({
-        ...positionAt(ctx.text, offset),
-        message: 'KMS key explicitly disables automatic key rotation. Set enable_key_rotation to true.',
-      });
+      if (assignment.name === 'enable_key_rotation') group.rotation.push(assignment);
+      else group.values.set(assignment.name, assignment);
+    }
+
+    const findings = [];
+    const ordered = [...groups.values()].sort((a, b) => a.block.offset - b.block.offset);
+    for (const { block, values, rotation } of ordered) {
+      if (block.type !== 'resource' || block.labels[0] !== 'aws_kms_key') continue;
+      if (kmsKeyCannotRotate(values)) continue;
+      for (const { text, word, offset } of rotation) {
+        // Terraform reads the string "false" as the value false.
+        if ((word ?? text) !== 'false') continue;
+        if (findings.length === MAX_FINDINGS_PER_FILE) {
+          reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+          return findings;
+        }
+        findings.push({
+          ...positionAt(ctx.text, offset),
+          message: 'KMS key explicitly disables automatic key rotation. Set enable_key_rotation to true.',
+        });
+      }
     }
     return findings;
   },

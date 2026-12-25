@@ -408,6 +408,80 @@ module "kms" {
   assert.deepEqual(byRule(result, KMS_ROTATION_RULE_ID), []);
 });
 
+test('skips KMS keys that cannot rotate because customer_master_key_spec is non-SYMMETRIC_DEFAULT', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_kms_key" "asymmetric" {
+  customer_master_key_spec = "RSA_2048"
+  key_usage                = "SIGN_VERIFY"
+  enable_key_rotation      = false
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, KMS_ROTATION_RULE_ID), []);
+});
+
+test('skips KMS keys that cannot rotate because key_usage is non-ENCRYPT_DECRYPT', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_kms_key" "hmac" {
+  key_usage           = "GENERATE_VERIFY_MAC"
+  enable_key_rotation = false
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, KMS_ROTATION_RULE_ID), []);
+});
+
+test('skips KMS keys that cannot rotate because custom_key_store_id is set', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_kms_key" "custom_store" {
+  custom_key_store_id = aws_cloudhsm_cluster.example.custom_key_store_id
+  enable_key_rotation = false
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, KMS_ROTATION_RULE_ID), []);
+});
+
+test('skips KMS keys with variable-configured rotation-relevant attributes', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_kms_key" "spec_from_var" {
+  customer_master_key_spec = var.key_spec
+  enable_key_rotation      = false
+}
+
+resource "aws_kms_key" "usage_from_var" {
+  key_usage           = local.key_usage
+  enable_key_rotation = false
+}
+
+resource "aws_kms_key" "store_from_var" {
+  custom_key_store_id = var.custom_key_store_id
+  enable_key_rotation = false
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, KMS_ROTATION_RULE_ID), []);
+});
+
+test('still flags symmetric ENCRYPT_DECRYPT KMS key with rotation disabled', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_kms_key" "primary" {
+  customer_master_key_spec = "SYMMETRIC_DEFAULT"
+  key_usage                = "ENCRYPT_DECRYPT"
+  enable_key_rotation      = false
+}
+`,
+  });
+
+  const findings = byRule(result, KMS_ROTATION_RULE_ID);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].line, 4);
+});
+
 const OPEN_SECURITY_GROUP_RULE_ID = 'terraform/open-security-group-ingress';
 
 test('flags public SSH, RDP, all-port and VPC ingress rules', async (t) => {
