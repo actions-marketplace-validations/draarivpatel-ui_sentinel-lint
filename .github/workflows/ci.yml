@@ -7,6 +7,11 @@ on:
 
 permissions: {}
 
+concurrency:
+  # A new push to a pull request stops the run of the push before it. Runs on main are never stopped.
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   test:
     permissions:
@@ -18,6 +23,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         node: [18, 20, 22, 24]
+        # A pull request runs the oldest and the newest Node on Windows, and main runs all four there too.
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"windows-latest","node":20},{"os":"windows-latest","node":22}]' || '[]') }}
     steps:
       - name: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
