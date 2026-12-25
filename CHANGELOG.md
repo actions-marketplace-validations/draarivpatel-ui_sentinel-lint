@@ -10,7 +10,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 - `repo/dangerous-html-sink` missed a value that is added to `innerHTML` or `outerHTML` with `+=`, and the forms `??=`, `||=` and `&&=`. Reported by [@thecodeworm](https://github.com/thecodeworm).
 - `repo/dangerous-html-sink` no longer reports a comparison such as `el.innerHTML == ""` as an assignment. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#167](https://github.com/draarivpatel-ui/sentinel-lint/pull/167).
-- `container/curl-pipe-shell` no longer reports a download that no shell gets only because another command on the same line uses a quoted variable, such as `echo "$HOME"`, or because `echo`, `mkdir` or a similar command appears twice. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#160](https://github.com/draarivpatel-ui/sentinel-lint/pull/160).
+- `container/curl-pipe-shell` no longer reports a download that is not piped into a shell only because another command on the same line uses a quoted variable, such as `echo "$HOME"`, or because `echo`, `mkdir` or a similar command appears twice. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#160](https://github.com/draarivpatel-ui/sentinel-lint/pull/160).
 
 ## [0.12.0] - 2026-12-25
 
