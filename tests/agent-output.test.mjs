@@ -468,6 +468,24 @@ test('a scan of a subfolder works in a hook of a linked worktree', async (t) => 
   assert.deepEqual([...(await changedFiles(path.join(linked, 'src')))], ['other.js']);
 });
 
+test('line endings that git converts for the user are not a change', async (t) => {
+  const root = await makeRepo(t);
+  await writeFile(path.join(root, 'src', 'app.js'), 'eval(input);\r\n');
+  const home = await makeTree(t, { gitconfig: '[core]\n\tautocrlf = true\n', system: '' });
+  const saved = { ...process.env };
+  t.after(() => {
+    for (const name of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM']) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  });
+  process.env.GIT_CONFIG_SYSTEM = path.join(home, 'system');
+  process.env.GIT_CONFIG_GLOBAL = path.join(home, 'gitconfig');
+  assert.deepEqual([...(await changedFiles(root))], []);
+  await writeFile(path.join(home, 'gitconfig'), '[core]\n\tautocrlf = false\n');
+  assert.deepEqual([...(await changedFiles(root))], ['src/app.js']);
+});
+
 test('files that git was told not to compare count as changed', async (t) => {
   for (const flag of ['--assume-unchanged', '--skip-worktree']) {
     const root = await makeRepo(t);

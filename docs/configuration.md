@@ -311,7 +311,7 @@ it, and so is one whose configuration names another working tree. Files marked
 `assume-unchanged` or `skip-worktree` count as changed, and so does everything
 in a submodule. Leave one out with `--exclude`. Files that git ignores
 count as unchanged. The global git configuration is not read either, except for
-the folders in `safe.directory`.
+the folders in `safe.directory` and how line endings are stored.
 
 A baseline is applied to the full scan before the changed filter, so a known
 finding in a changed file stays known. `--write-baseline` still records every

@@ -118,6 +118,25 @@ async function trustedFolders() {
   return pinned;
 }
 
+/**
+ * How the user has git store line endings. Git for Windows sets this for the
+ * whole machine, and without it a file with Windows line endings would always
+ * count as changed.
+ */
+async function lineEndings(cwd) {
+  const values = new Map();
+  try {
+    const output = await git(cwd, ['config', '-z', '--get-regexp', '^core[.](autocrlf|eol)$'], { allowExitOne: true, userConfig: true });
+    for (const entry of parseNullSeparated(output ?? '')) {
+      const [name, value] = entry.split('\n');
+      if (/^(?:true|false|input|lf|crlf|native)$/i.test(value ?? '')) values.set(name, value);
+    }
+  } catch {
+    // The scan goes on with git's own default.
+  }
+  return [...values].flatMap(([name, value]) => ['-c', `${name}=${value}`]);
+}
+
 /** The nearest folder at or above `cwd` that holds a .git entry, or null. */
 async function repositoryFolder(cwd) {
   for (let folder = path.resolve(cwd); ; folder = path.dirname(folder)) {
@@ -198,6 +217,8 @@ export async function changedSince(target, ref = 'HEAD') {
   if (!HEX_OID.test(oid)) {
     throw new ChangedError(`revision "${ref}" did not resolve to a commit id`);
   }
+
+  pinned = [...pinned, ...(await lineEndings(cwd))];
 
   // A clean or process filter is a command from the repository config that git
   // runs on file contents. The scan only reads files, so no scan may ever
