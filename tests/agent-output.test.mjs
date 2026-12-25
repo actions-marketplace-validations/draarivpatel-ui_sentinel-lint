@@ -697,3 +697,13 @@ test('--fix-dry-run with --changed notes the omission on stderr', async (t) => {
   const result = await runCli(['scan', root, '--fix-dry-run', '--changed'], root);
   assert.match(result.stderr, /files that are unchanged or that git ignores/);
 });
+
+test('--changed ignores a pre-existing missing policy when only the README changes', async (t) => {
+  const root = await makeRepo(t, { 'README.md': '# Project\n' });
+  await git(root, ['rm', '-q', 'SECURITY.md']);
+  await git(root, ['commit', '-qm', 'no policy']);
+  await appendFile(path.join(root, 'README.md'), 'Usage\n');
+  const result = await runCli(['scan', '.', '--changed', '--format', 'agent'], root);
+  assert.equal(result.code, EXIT_CODES.ok, result.stdout);
+  assert.match(result.stdout, /1 of them is about the whole repository/);
+});
