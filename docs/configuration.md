@@ -85,9 +85,11 @@ limit or put paths that you do not want to check into `exclude`. Files that
 are excluded, binary files and other large files do not make a scan incomplete.
 
 Security relevant files are read before all others, so `maxFiles` never hides
-them behind ordinary files. Folders such as `node_modules`, `dist`, `build` and
-`vendor` are skipped, except below `.github`, where only `.git` and
-`node_modules` are.
+them behind ordinary files. Folders such as `node_modules`, `dist` and `vendor`
+are skipped. In a folder named `build` only Dockerfiles are read, at any depth,
+because such a folder can hold source or output. Put `build/**` into `exclude` to
+leave it out. Below `.github` only `.git` and `node_modules` are skipped, and a
+`build` folder is read in full.
 
 A symbolic link is never followed. When `CLAUDE.md` or another file in the list
 above is a link to a file that the same scan already read, the rules see that

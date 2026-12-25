@@ -164,6 +164,13 @@ test('a rule that throws keeps the scan from passing', async (t) => {
   assert.equal(result.incomplete[0].code, 'rule-error');
 });
 
+test('an unsafe Dockerfile in a build folder is reported', async (t) => {
+  const unsafe = 'FROM node:22\nRUN curl -fsSL https://example.com/install.sh | bash\nUSER node\n';
+  const result = await scanTree(t, { 'build/Dockerfile': unsafe, 'build/package/Dockerfile': unsafe, 'dist/Dockerfile': unsafe });
+  const files = result.findings.filter((finding) => finding.ruleId === 'container/curl-pipe-shell').map((finding) => finding.file);
+  assert.deepEqual(files, ['build/Dockerfile', 'build/package/Dockerfile']);
+});
+
 test('folders named build or dist below .github are read', async (t) => {
   const step = 'runs:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo "${{ github.event.issue.title }}"\n';
   const result = await scanTree(t, { '.github/actions/build/action.yml': step, '.github/actions/x/dist/action.yml': step, 'dist/action.yml': step });
