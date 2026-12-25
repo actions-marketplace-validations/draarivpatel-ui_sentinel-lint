@@ -201,6 +201,11 @@ test('finds settings in the objects of a list', async (t) => {
     'main.tf': 'locals {\n  type = [{ acl = "public-read" }]\n  protocol = [\n    { acl = "public-read" },\n  ]\n}\n',
   });
   assert.deepEqual(byRule(result, RULE_ID).map((f) => [f.line, f.column]), [[2, 13], [4, 7]]);
+
+  const chosen = await scanTree(t, {
+    'main.tf': 'resource "aws_s3_bucket_acl" "a" {\n  acl = [{ acl = "public-read" }, { acl = "private" }][1].acl\n}\n',
+  });
+  assert.deepEqual(byRule(chosen, RULE_ID), []);
 });
 
 // In groups, so that the limit does not depend on how many pieces and rules there are.

@@ -21,9 +21,11 @@ const SECURITY_GROUP_NAMES = new Set([
   'cidr_ipv4',
   'cidr_ipv6',
 ]);
-// The settings whose value is a list that a rule needs. Other lists are read like the rest
-// of the file, because an object in them can hold settings of its own.
-const LIST_NAMES = new Set(['cidr_blocks', 'ipv6_cidr_blocks', 'cidr_ipv4', 'cidr_ipv6']);
+const CIDR_NAMES = ['cidr_blocks', 'ipv6_cidr_blocks', 'cidr_ipv4', 'cidr_ipv6'];
+// The settings whose value is read as a list: the addresses, because a rule needs the items,
+// and the ACL settings, because an object in their list holds choices and not settings. Other
+// lists are read like the rest of the file: an object in them can hold settings of its own.
+const LIST_NAMES = new Set([...CIDR_NAMES, ...PUBLIC_ACL_NAMES]);
 // The names of all rules here. A new rule adds its names too.
 const WATCHED_NAMES = new Set([
   ...PUBLIC_ACL_NAMES,
@@ -323,7 +325,7 @@ function portExposed(from, to, port) {
 
 function publicCidrs(attrs) {
   const found = [];
-  for (const name of LIST_NAMES) {
+  for (const name of CIDR_NAMES) {
     for (const value of assignmentValues(attrs.get(name))) {
       if (PUBLIC_CIDRS.has(value) && !found.includes(value)) found.push(value);
     }
