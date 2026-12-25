@@ -1463,3 +1463,21 @@ test('compose rules stay fast when many mappings merge the same long list', asyn
     assert.ok(performance.now() - start < 5000, last);
   }
 });
+
+test('compose rules stay fast when many services use a mapping with a repeated key', async (t) => {
+  const count = 16_000;
+  const keys = [
+    ['container/compose-user-root', 'user: root', 100],
+    ['container/compose-pid-ipc-host', 'pid: host', count],
+    ['container/compose-cap-add-dangerous', 'cap_add: []', 0],
+    ['container/compose-apparmor-unconfined', 'security_opt: []', 0],
+  ];
+  for (const [rule, line, expected] of keys) {
+    const services = Array.from({ length: count }, (_, index) => `  s${index}: *base`);
+    const start = performance.now();
+    const result = await composeScan(t, ['x-base: &base', ...Array.from({ length: count }, () => `  ${line}`), 'services:', ...services].join('\n'));
+    assert.equal(byRule(result, rule).length, expected, rule);
+    assert.ok(!result.diagnostics.some((entry) => entry.code === 'rule-error'), rule);
+    assert.ok(performance.now() - start < 5000, rule);
+  }
+});

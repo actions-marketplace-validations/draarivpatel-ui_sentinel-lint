@@ -947,8 +947,8 @@ const composeCapAddDangerous = defineRule({
     const seenLists = new Set();
     const seenItems = new Set();
 
-    for (const service of composeServices(yaml)) {
-      for (const entry of resolveCapAdd(service)) {
+    for (const entries of new Set(composeServices(yaml).map(resolveCapAdd))) {
+      for (const entry of entries) {
         const list = resolveNode(entry.value);
         if (list === null || list.kind !== 'seq' || seenLists.has(list)) continue;
         seenLists.add(list);
@@ -999,8 +999,8 @@ const composePidIpcHost = defineRule({
     const found = new Map();
     for (const [key, message] of HOST_NAMESPACES) {
       const resolve = createServiceKeyResolver(key);
-      for (const service of services) {
-        for (const entry of resolve(service)) {
+      for (const entries of new Set(services.map(resolve))) {
+        for (const entry of entries) {
           const value = composeValue(entry.value);
           if (value.length < 10 && value.toLowerCase() === 'host') found.set(entry, message);
         }
@@ -1039,8 +1039,8 @@ const composeApparmorUnconfined = defineRule({
     const seenLists = new Set();
     const seenItems = new Set();
 
-    for (const service of composeServices(yaml)) {
-      for (const entry of resolveSecurityOpt(service)) {
+    for (const entries of new Set(composeServices(yaml).map(resolveSecurityOpt))) {
+      for (const entry of entries) {
         const value = resolveNode(entry.value);
         if (value === null || seenLists.has(value)) continue;
         seenLists.add(value);
@@ -1086,8 +1086,8 @@ const composeUserRoot = defineRule({
     const yaml = readYamlFile(ctx);
     const resolveUser = createServiceKeyResolver('user');
     const found = new Map();
-    for (const service of composeServices(yaml)) {
-      for (const entry of resolveUser(service)) {
+    for (const entries of new Set(composeServices(yaml).map(resolveUser))) {
+      for (const entry of entries) {
         const value = composeValue(entry.value);
         if (!isRootUserValue(value) && !isZero(scalarNode(entry.value))) continue;
         const shown = value.length > 40 ? `${value.slice(0, 40)}...` : value;
