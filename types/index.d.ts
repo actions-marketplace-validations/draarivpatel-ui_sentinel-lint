@@ -499,7 +499,8 @@ export interface RecheckSpec {
 export interface AgentOptions {
   version?: string;
   failOn?: string;
-  recheck?: RecheckSpec;
+  /** Normalized scan options for the closing command, or false to omit the block. */
+  recheck?: RecheckSpec | false;
 }
 
 export declare function formatAgent(result: ScanResult, options?: AgentOptions): string;
@@ -519,6 +520,14 @@ export declare class ExplainError extends Error {
 
 export declare function explainRule(id: string): Promise<string>;
 export declare function closestRuleIds(id: string, known: string[], count?: number): string[];
+
+export interface McpServeOptions {
+  root: string;
+  input: NodeJS.ReadableStream;
+  output: NodeJS.WritableStream;
+}
+
+export declare function serveMcp(options: McpServeOptions): Promise<void>;
 export declare function toJson(result: ScanResult, options?: JsonOptions): Record<string, unknown>;
 export declare function toSarif(result: ScanResult, options?: SarifOptions): SarifLog;
 export declare function supportsColor(
@@ -529,11 +538,12 @@ export declare function supportsColor(
 export interface CliIo {
   stdout?: NodeJS.WritableStream;
   stderr?: NodeJS.WritableStream;
+  stdin?: NodeJS.ReadableStream;
   cwd?: string;
 }
 
 export interface CliOptions {
-  command: 'scan' | 'rules' | 'explain' | 'init' | 'help' | 'version';
+  command: 'scan' | 'rules' | 'explain' | 'init' | 'mcp' | 'help' | 'version';
   target: string | null;
   format: ReporterName | null;
   output: string | null;

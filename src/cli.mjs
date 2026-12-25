@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { applyBaseline, BaselineError, formatBaseline, loadBaseline } from './baseline.mjs';
 import { changedFiles, ChangedError, filterChanged } from './changed.mjs';
 import { explainRule, ExplainError } from './explain.mjs';
+import { serveMcp } from './mcp.mjs';
 import { ConfigError, CONFIG_FILE, DEFAULT_CONFIG, loadConfig } from './config.mjs';
 import { resolveRules, scan } from './engine.mjs';
 import { formatReport, REPORTER_NAMES } from './reporters/index.mjs';
@@ -30,7 +31,7 @@ import { isSameFile, writeTarget, writeWithoutLinks } from './write-target.mjs';
 
 export const EXIT_CODES = Object.freeze({ ok: 0, findings: 1, usage: 2, internal: 3, incomplete: 4 });
 
-const COMMANDS = new Set(['scan', 'rules', 'explain', 'init', 'help', 'version']);
+const COMMANDS = new Set(['scan', 'rules', 'explain', 'init', 'mcp', 'help', 'version']);
 
 const HELP = `sentinel-lint ${VERSION}
 
@@ -40,6 +41,7 @@ Commands:
   scan [path]      Scan a repository or file (default command)
   rules            List the security rules that are active
   explain <id>     Explain one rule as plain text, with its ignore comment
+  mcp [path]       Serve read only scan tools over stdio (Model Context Protocol)
   init [path]      Write a starter ${CONFIG_FILE}
   help             Show this text
   version          Print the version
@@ -603,6 +605,23 @@ async function commandRules(options, io) {
   return EXIT_CODES.ok;
 }
 
+async function commandMcp(options, io) {
+  const target = path.resolve(io.cwd, options.target ?? '.');
+  let stat;
+  try {
+    stat = await fs.stat(target);
+  } catch {
+    throw new UsageError(`mcp root not found: ${options.target ?? '.'}`);
+  }
+  if (!stat.isDirectory()) throw new UsageError(`mcp root is not a directory: ${options.target ?? '.'}`);
+  await serveMcp({
+    root: await fs.realpath(target),
+    input: io.stdin ?? process.stdin,
+    output: io.stdout,
+  });
+  return EXIT_CODES.ok;
+}
+
 async function commandExplain(options, io) {
   if (options.target === null) {
     write(io.stderr, 'sentinel-lint: explain needs a rule id, for example "sentinel-lint explain actions/script-injection"\n');
@@ -676,6 +695,7 @@ export async function run(argv, io = {}) {
   const streams = {
     stdout: io.stdout ?? process.stdout,
     stderr: io.stderr ?? process.stderr,
+    stdin: io.stdin,
     cwd: io.cwd ?? process.cwd(),
   };
 
@@ -703,6 +723,7 @@ export async function run(argv, io = {}) {
     if (options.command === 'scan') return await commandScan(options, streams);
     if (options.command === 'rules') return await commandRules(options, streams);
     if (options.command === 'explain') return await commandExplain(options, streams);
+    if (options.command === 'mcp') return await commandMcp(options, streams);
     if (options.command === 'init') return await commandInit(options, streams);
     throw new UsageError(`unknown command "${options.command}"`);
   } catch (error) {

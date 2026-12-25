@@ -91,7 +91,7 @@ function groupKey(finding) {
  * @param {object} [options]
  * @param {string} [options.version] Tool version string.
  * @param {string} [options.failOn] Threshold the verdict answers, default warning.
- * @param {object} [options.recheck] Normalized scan options for the closing command.
+ * @param {object|false} [options.recheck] Normalized scan options for the closing command, false to omit it.
  * @returns {string}
  */
 export function formatAgent(result, options = {}) {
@@ -177,7 +177,11 @@ export function formatAgent(result, options = {}) {
   if (ordered.length > shown.length) {
     const rest = ordered.length - shown.length;
     out.push('');
-    out.push(`${rest} more ${plural(rest, 'finding')} not shown. Run the command below with \`--format json\` instead of \`--format agent\` for the full list.`);
+    if (options.recheck === false) {
+      out.push(`${rest} more ${plural(rest, 'finding')} not shown; narrow the scan path to see them in detail.`);
+    } else {
+      out.push(`${rest} more ${plural(rest, 'finding')} not shown. Run the command below with \`--format json\` instead of \`--format agent\` for the full list.`);
+    }
   }
 
   if (result.baseline !== undefined && result.baseline.stale.length > 0) {
@@ -185,16 +189,20 @@ export function formatAgent(result, options = {}) {
     out.push(`${result.baseline.stale.length} stale baseline ${plural(result.baseline.stale.length, 'entry', 'entries')}: entries that no longer match a finding.`);
   }
 
-  out.push('');
-  out.push('## check again');
-  out.push('');
-  out.push('After fixing, prove it with exactly:');
-  out.push('');
-  const command = recheckCommand(options.recheck ?? {});
-  const fence = fenceFor(command);
-  out.push(`${fence}sh`);
-  out.push(command);
-  out.push(fence);
+  // Callers that cannot offer a shell, such as the MCP server, pass
+  // recheck: false and no command block is printed at all.
+  if (options.recheck !== false) {
+    out.push('');
+    out.push('## check again');
+    out.push('');
+    out.push('After fixing, prove it with exactly:');
+    out.push('');
+    const command = recheckCommand(options.recheck ?? {});
+    const fence = fenceFor(command);
+    out.push(`${fence}sh`);
+    out.push(command);
+    out.push(fence);
+  }
 
   return `${out.join('\n')}\n`;
 }

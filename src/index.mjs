@@ -24,6 +24,8 @@ export { changedFiles, filterChanged, ChangedError } from './changed.mjs';
 
 export { explainRule, ExplainError, closestRuleIds } from './explain.mjs';
 
+export { serveMcp } from './mcp.mjs';
+
 export { loadBuiltinRules, BUILTIN_RULES, RULE_COUNT } from './rules/index.mjs';
 
 export { planFixes, applyFixes, formatFixDiff, formatFixSummary } from './fix.mjs';

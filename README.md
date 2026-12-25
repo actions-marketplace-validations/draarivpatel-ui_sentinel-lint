@@ -20,6 +20,7 @@
   <a href="docs/rules.md">Rules</a> |
   <a href="docs/GITHUB_ACTION.md">GitHub Action</a> |
   <a href="docs/configuration.md">Configuration</a> |
+  <a href="docs/agents.md">Coding agents</a> |
   <a href="docs/plugins.md">Plugins</a> |
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
@@ -80,6 +81,11 @@ request can change the plugins it loads. Never run it on `pull_request_target`.
 
 To see findings in the Security tab of your repository, follow the
 [code scanning setup](docs/GITHUB_ACTION.md#github-code-scanning).
+
+A coding agent can scan its own changes with `--format agent` and `--changed`,
+or drive the read only MCP server in a repository you do not trust; see
+[using sentinel-lint from a coding agent](docs/agents.md) and the shipped
+[agent skill](skills/sentinel-lint/SKILL.md).
 
 ## What it checks
 
