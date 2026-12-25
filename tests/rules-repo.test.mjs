@@ -1139,3 +1139,16 @@ test('repo/python-marshal-loads caps findings and handles unfinished calls', asy
   assert.equal(findings.filter((finding) => finding.file === 'many.py').length, 50);
   assert.equal(findings.filter((finding) => finding.file === 'broken.py').length, 1);
 });
+
+test('repo/dangerous-html-sink ignores a comparison with innerHTML', async (t) => {
+  const result = await scanTree(t, {
+    'src/app.js': [
+      'if (node.innerHTML == "") {}',
+      'if (node.innerHTML === saved) {}',
+      'const same = node.outerHTML == other;',
+      'if (node.innerHTML != value) {}',
+      'node.innerHTML = saved;',
+    ].join('\n') + '\n',
+  });
+  assert.deepEqual(byRule(result, 'repo/dangerous-html-sink').map((finding) => finding.line), [5]);
+});
