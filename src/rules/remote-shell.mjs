@@ -20,9 +20,16 @@ const DOWNLOAD_SUBSTITUTION = /^["'\s]*(?:\$\(|`)\s*(?:sudo\s+)?(?:curl|wget)\b/
 // Downloads that masked text does not show, and the variables that hold one.
 const ANY_DOWNLOAD_SUBSTITUTION = /(?:\$\(|`)\s*(?:sudo\s+)?(?:curl|wget)\b/gi;
 const DOWNLOAD_ASSIGNMENT = /(?<![^\s;&|(){}])([A-Za-z_]\w*)=("?)(?:\$\(|`)\s*(?:sudo\s+)?(?:curl|wget)\b/gi;
+// An assignment that starts a command of its own, and the end of its value.
+const PLAIN_ASSIGNMENT = /(?<=^|[;\n])[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)=/g;
+const VALUE_END = /[;\n&|]/g;
+// One value and no command behind it, as "x=1 make" sets x only for make.
+const ONE_VALUE = /^(?:\S*|"[^"]*"|'[^']*'|\$\(.*\)|`[^`]*`)$/s;
+// Inside of these an assignment may not run, or not last.
+const BLOCK = /(?:^|[\s;&|(])(?:if|case|for|while|until|select|function)\s|\{|\(\)/;
 const VARIABLE = /\$\{?([A-Za-z_]\w*)/g;
 const LEADING_VARIABLE = /^["\s]*\$\{?([A-Za-z_]\w*)/;
-const STANDARD_INPUT = /^["']?\/(?:dev\/stdin|dev\/fd\/0|proc\/self\/fd\/0)["']?$/;
+const STANDARD_INPUT = /^(["']?)\/(?:dev\/stdin|dev\/fd\/0|proc\/self\/fd\/0)\1(?=[\s;&|<>)]|$)/;
 const SHELL_OPTIONS = new Set(['pipefail', 'errexit', 'nounset', 'xtrace', 'verbose', 'noglob', 'nocasematch']);
 const MAX_WORDS = 12;
 const MAX_NESTED_SHELLS = 8;
@@ -200,8 +207,8 @@ function quotedArgument(text, from) {
 function runsItsInput(text, masked, program) {
   if (isShell(program.name)) return true;
   if (program.name !== 'source' && text.slice(program.start, program.end) !== '.') return false;
-  const { start, end } = wordAt(masked, program.end);
-  return STANDARD_INPUT.test(text.slice(start, end));
+  const { start } = wordAt(masked, program.end);
+  return STANDARD_INPUT.test(text.slice(start, start + 24));
 }
 
 /**
@@ -217,22 +224,57 @@ function hereStringEnd(text, masked, from, sources) {
     if (word.text === '') return standardInput && masked.startsWith('<<<', word.end) ? word.end + 3 : -1;
     cursor = word.end;
     if (operands || SHELL_OPTIONS.has(word.text)) continue;
-    if (STANDARD_INPUT.test(text.slice(word.start, word.end))) standardInput = operands = true;
-    else if (sources || !/^[-+]/.test(word.text)) return -1;
+    const input = STANDARD_INPUT.exec(text.slice(word.start, word.start + 24));
+    if (input !== null) {
+      standardInput = operands = true;
+      cursor = word.start + input[0].length;
+    } else if (sources || !/^[-+]/.test(word.text)) return -1;
     else if (/^-[A-Za-z]*s[A-Za-z]*$/.test(word.text)) operands = true;
   }
   return -1;
 }
 
-/** The variables that get a download, with the place of the first one. */
+/**
+ * The variables that get a download, each with its assignments in order. Only a
+ * plain command of its own that always runs and does not use the old value
+ * replaces a download, so `[ -n "$x" ] || x=default` does not.
+ */
 function downloadVariables(text, masked) {
   const variables = new Map();
   for (const found of text.matchAll(DOWNLOAD_ASSIGNMENT)) {
-    if (masked[found.index] === found[1][0] && !variables.has(found[1])) {
-      variables.set(found[1], { index: found.index, quoted: found[2] !== '' });
-    }
+    if (masked[found.index] !== found[1][0]) continue;
+    const assignment = { index: found.index, download: true, quoted: found[2] !== '' };
+    if (variables.has(found[1])) variables.get(found[1]).push(assignment);
+    else variables.set(found[1], [assignment]);
   }
+  if (variables.size === 0 || BLOCK.test(masked)) return variables;
+  const downloads = new Set(Array.from(variables.values()).flat().map((assignment) => assignment.index));
+  for (const found of masked.matchAll(PLAIN_ASSIGNMENT)) {
+    const index = found.index + found[0].length - found[1].length - 1;
+    if (!variables.has(found[1]) || downloads.has(index)) continue;
+    const start = found.index + found[0].length;
+    VALUE_END.lastIndex = start;
+    const end = VALUE_END.exec(masked)?.index ?? text.length;
+    if (!ONE_VALUE.test(masked.slice(start, end).trim())) continue;
+    const value = text.slice(start, end);
+    if (Array.from(value.matchAll(VARIABLE)).some((used) => used[1] === found[1])) continue;
+    variables.get(found[1]).push({ index, download: false, quoted: false });
+  }
+  for (const assignments of variables.values()) assignments.sort((left, right) => left.index - right.index);
   return variables;
+}
+
+/** The download that a variable holds at a place in the text, or null. */
+function downloadHeldAt(variables, name, index) {
+  const assignments = variables.get(name) ?? [];
+  let low = 0;
+  let high = assignments.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (assignments[middle].index < index) low = middle + 1;
+    else high = middle;
+  }
+  return low > 0 && assignments[low - 1].download ? assignments[low - 1] : null;
 }
 
 /**
@@ -241,10 +283,9 @@ function downloadVariables(text, masked) {
  */
 function quotedPipes(text, masked, variables) {
   const candidates = Array.from(text.matchAll(ANY_DOWNLOAD_SUBSTITUTION), (found) => found.index).filter((index) => masked[index] !== text[index]);
-  if (Array.from(variables.values()).some((variable) => variable.quoted)) {
+  if (variables.size > 0) {
     for (const found of text.matchAll(VARIABLE)) {
-      const variable = variables.get(found[1]);
-      if (variable?.quoted && variable.index < found.index) candidates.push(found.index);
+      if (downloadHeldAt(variables, found[1], found.index)?.quoted) candidates.push(found.index);
     }
     candidates.sort((left, right) => left - right);
   }
@@ -327,8 +368,7 @@ export function remoteShellMatches(text, masked, depth = 0) {
   const startsWithDownload = (from) => {
     const start = text.slice(from, from + 200);
     if (DOWNLOAD_SUBSTITUTION.test(start)) return true;
-    const variable = variables.get(LEADING_VARIABLE.exec(start)?.[1]);
-    return variable !== undefined && variable.index < from;
+    return downloadHeldAt(variables, LEADING_VARIABLE.exec(start)?.[1], from) !== null;
   };
 
   const starters = /(?:^|[\s;&|(`"'/])(sh|bash|zsh|dash|fish|ksh|ash|su|source|eval|\.)(?=\s|<<<)/gi;

@@ -1539,6 +1539,18 @@ test('container/curl-pipe-shell reads here-strings, variables and standard input
     'eval "$x"; x=$(curl U)': 0,
     'x=$(curl U) && eval "$(ssh-agent)"': 0,
     'curl U | source ./env.sh': 0,
+    'curl U | source "/dev/stdin"': 1,
+    'source "/dev/stdin" <<< "$(curl U)"': 1,
+    'x=$(curl U); x=$(echo safe); eval "$x"': 0,
+    'x="$(curl U)"; x="safe"; echo "$x" | sh': 0,
+    'x=safe; x=$(curl U); eval "$x"': 1,
+    'x=1; x=$(curl U); x=2; x=$(curl U); eval "$x"': 1,
+    'x=$(curl U); x="$(echo "$x" | tr -d a)"; eval "$x"': 1,
+    'x=$(curl U); [ -n "$x" ] || x=default; eval "$x"': 1,
+    'x=$(curl U); if [ -z "$x" ]; then x=default; fi; eval "$x"': 1,
+    'x=$(curl U); if [ -z "$x" ]; then echo none; x=default; fi; eval "$x"': 1,
+    'x=$(curl U); x=safe make; eval "$x"': 1,
+    'x=$(curl U); x="a b"; eval "$x"': 0,
   };
   for (const [command, count] of Object.entries(cases)) {
     const result = await dockerScan(t, `FROM debian:12.5\nRUN ${command.replaceAll('U', url)}\nUSER app`);
@@ -1554,6 +1566,9 @@ test('container/curl-pipe-shell stays fast on many quoted downloads and variable
     `RUN curl https://example.com/a ${'bash -s '.repeat(80000)}`,
     `RUN curl https://example.com/a ${'a=$('.repeat(150000)}`,
     `RUN curl https://example.com/a ${'| source '.repeat(80000)}`,
+    `RUN ${'x=$(curl a); x=1; eval "$x"; '.repeat(20000)}`,
+    `RUN x=$(curl a); ${'x="$x"; '.repeat(80000)} eval "$x"`,
+    `RUN x=$(curl a);${' '.repeat(400000)}y=1; eval "$x"`,
   ];
   for (const text of texts) {
     const start = performance.now();
