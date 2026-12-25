@@ -1510,6 +1510,40 @@ test('container/curl-pipe-shell keeps the finding when a variable can be run', a
   }
 });
 
+test('container/curl-pipe-shell allows a repeated package manager', async (t) => {
+  const rest = [
+    'apt-get update && apt-get install -y git',
+    'apt update && apt install -y --no-install-recommends git=1:2.39.5-0',
+    'apk update && apk add --no-cache git',
+    'yum update -y && yum install -y git',
+    'dnf update -y && dnf install -y git',
+  ];
+  for (const command of rest) {
+    const result = await dockerScan(t, `FROM debian:12.5\nRUN ${KEY_DOWNLOAD} && ${command}`);
+    assert.equal(byRule(result, 'container/curl-pipe-shell').length, 0, command);
+  }
+});
+
+test('container/curl-pipe-shell keeps the finding when a package manager can get a download', async (t) => {
+  const rest = [
+    'curl -o /usr/local/bin/apt-get https://example.com/a && apt-get update',
+    'apt-get update && apt-get install -y "$PKG"',
+    'apt-get update && /usr/bin/apt-get install -y git',
+    'apt-get update && apt-get install -y ./x.deb',
+    'dnf update -y && dnf install -y x.rpm',
+    'apk update && apk add --allow-untrusted x.apk',
+    'apt-get update && apt-get install -y *',
+    'apt-get update && apt-get -c apt.conf install git',
+    'apt-get update && apt-get -o APT::Update::Pre-Invoke::=a update',
+    'dnf update -y && dnf --setopt=reposdir=. install git',
+    'apk update && apk --repositories-file repos add git',
+  ];
+  for (const command of rest) {
+    const result = await dockerScan(t, `FROM debian:12.5\nRUN ${KEY_DOWNLOAD} && ${command}`);
+    assert.equal(byRule(result, 'container/curl-pipe-shell').length, 1, command);
+  }
+});
+
 test('container/curl-pipe-shell reads here-strings, variables and standard input', async (t) => {
   const url = 'https://example.com/i.sh';
   const cases = {
