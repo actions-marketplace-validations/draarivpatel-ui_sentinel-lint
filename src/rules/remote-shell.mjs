@@ -20,11 +20,9 @@ const DOWNLOAD_SUBSTITUTION = /^["'\s]*(?:\$\(|`)\s*(?:sudo\s+)?(?:curl|wget)\b/
 // Downloads that masked text does not show, and the variables that hold one.
 const ANY_DOWNLOAD_SUBSTITUTION = /(?:\$\(|`)\s*(?:sudo\s+)?(?:curl|wget)\b/gi;
 const DOWNLOAD_ASSIGNMENT = /(?<![^\s;&|(){}])([A-Za-z_]\w*)=("?)(?:\$\(|`)\s*(?:sudo\s+)?(?:curl|wget)\b/gi;
-// An assignment that starts a command of its own, and the end of its value.
-const PLAIN_ASSIGNMENT = /(?<=^|[;\n])[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)=/g;
-const VALUE_END = /[;\n&|]/g;
-// One value and no command behind it, as "x=1 make" sets x only for make.
-const ONE_VALUE = /^(?:\S*|"[^"]*"|'[^']*'|\$\(.*\)|`[^`]*`)$/s;
+// A fixed value that a command of its own gives to a variable. Behind "x=1 make"
+// the old value is back, and "x=1 | cat" and "x=1 &" set it only for a moment.
+const FIXED_ASSIGNMENT = /(?<=^|[;\n])[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)=(?:"[^"]*"|'[^']*'|[^\s"'$`\\;&|<>()]*)[ \t]*(?=;|\n|&&|\|\||$)/g;
 // Inside of these an assignment may not run, or not last.
 const BLOCK = /(?:^|[\s;&|(])(?:if|case|for|while|until|select|function)\s|\{|\(\)/;
 const VARIABLE = /\$\{?([A-Za-z_]\w*)/g;
@@ -236,8 +234,8 @@ function hereStringEnd(text, masked, from, sources) {
 
 /**
  * The variables that get a download, each with its assignments in order. Only a
- * plain command of its own that always runs and does not use the old value
- * replaces a download, so `[ -n "$x" ] || x=default` does not.
+ * fixed value that is always set, and not in a subshell, replaces a download.
+ * When that is not certain, as in `[ -n "$x" ] || x=default`, the download stays.
  */
 function downloadVariables(text, masked) {
   const variables = new Map();
@@ -248,17 +246,23 @@ function downloadVariables(text, masked) {
     else variables.set(found[1], [assignment]);
   }
   if (variables.size === 0 || BLOCK.test(masked)) return variables;
-  const downloads = new Set(Array.from(variables.values()).flat().map((assignment) => assignment.index));
-  for (const found of masked.matchAll(PLAIN_ASSIGNMENT)) {
-    const index = found.index + found[0].length - found[1].length - 1;
-    if (!variables.has(found[1]) || downloads.has(index)) continue;
-    const start = found.index + found[0].length;
-    VALUE_END.lastIndex = start;
-    const end = VALUE_END.exec(masked)?.index ?? text.length;
-    if (!ONE_VALUE.test(masked.slice(start, end).trim())) continue;
-    const value = text.slice(start, end);
-    if (Array.from(value.matchAll(VARIABLE)).some((used) => used[1] === found[1])) continue;
-    variables.get(found[1]).push({ index, download: false, quoted: false });
+  let depth = 0;
+  let backticks = 0;
+  let cursor = 0;
+  for (const found of masked.matchAll(FIXED_ASSIGNMENT)) {
+    for (; cursor < found.index; cursor += 1) {
+      if (masked[cursor] === '(') depth += 1;
+      else if (masked[cursor] === ')') depth -= 1;
+      else if (masked[cursor] === '`') backticks += 1;
+    }
+    if (!variables.has(found[1]) || depth !== 0 || backticks % 2 !== 0) continue;
+    // A line that ends with "&&", "||" or a backslash goes on.
+    let before = found.index - 1;
+    while (before >= 0 && /\s/.test(masked[before])) before -= 1;
+    if (before >= 0 && /[&|\\]/.test(masked[before])) continue;
+    const end = found.index + found[0].length;
+    if (/[$`]/.test(text.slice(found.index, end))) continue;
+    variables.get(found[1]).push({ index: end, download: false, quoted: false });
   }
   for (const assignments of variables.values()) assignments.sort((left, right) => left.index - right.index);
   return variables;
