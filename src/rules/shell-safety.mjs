@@ -36,7 +36,7 @@ const INERT = new Set(['echo', 'printf', 'mkdir', 'rm', 'chmod', 'chown', 'test'
 // These may repeat too. They are not INERT, as a variable can name a downloaded package.
 const PACKAGE_MANAGERS = new Set(['apt-get', 'apt', 'apk', 'yum', 'dnf']);
 // A path, pattern, package file, config file or setting can hand them a download.
-const OWN_INPUT = /[/*?[\]~]|\.(?:deb|rpm|apk)$|^-(?:[A-Za-z]*[co]|-(?:con|opt|setopt))/;
+const OWN_INPUT = /[/*?[\]~]|\.(?:deb|rpm|apk)$|^-(?:[A-Za-z]*[co]|-(?:con|opt|repo|setopt))/;
 
 const BLANKS = /[ \t]+/y;
 const OPERATOR = /\|\||&&|\|&?|;|\n|&(?![&>])/y;

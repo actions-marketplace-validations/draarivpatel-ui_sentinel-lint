@@ -1536,6 +1536,7 @@ test('container/curl-pipe-shell keeps the finding when a package manager can get
     'apt-get update && apt-get -c apt.conf install git',
     'apt-get update && apt-get -o APT::Update::Pre-Invoke::=a update',
     'dnf update -y && dnf --setopt=reposdir=. install git',
+    'apk update && apk --repositories-file repos add git',
   ];
   for (const command of rest) {
     const result = await dockerScan(t, `FROM debian:12.5\nRUN ${KEY_DOWNLOAD} && ${command}`);
