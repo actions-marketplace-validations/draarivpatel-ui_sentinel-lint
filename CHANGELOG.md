@@ -20,6 +20,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - `repo/child-process-injection` no longer reports `exec` on a regular expression, such as `/^a/.exec(text + x)` or a `const` that holds one. Contributed by [@musaaak](https://github.com/musaaak) in [#122](https://github.com/draarivpatel-ui/sentinel-lint/pull/122).
 - `repo/dangerous-html-sink` no longer reports a value that is fixed as a whole: fixed strings joined with `+`, and a fixed string or `null` in brackets. Contributed by [@gravion-ux](https://github.com/gravion-ux) in [#175](https://github.com/draarivpatel-ui/sentinel-lint/pull/175).
 - `scan --output` with a path that cannot be written, such as a folder that does not exist, prints one line and exits with code 2 instead of an internal error with a stack trace. Contributed by [@vivekaashyap](https://github.com/vivekaashyap) in [#174](https://github.com/draarivpatel-ui/sentinel-lint/pull/174).
+- Dockerfiles in a folder named `build`, such as `build/Dockerfile` or `build/package/Dockerfile`, were skipped without a word. They are read now, and everything else in such a folder is still skipped. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#194](https://github.com/draarivpatel-ui/sentinel-lint/pull/194).
 
 ## [0.12.2] - 2026-12-25
 
