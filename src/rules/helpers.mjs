@@ -348,7 +348,9 @@ const KEY_JOIN_GAP_RE = /^[ \t\r\n"'`,\\]+$/;
 const KEY_JOIN_MARK_RE = /["'`\\\n]/;
 const KEY_JOIN_MAX_GAP = 40;
 const KEY_MIN_LENGTH = 16;
-// One run this long can be a whole key body, also when it stands above the header.
+// One run this long can be a key body, also when it stands above the header. The
+// shortest private key, Ed25519, has 64 characters. A body that is cut into
+// shorter pieces above the header, without an END marker, is not noticed.
 const KEY_BODY_LENGTH = 40;
 
 function isJoinGap(gap) {
