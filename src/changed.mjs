@@ -75,6 +75,11 @@ async function git(cwd, args, { allowExitOne = false, userConfig = false } = {})
       encoding: 'utf8',
       env: {
         ...process.env,
+        // A hook of a linked worktree sets GIT_DIR, and git then takes the
+        // folder it starts in for the top one. GIT_INDEX_FILE stays, because
+        // "git commit -a" has an index of its own.
+        GIT_DIR: undefined,
+        GIT_WORK_TREE: undefined,
         GIT_NO_LAZY_FETCH: '1',
         // Neither the user's nor the system wide git config may change what
         // these commands do: a system Git LFS install otherwise rewrites the

@@ -453,6 +453,21 @@ test('a repository that points git at another working tree is refused', async (t
   assert.ok((await changedFiles(root)).has('src/other.js'));
 });
 
+test('a scan of a subfolder works in a hook of a linked worktree', async (t) => {
+  const root = await makeRepo(t);
+  const linked = path.join(await makeTree(t, {}), 'linked');
+  await git(root, ['worktree', 'add', '-q', linked]);
+  await writeFile(path.join(linked, 'src', 'other.js'), 'eval(more);\n');
+  const { stdout } = await execFileAsync('git', ['rev-parse', '--absolute-git-dir'], { cwd: linked });
+  const saved = process.env.GIT_DIR;
+  t.after(() => {
+    if (saved === undefined) delete process.env.GIT_DIR;
+    else process.env.GIT_DIR = saved;
+  });
+  process.env.GIT_DIR = stdout.trim();
+  assert.deepEqual([...(await changedFiles(path.join(linked, 'src')))], ['other.js']);
+});
+
 test('files that git was told not to compare count as changed', async (t) => {
   for (const flag of ['--assume-unchanged', '--skip-worktree']) {
     const root = await makeRepo(t);
