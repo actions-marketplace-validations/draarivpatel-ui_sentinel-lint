@@ -7,14 +7,14 @@ const MAX_FINDINGS_PER_FILE = 100;
 const ACCESS_BLOCK = 'aws_s3_bucket_public_access_block';
 
 const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
+const EBS_NAMES = new Set(['encrypted']);
+const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
+const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
 const PUBLIC_ACL_VALUES = [
   'public-read',
   'public-read-write',
   'website',
 ];
-
-const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
-const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
 
 // The parts of Terraform code that matter here, read from left to right.
 const CODE_RE =
@@ -160,22 +160,51 @@ const publicBucketAcl = defineRule({
   },
 });
 
+const unencryptedEbsVolume = defineRule({
+  id: 'terraform/unencrypted-ebs-volume',
+  title: 'EBS volume explicitly disables encryption',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-311',
+  docsUrl: DOCS + 'terraformunencrypted-ebs-volume',
+  rationale: 'Unencrypted EBS volumes can expose data at rest to unauthorized access.',
+  fix: 'Set encrypted = true on the EBS volume and use an appropriate KMS key.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of readAssignments(ctx.text, EBS_NAMES)) {
+      // Terraform reads the string "false" as the value false.
+      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_ebs_volume') continue;
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'EBS volume sets encrypted = false, leaving data unencrypted at rest. Set encrypted = true.',
+      });
+    }
+    return findings;
+  },
+});
+
 const unencryptedRdsInstance = defineRule({
   id: 'terraform/unencrypted-rds-instance',
   title: 'RDS storage encryption is disabled',
   category: 'terraform',
-  severity: 'error',
+  severity: 'warning',
   cwe: 'CWE-311',
   docsUrl: DOCS + 'terraformunencrypted-rds-instance',
   rationale:
     'RDS instances and clusters with explicit storage encryption disabled store data and snapshots unencrypted at rest. This can expose sensitive data if the underlying storage is accessed without authorization.',
   fix:
-    'Set storage_encrypted = true and use an encrypted storage key. Encrypt existing storage with a snapshot restore before enabling it again.',
+    'Set storage_encrypted = true. An existing instance has to be restored from an encrypted copy of its snapshot, because the setting cannot be changed in place.',
   appliesTo: ['**/*.tf'],
   check(ctx) {
     const findings = [];
-    for (const { word, block, offset } of readAssignments(ctx.text, RDS_ENCRYPTION_NAMES)) {
-      if (word !== 'false' || block?.type !== 'resource' || !RDS_RESOURCE_TYPES.has(block.labels[0])) {
+    for (const { text, word, block, offset } of readAssignments(ctx.text, RDS_ENCRYPTION_NAMES)) {
+      // Terraform reads the string "false" as the value false.
+      if ((word ?? text) !== 'false' || block?.type !== 'resource' || !RDS_RESOURCE_TYPES.has(block.labels[0])) {
         continue;
       }
       if (findings.length === MAX_FINDINGS_PER_FILE) {
@@ -191,4 +220,4 @@ const unencryptedRdsInstance = defineRule({
   },
 });
 
-export const terraformRules = Object.freeze([publicBucketAcl, unencryptedRdsInstance]);
+export const terraformRules = Object.freeze([publicBucketAcl, unencryptedEbsVolume, unencryptedRdsInstance]);

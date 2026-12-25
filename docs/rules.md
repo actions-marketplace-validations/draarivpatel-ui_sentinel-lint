@@ -1860,9 +1860,35 @@ take the same ones. Values that come from a variable or an expression are not
 resolved. Comments and heredoc text are skipped. Findings are capped at 100 per
 file.
 
+## terraform/unencrypted-ebs-volume
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags an `aws_ebs_volume` resource that explicitly sets `encrypted = false`.
+Unencrypted block storage can expose data at rest to unauthorized access.
+
+```hcl
+# finding
+resource "aws_ebs_volume" "data" {
+  encrypted = false
+}
+
+# clean
+resource "aws_ebs_volume" "data" {
+  encrypted = true
+}
+```
+
+Set `encrypted = true` and use an appropriate KMS key. The string `"false"`
+counts too, because Terraform reads it as `false`. Comments, strings and heredoc
+bodies are skipped. Only direct attributes of the resource are checked, so
+nested blocks and other resource types do not match. Variables are not resolved.
+Missing attributes, provider defaults and account encryption settings are
+outside this rule's scope. Findings are capped at 100 per file.
+
 ## terraform/unencrypted-rds-instance
 
-Severity: `error` | CWE: CWE-311 | Applies to: `**/*.tf`
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
 
 Flags `aws_db_instance` and `aws_rds_cluster` resources that explicitly set
 `storage_encrypted = false`. Data and snapshots of an unencrypted RDS
@@ -1880,10 +1906,11 @@ resource "aws_rds_cluster" "example" {
 }
 ```
 
-Set `storage_encrypted = true` and encrypt existing storage with a snapshot
-restore if needed. Values that come from a variable or an expression are not
-resolved. Comments, strings and heredoc text are skipped, and unrelated
-resource blocks stay clean. Findings are capped at 100 per file.
+Set `storage_encrypted = true`. An existing instance has to be restored from an
+encrypted copy of its snapshot. The string `"false"` counts too, because
+Terraform reads it as `false`. Comments, strings and heredoc text are skipped.
+Only direct attributes of the resource are checked, and variables are not
+resolved. Findings are capped at 100 per file.
 
 ## Adding a rule
 
