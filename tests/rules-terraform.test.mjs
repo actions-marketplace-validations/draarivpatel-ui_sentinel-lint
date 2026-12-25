@@ -198,9 +198,9 @@ module "m" { acl = "public-read" }
 
 test('finds settings in the objects of a list', async (t) => {
   const result = await scanTree(t, {
-    'main.tf': 'locals {\n  type = [{ acl = "public-read" }]\n  protocol = [\n    { acl = "public-read" },\n  ]\n}\n',
+    'main.tf': 'locals {\n  encrypted = [{ acl = "public-read" }]\n  cidr_blocks = [\n    { acl = "public-read" },\n  ]\n}\n',
   });
-  assert.deepEqual(byRule(result, RULE_ID).map((f) => [f.line, f.column]), [[2, 13], [4, 7]]);
+  assert.deepEqual(byRule(result, RULE_ID).map((f) => [f.line, f.column]), [[2, 18], [4, 7]]);
 
   const chosen = await scanTree(t, {
     'main.tf': 'resource "aws_s3_bucket_acl" "a" {\n  acl = [{ acl = "public-read" }, { acl = "private" }][1].acl\n}\n',
