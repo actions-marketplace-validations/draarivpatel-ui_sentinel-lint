@@ -358,15 +358,11 @@ function isKeyStream(length, keyLike) {
 }
 
 /**
- * Where the END markers and the key-like text of a text are, read in one pass.
- * Both are start offsets of the last one found, or -1. A stream is the key
- * runs joined across join gaps, and counts when it is at least 16 characters
- * long and holds a digit or a plus sign.
+ * Whether a text has an END marker, and the start offset of its last key-like
+ * text, or -1. A stream is the key runs joined across join gaps, and counts
+ * when it is at least 16 characters long and holds a digit or a plus sign.
  */
 function keyTailOf(text) {
-  let lastEnd = -1;
-  for (const match of text.matchAll(/-----END/g)) lastEnd = match.index;
-
   let lastKey = -1;
   let start = -1;
   let end = -1;
@@ -387,18 +383,18 @@ function keyTailOf(text) {
     end = runStart + run.length;
   }
   if (start !== -1 && isKeyStream(length, keyLike)) lastKey = start;
-  return { lastEnd, lastKey };
+  return { hasEnd: text.includes('-----END'), lastKey };
 }
 
 /**
  * A private key header that no key can follow. A closing quote, backtick,
- * regular expression slash or ellipsis comes right after it, and neither an
- * END marker nor key-like text comes after it in the text. Anything else, such
- * as a key joined from strings, stays a finding.
+ * regular expression slash or ellipsis comes right after it, no key-like text
+ * comes after it, and the text has no END marker at all. Anything else, such as
+ * a key joined from strings, stays a finding.
  */
 function isBareKeyHeader(text, end, tail) {
   const closed = HEADER_CLOSERS.has(text.charAt(end)) || text.startsWith('...', end);
-  return closed && tail.lastEnd < end && tail.lastKey < end;
+  return closed && !tail.hasEnd && tail.lastKey < end;
 }
 
 /**

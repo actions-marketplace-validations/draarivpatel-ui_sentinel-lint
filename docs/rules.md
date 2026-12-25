@@ -1342,7 +1342,7 @@ headers. A match with a word such as `example`, `placeholder` or `your_` within
 
 A PEM private key header is skipped only when no key can follow it. That needs
 a closing quote, backtick, regular expression slash or ellipsis right after the
-header, and no `-----END` marker and no key-like text later in the file.
+header, no key-like text after it, and no `-----END` marker in the whole file.
 Key-like text is a run of at least 16 base64 characters that holds a digit or a
 plus sign. Runs are read across string quotes, backslash escapes and line
 breaks, so a key joined from strings or written as an array of lines is still

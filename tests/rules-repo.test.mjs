@@ -129,6 +129,7 @@ test('repo/hardcoded-token still reports a private key header that a key can fol
     'pieces.js': `const parts = ["${PEM_HEADER}", "MI", "IE", "vQ", "IB", "AD", "AN", "Bg", "kq", "hk", "iG", "9w", "0B"];\n`,
     'later.js': `const doc = "${PEM_HEADER}";\nconst body = "${PEM_BODY}";\n`,
     'end.js': `const pem = '${PEM_HEADER}';\nconst end = '-----END PRIVATE KEY-----';\n`,
+    'above.js': `const end = '-----END PRIVATE KEY-----';\nconst body = '${PEM_BODY}';\nconst pem = '${PEM_HEADER}' + body + end;\n`,
     'ellipsis.md': `${PEM_HEADER}...${PEM_BODY}\n`,
   };
   for (const [name, text] of Object.entries(cases)) {
