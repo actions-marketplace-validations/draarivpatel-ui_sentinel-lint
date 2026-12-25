@@ -10,6 +10,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
+- `container/curl-pipe-shell` no longer reports a download that no shell gets only because another command on the same line uses a quoted variable, such as `echo "$HOME"`, or because `echo`, `mkdir` or a similar command appears twice. Reported and fixed by [@thecodeworm](https://github.com/thecodeworm).
 - The Compose rules (`container/compose-pid-ipc-host`, `container/compose-apparmor-unconfined`, `container/compose-cap-add-dangerous` and `container/compose-user-root`) read services merged in with `<<` directly below `services:`, also from a list and through a merged mapping's own `<<`. A service written below `services:` still replaces a merged one, and the first mapping in a list wins. Contributed by [@Siddardha-CH](https://github.com/Siddardha-CH) in [#157](https://github.com/draarivpatel-ui/sentinel-lint/pull/157).
 - The Compose rules no longer take very long, or fail with `rule-error`, on a file where many `services` keys use the same mapping, many mappings merge the same long list, or many services use a mapping with a repeated key. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#158](https://github.com/draarivpatel-ui/sentinel-lint/pull/158).
 

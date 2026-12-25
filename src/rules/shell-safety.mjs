@@ -30,11 +30,14 @@ const RUNNERS = new Set([
   'stdbuf', 'setsid', 'chroot', 'script', 'watch', 'at', 'batch', 'mkfifo', 'export', 'enable', 'builtin',
 ]);
 
+// Commands that only print or handle their arguments, so a variable there starts nothing.
+const INERT = new Set(['echo', 'printf', 'mkdir', 'cd', 'rm', 'chmod', 'chown', 'test']);
+
 const BLANKS = /[ \t]+/y;
 const OPERATOR = /\|\||&&|\|&?|;|\n|&(?![&>])/y;
 const REDIRECTION = /\d*(?:>>?|<)(?:&\d)?(?![&<>|(])/y;
-// A word is one plain piece, or one pair of quotes with nothing to expand in it.
-const WORD = /(?:'([^']*)'|"([^"$`\\]*)"|([\w./:=@%,+~^?*[\]-]+))(?=[\s|&;<>]|$)/y;
+// A word is one plain piece, or one pair of quotes. Double quotes may hold variables, but no substitution.
+const WORD = /(?:'([^']*)'|"((?:[^"$`\\]|\$[A-Za-z_]\w*(?!\w)|\$\{[A-Za-z_]\w*\})*)"|([\w./:=@%,+~^?*[\]-]+))(?=[\s|&;<>]|$)/y;
 const NAMES_A_SHELL = /(?:^|[^\w.-])(?:sh|bash|zsh|dash|fish|ksh|ash|su)(?:$|[^\w.-])/i;
 
 function take(pattern, text, index) {
@@ -60,6 +63,7 @@ function isPlainCommand(words, piped, state, depth) {
   if (words.length === 0) return !piped;
   const [program, ...args] = words;
   if (program.quoted || !/^[\w.+/-]+$/.test(program.text)) return false;
+  if (!INERT.has(program.text) && words.some((word) => word.expands)) return false;
   const name = baseName(program.text);
   const script = SHELLS.has(name) ? args[args.length - 1] : undefined;
   for (const word of words) {
@@ -91,7 +95,8 @@ function isPlainCommand(words, piped, state, depth) {
   if (RUNNERS.has(name)) return false;
   if (FILTERS.has(name)) return true;
   if (piped) return false;
-  if (name !== 'curl' && name !== 'wget') state.started.push(name);
+  if (INERT.has(program.text)) state.inert.set(name, (state.inert.get(name) ?? 0) + 1);
+  else if (name !== 'curl' && name !== 'wget') state.started.push(name);
   return true;
 }
 
@@ -121,7 +126,7 @@ function isPlainScript(text, state, depth) {
     }
     const word = take(WORD, text, index);
     if (word === null) return false;
-    words.push({ text: word[1] ?? word[2] ?? word[3], quoted: word[3] === undefined });
+    words.push({ text: word[1] ?? word[2] ?? word[3], quoted: word[3] === undefined, expands: word[2]?.includes('$') === true });
     index += word[0].length;
   }
   return isPlainCommand(words, piped, state, depth);
@@ -129,9 +134,11 @@ function isPlainScript(text, state, depth) {
 
 /** True when the whole command is understood and no shell gets a download. */
 function isPlain(text) {
-  const state = { names: new Map(), started: [], runsFile: false };
+  const state = { names: new Map(), started: [], inert: new Map(), runsFile: false };
   // A file that is named twice can be a download that is started afterwards.
   if (!isPlainScript(text, state, 0) || state.started.some((name) => state.names.get(name) !== 1)) return false;
+  // Such a command may repeat, but a download saved under its name is still noticed.
+  if ([...state.inert].some(([name, uses]) => state.names.get(name) !== uses)) return false;
   // Wget picks the name of the file itself.
   return !(state.runsFile && state.names.has('wget'));
 }

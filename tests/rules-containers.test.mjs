@@ -1481,3 +1481,30 @@ test('compose rules stay fast when many services use a mapping with a repeated k
     assert.ok(performance.now() - start < 5000, rule);
   }
 });
+
+const KEY_DOWNLOAD = "wget -qO- https://example.com/key.asc | gpg --dearmor > key.gpg && sh -c 'echo x > /a'";
+
+test('container/curl-pipe-shell allows a quoted variable that nothing runs', async (t) => {
+  for (const rest of ['echo done', 'echo "$HOME"', 'mkdir -p "${HOME}/.gnupg"', 'printf \'%s\' "key in $PWD"']) {
+    const result = await dockerScan(t, `FROM debian:12.5\nRUN ${KEY_DOWNLOAD} && ${rest}`);
+    assert.equal(byRule(result, 'container/curl-pipe-shell').length, 0, rest);
+  }
+});
+
+test('container/curl-pipe-shell keeps the finding when a variable can be run', async (t) => {
+  const rest = [
+    'sh -c "$SCRIPT"',
+    'sh "$FILE"',
+    '"$PROGRAM" key.gpg',
+    'ssh host "$COMMAND"',
+    'echo "$SCRIPT" | sh',
+    'echo "$(cat key.gpg)"',
+    'echo "`cat key.gpg`"',
+    'curl -o /usr/local/bin/mkdir https://example.com/m && mkdir /x',
+    'echo ok > echo && sh echo',
+  ];
+  for (const command of rest) {
+    const result = await dockerScan(t, `FROM debian:12.5\nRUN ${KEY_DOWNLOAD} && ${command}`);
+    assert.equal(byRule(result, 'container/curl-pipe-shell').length, 1, command);
+  }
+});
