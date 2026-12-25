@@ -1409,11 +1409,14 @@ expose sensitive configuration. Non-placeholder values are not necessarily
 credentials, so the rule reports a warning.
 
 Example and sample files are also scanned. Empty values, `true` and `false`,
-obvious placeholders, local addresses such as `http://localhost:8080/api` and
-standalone environment variable references are ignored. A placeholder word or a
-local host next to the shape of a token, a random looking value, a password or
-a query string is not. Only the first
-non-placeholder assignment per file is reported, without exposing its value.
+obvious placeholders, local addresses such as `http://localhost:8080/api`,
+standalone environment variable references, and masked values are ignored. A
+masked value is only asterisks or only the letter `x`, such as `*****` or
+`xxxxxxxx`. A key prefix `sk-` or `sb_publishable_` followed by `...`, such as
+`sk-...`, is ignored too. A placeholder word or a local host next to the shape
+of a token, a random looking value, a password or a query string is not. Only
+the first non-placeholder assignment per file is reported, without exposing its
+value.
 
 ```dotenv
 # finding
@@ -1423,6 +1426,8 @@ API_KEY=synthetic-secret-123
 API_KEY=your-api-key-here
 PASSWORD=sample-password
 TOKEN=changeme
+OPENAI_API_KEY=sk-...
+MASKED_KEY=*****
 ```
 
 Review committed dotenv values, move sensitive configuration to a secret

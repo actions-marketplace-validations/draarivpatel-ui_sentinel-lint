@@ -4,6 +4,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Fixed
+
+- `repo/committed-dotenv` no longer reports a dotenv value that is only asterisks or only the letter `x`, such as `*****` or `xxxxxxxx`, or a `sk-` or `sb_publishable_` key prefix followed by `...`, such as `sk-...`. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#171](https://github.com/draarivpatel-ui/sentinel-lint/pull/171).
+
 ## [0.12.1] - 2026-12-25
 
 ### Fixed

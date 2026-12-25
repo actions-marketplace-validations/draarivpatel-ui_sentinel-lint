@@ -572,6 +572,40 @@ test('repo/committed-dotenv accepts placeholders with short numbers and plain lo
   assert.equal(byRule(result, 'repo/committed-dotenv').length, 0);
 });
 
+test('repo/committed-dotenv ignores masked values and examples cut short after a key prefix', async (t) => {
+  const result = await scanTree(t, {
+    '.env.example': [
+      'API_KEY=sk-...',
+      'PASSWORD=*****',
+      'TOKEN=xxxxxxxx',
+      'UPPER=XXXXXXXX',
+      'PUBLISHABLE_KEY=sb_publishable_...',
+      'QUOTED_KEY="sk-..."',
+      'MASKED="**********"',
+      'COMMENTED=sk-... # example',
+    ].join('\n') + '\n',
+  });
+
+  assert.equal(byRule(result, 'repo/committed-dotenv').length, 0);
+});
+
+test('repo/committed-dotenv still reports near misses of masked and cut short values', async (t) => {
+  for (const value of [
+    'sk-abc123...',
+    'sk-...abc123',
+    'sb_publishable_...abcdef1234567890',
+    'sb_publishable_Q7mK2vP9xR4tB8nW3zL6aH5c',
+    'sb_publishable_xxxxK3m9pQ7rT2wZ8vB5nY1',
+    'xxxxxxxx9fK2mQ7rT4wZ8vB5',
+    '********mX4kP9qL2',
+    'XXXXXXXX9',
+    'hunter2...',
+  ]) {
+    const result = await scanTree(t, { '.env': `API_KEY=${value}\n` });
+    assert.equal(byRule(result, 'repo/committed-dotenv').length, 1, value);
+  }
+});
+
 test('repo/tls-reject-unauthorized-false flags NODE_TLS_REJECT_UNAUTHORIZED set to 0', async (t) => {
   for (const source of [
     "process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';\n",
