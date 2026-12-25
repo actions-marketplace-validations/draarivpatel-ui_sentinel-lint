@@ -4,6 +4,8 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-25
+
 ### Added
 
 - Added `container/compose-user-root`, which reports a Compose service that sets `user` to `root` or uid `0`. Contributed by [@s0um1kx](https://github.com/s0um1kx) in [#153](https://github.com/draarivpatel-ui/sentinel-lint/pull/153).
@@ -262,7 +264,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.8.1...v0.9.0
