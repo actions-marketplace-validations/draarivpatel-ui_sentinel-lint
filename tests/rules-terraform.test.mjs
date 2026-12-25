@@ -351,6 +351,63 @@ resource "aws_db_instance" "nested" {
   assert.deepEqual(byRule(result, RDS_RULE_ID), []);
 });
 
+const KMS_ROTATION_RULE_ID = 'terraform/kms-key-rotation-disabled';
+
+test('flags aws_kms_key resources with key rotation explicitly disabled', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_kms_key" "primary" {
+  enable_key_rotation = false
+}
+resource aws_kms_key text { enable_key_rotation = "false" }
+`,
+  });
+
+  const findings = byRule(result, KMS_ROTATION_RULE_ID);
+
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [[2, 3], [4, 29]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-324');
+  assert.match(findings[0].message, /enable_key_rotation/);
+});
+
+test('does not flag aws_kms_key resources with rotation enabled', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_kms_key" "primary" {
+  enable_key_rotation = true
+}
+resource "aws_kms_key" "defaulted" {
+  description = "app key"
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, KMS_ROTATION_RULE_ID), []);
+});
+
+test('ignores KMS rotation settings in comments, heredocs and unrelated resources', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_kms_key" "primary" {
+  # enable_key_rotation = false
+  /* enable_key_rotation = false */
+  description = "enable_key_rotation = false"
+  policy = <<-EOT
+    enable_key_rotation = false
+  EOT
+  enable_key_rotation = true
+}
+resource "aws_ebs_volume" "volume" {
+  enable_key_rotation = false
+}
+module "kms" {
+  enable_key_rotation = false
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, KMS_ROTATION_RULE_ID), []);
+});
+
 const OPEN_SECURITY_GROUP_RULE_ID = 'terraform/open-security-group-ingress';
 
 test('flags public SSH, RDP, all-port and VPC ingress rules', async (t) => {

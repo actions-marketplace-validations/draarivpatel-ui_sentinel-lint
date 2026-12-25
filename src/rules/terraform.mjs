@@ -10,6 +10,7 @@ const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
 const EBS_NAMES = new Set(['encrypted']);
 const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
 const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
+const KMS_KEY_ROTATION_NAMES = new Set(['enable_key_rotation']);
 const PUBLIC_ACL_VALUES = [
   'public-read',
   'public-read-write',
@@ -261,6 +262,36 @@ const unencryptedRdsInstance = defineRule({
   },
 });
 
+const kmsKeyRotationDisabled = defineRule({
+  id: 'terraform/kms-key-rotation-disabled',
+  title: 'KMS key rotation is disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-324',
+  docsUrl: DOCS + 'terraformkms-key-rotation-disabled',
+  rationale:
+    'A KMS key with automatic rotation disabled keeps using the same key material indefinitely. Regular rotation limits the amount of data protected by one key version and reduces exposure if key material is compromised.',
+  fix:
+    'Set enable_key_rotation = true on the aws_kms_key resource so AWS rotates the key material automatically each year.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of readAssignments(ctx.text, KMS_KEY_ROTATION_NAMES)) {
+      // Terraform reads the string "false" as the value false.
+      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_kms_key') continue;
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'KMS key explicitly disables automatic key rotation. Set enable_key_rotation to true.',
+      });
+    }
+    return findings;
+  },
+});
+
 const SECURITY_GROUP_NAMES = new Set([
   'type',
   'from_port',
@@ -386,5 +417,6 @@ export const terraformRules = Object.freeze([
   publicBucketAcl,
   unencryptedEbsVolume,
   unencryptedRdsInstance,
+  kmsKeyRotationDisabled,
   openSecurityGroupIngress,
 ]);
