@@ -4,9 +4,13 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-25
+
 ### Fixed
 
-- `container/curl-pipe-shell` no longer reports a download that no shell gets only because another command on the same line uses a quoted variable, such as `echo "$HOME"`, or because `echo`, `mkdir` or a similar command appears twice. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#160](https://github.com/draarivpatel-ui/sentinel-lint/pull/160).
+- `repo/dangerous-html-sink` missed a value that is added to `innerHTML` or `outerHTML` with `+=`, and the forms `??=`, `||=` and `&&=`. Reported by [@thecodeworm](https://github.com/thecodeworm).
+- `repo/dangerous-html-sink` no longer reports a comparison such as `el.innerHTML == ""` as an assignment. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#167](https://github.com/draarivpatel-ui/sentinel-lint/pull/167).
+- `container/curl-pipe-shell` no longer reports a download that is not piped into a shell only because another command on the same line uses a quoted variable, such as `echo "$HOME"`, or because `echo`, `mkdir` or a similar command appears twice. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#160](https://github.com/draarivpatel-ui/sentinel-lint/pull/160).
 
 ## [0.12.0] - 2026-12-25
 
@@ -268,7 +272,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.1...HEAD
+[0.12.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.9.0...v0.10.0

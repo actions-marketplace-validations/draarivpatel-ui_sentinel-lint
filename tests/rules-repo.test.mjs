@@ -1139,3 +1139,34 @@ test('repo/python-marshal-loads caps findings and handles unfinished calls', asy
   assert.equal(findings.filter((finding) => finding.file === 'many.py').length, 50);
   assert.equal(findings.filter((finding) => finding.file === 'broken.py').length, 1);
 });
+
+test('repo/dangerous-html-sink reports every form of assignment', async (t) => {
+  const lines = [
+    'node.innerHTML += value;',
+    'node.outerHTML+=value;',
+    'node.innerHTML ??= value;',
+    'node.innerHTML ||= value;',
+    'node.innerHTML &&= value;',
+    'node.innerHTML += "<b>" + value;',
+    'if (node.innerHTML == other) node.innerHTML += value;',
+  ];
+  const quiet = ['node.innerHTML += "<br>";', 'node.innerHTML ??= null;', 'const sum = node.innerHTML + value;', 'if (node.innerHTML || value) {}'];
+  const markup = '<script>\nnode.innerHTML += value;\n</script>\n';
+  const result = await scanTree(t, { 'src/app.js': [...lines, ...quiet].join('\n') + '\n', 'index.html': markup });
+  const findings = byRule(result, 'repo/dangerous-html-sink');
+  assert.deepEqual(findings.filter((finding) => finding.file === 'src/app.js').map((finding) => finding.line), [1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(findings.filter((finding) => finding.file === 'index.html').map((finding) => finding.line), [2]);
+});
+
+test('repo/dangerous-html-sink ignores a comparison with innerHTML', async (t) => {
+  const result = await scanTree(t, {
+    'src/app.js': [
+      'if (node.innerHTML == "") {}',
+      'if (node.innerHTML === saved) {}',
+      'const same = node.outerHTML == other;',
+      'if (node.innerHTML != value) {}',
+      'node.innerHTML = saved;',
+    ].join('\n') + '\n',
+  });
+  assert.deepEqual(byRule(result, 'repo/dangerous-html-sink').map((finding) => finding.line), [5]);
+});
