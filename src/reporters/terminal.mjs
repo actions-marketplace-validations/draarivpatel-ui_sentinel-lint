@@ -84,6 +84,9 @@ export function formatTerminal(result, options = {}) {
   if (!quiet) {
     out.push(paint(color, ANSI.bold, `sentinel-lint ${version}`));
     out.push(paint(color, ANSI.gray, `scan root ${clean(result.root)}`));
+    if (typeof options.configPath === 'string' && options.configPath.length > 0) {
+      out.push(paint(color, ANSI.gray, `config ${clean(options.configPath)}`));
+    }
     out.push('');
   }
 

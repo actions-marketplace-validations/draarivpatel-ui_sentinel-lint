@@ -170,6 +170,18 @@ test('the terminal reporter summarises a clean scan', () => {
   assert.match(text, /no findings/);
 });
 
+test('the terminal reporter names the config file below scan root when one is used', () => {
+  const text = formatTerminal(makeResult(), { configPath: '/repo/.sentinelrc.json' });
+  const lines = text.split('\n');
+  const rootIndex = lines.findIndex((line) => line.includes('scan root '));
+  assert.equal(lines[rootIndex + 1], 'config /repo/.sentinelrc.json');
+});
+
+test('the terminal reporter omits the config line when no config is used', () => {
+  const text = formatTerminal(makeResult());
+  assert.equal(text.includes('config '), false);
+});
+
 test('formatReport dispatches by name and rejects unknown names', () => {
   assert.deepEqual([...REPORTER_NAMES], ['terminal', 'json', 'sarif']);
   assert.equal(JSON.parse(formatReport('json', makeResult())).reportVersion, JSON_REPORT_VERSION);

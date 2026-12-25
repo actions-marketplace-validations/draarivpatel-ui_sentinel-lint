@@ -1,6 +1,8 @@
 # Configuration
 
-Put a `.sentinelrc.json` at the scan root, or pass `--config`. Comments and trailing
+Put a `.sentinelrc.json` at the scan root, or in the current folder when scanning
+another path. The file in the scan root comes first, then the one in the current
+folder. Pass `--config` to use an explicit file instead. Comments and trailing
 commas are accepted.
 
 ```json

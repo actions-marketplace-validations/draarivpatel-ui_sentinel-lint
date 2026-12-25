@@ -190,6 +190,52 @@ test('an unknown format is rejected', async (t) => {
   assert.match(result.stderr, /unknown format "xml"/);
 });
 
+test('the terminal report names the config file in the scan root', async (t) => {
+  const root = await makeTree(t, {
+    ...CLEAN_TREE,
+    '.sentinelrc.json': '{"failOn": "warning"}\n',
+  });
+  const result = await runCli(['scan', '.'], root);
+  assert.equal(result.code, EXIT_CODES.ok);
+  const lines = result.stdout.split('\n');
+  const rootIndex = lines.findIndex((line) => line.includes('scan root '));
+  assert.equal(lines[rootIndex + 1], `config ${path.join(root, '.sentinelrc.json')}`);
+});
+
+test('the terminal report names the config file in the current folder when scanning another folder', async (t) => {
+  const cwd = await makeTree(t, {
+    '.sentinelrc.json': '{"failOn": "warning"}\n',
+  });
+  const project = await makeTree(t, CLEAN_TREE);
+  const result = await runCli(['scan', project], cwd);
+  assert.equal(result.code, EXIT_CODES.ok);
+  const lines = result.stdout.split('\n');
+  const rootIndex = lines.findIndex((line) => line.includes('scan root '));
+  assert.equal(lines[rootIndex + 1], `config ${path.join(cwd, '.sentinelrc.json')}`);
+});
+
+test('the terminal report names an explicit --config file', async (t) => {
+  const root = await makeTree(t, {
+    ...CLEAN_TREE,
+    'custom.json': '{"failOn": "warning"}\n',
+  });
+  const result = await runCli(['scan', '.', '--config', 'custom.json'], root);
+  assert.equal(result.code, EXIT_CODES.ok);
+  const lines = result.stdout.split('\n');
+  const rootIndex = lines.findIndex((line) => line.includes('scan root '));
+  assert.equal(lines[rootIndex + 1], `config ${path.join(root, 'custom.json')}`);
+});
+
+test('the terminal report omits the config line when no config is used', async (t) => {
+  const root = await makeTree(t, CLEAN_TREE);
+  const result = await runCli(['scan', '.'], root);
+  assert.equal(result.code, EXIT_CODES.ok);
+  const lines = result.stdout.split('\n');
+  const rootIndex = lines.findIndex((line) => line.includes('scan root '));
+  assert.equal(lines[rootIndex + 1], '');
+  assert.equal(result.stdout.includes('\nconfig '), false);
+});
+
 test('a missing explicit config is a usage error', async (t) => {
   const root = await makeTree(t, CLEAN_TREE);
   const result = await runCli(['scan', '.', '--config', 'missing.json'], root);
