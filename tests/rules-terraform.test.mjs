@@ -196,18 +196,23 @@ module "m" { acl = "public-read" }
   assert.deepEqual(byRule(result, RULE_ID).map((f) => [f.line, f.column]), [[2, 3], [3, 3], [5, 14]]);
 });
 
-test('stays fast on broken Terraform files', async (t) => {
-  const pieces = [
-    '{', '}', '"${', '"', '/*', '/* x', '<<A\n', '<<A', 'resource "a" ', 'a ', 'acl=', 'acl=(', '{acl=x\n', '"${{', '%{', '\\', '<<-A\nB\n', 'acl="${x}"\n',
-    'acl=[', 'acl=["a",', 'acl=["a"]\n', 'acl=[[', 'acl=[<<A\n', 'acl=-', 'ingress{cidr_blocks=["::/0"]\n',
-  ];
-  const start = performance.now();
-  const result = await scanTree(t, Object.fromEntries(
-    pieces.map((piece, index) => [`f${index}.tf`, piece.repeat(Math.floor(900_000 / piece.length))]),
-  ));
-  assert.ok(!result.diagnostics.some((entry) => entry.code === 'rule-error'));
-  assert.ok(performance.now() - start < 15_000);
-});
+// In groups, so that the limit does not depend on how many pieces and rules there are.
+const BROKEN_PIECES = [
+  '{', '}', '"${', '"', '/*', '/* x', '<<A\n', '<<A', 'resource "a" ', 'a ', 'acl=', 'acl=(', '{acl=x\n', '"${{', '%{', '\\', '<<-A\nB\n', 'acl="${x}"\n',
+  'acl=[', 'acl=["a",', 'acl=["a"]\n', 'acl=[[', 'acl=[<<A\n', 'acl=-', 'ingress{cidr_blocks=["::/0"]\n',
+];
+const GROUP = 7;
+for (let from = 0; from < BROKEN_PIECES.length; from += GROUP) {
+  test(`stays fast on broken Terraform files, from piece ${from + 1}`, async (t) => {
+    const pieces = BROKEN_PIECES.slice(from, from + GROUP);
+    const start = performance.now();
+    const result = await scanTree(t, Object.fromEntries(
+      pieces.map((piece, index) => [`f${index}.tf`, piece.repeat(Math.floor(900_000 / piece.length))]),
+    ));
+    assert.ok(!result.diagnostics.some((entry) => entry.code === 'rule-error'));
+    assert.ok(performance.now() - start < 10_000);
+  });
+}
 
 const EBS_RULE_ID = 'terraform/unencrypted-ebs-volume';
 
