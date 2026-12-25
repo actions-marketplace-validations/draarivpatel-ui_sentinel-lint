@@ -1661,3 +1661,23 @@ test('Compose still checks privileged builds, lifecycle commands and legacy serv
   ].join('\n'));
   assert.deepEqual(byRule(result, 'container/privileged-mode').map((f) => f.line), [3, 5, 9]);
 });
+
+test('Compose checks jobs, containers before the start and watch commands', async (t) => {
+  const container = '{image: "b:1", privileged: true, network_mode: host, volumes: ["/var/run/docker.sock:/s"]}';
+  const result = await composeScan(t, [
+    'services:',
+    '  app:',
+    '    image: alpine:3.20',
+    '    pre_start:',
+    `      - ${container}`,
+    '    develop:',
+    '      watch:',
+    '        - {action: sync+exec, path: ., exec: {command: sh, privileged: true}}',
+    'jobs:',
+    `  setup: ${container}`,
+  ].join('\n'));
+  const lines = (rule) => byRule(result, 'container/' + rule).map((f) => f.line).sort((a, b) => a - b);
+  assert.deepEqual(lines('privileged-mode'), [5, 8, 10]);
+  assert.deepEqual(lines('host-network'), [5, 10]);
+  assert.deepEqual(lines('docker-socket-mount'), [5, 10]);
+});

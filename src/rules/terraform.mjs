@@ -38,6 +38,20 @@ const CODE_RE =
 // The parts of a string: escapes, the start of an interpolation, its end and the end of the line.
 const STRING_RE = /\\[^\n]|\$\$\{|%%\{|[$%]\{|"|\n/g;
 
+/**
+ * True when the literal before `at` settles the whole expression: `false && x` is always false and `true || x`
+ * always true. Only when the rest of the line shows that nothing else takes the result.
+ */
+function decidesAlone(text, at, word, parentheses) {
+  const operator = text.slice(at, at + 2);
+  if (!(word === 'false' && operator === '&&') && !(word === 'true' && operator === '||')) return false;
+  const newline = text.indexOf('\n', at);
+  const rest = text.slice(at + 2, newline === -1 ? undefined : newline);
+  if (rest.includes('?') || (word === 'false' && rest.includes('||'))) return false;
+  if (parentheses === 0) return true;
+  return !/[=!<>]=|&&|\|\|/.test(rest) && rest.split(')').length - rest.split('(').length === parentheses;
+}
+
 /** Where the line stands that ends a heredoc, the one that holds only its name. Its text starts at `start`. */
 function heredocEnd(text, start, name) {
   let from = start;
@@ -129,7 +143,7 @@ function readAssignments(text, names, listNames = names) {
         continue;
       }
       if (match[0] === '\n' && parentheses > 0) continue;
-      if ('=!?<>+-*/%&|.['.includes(match[0][0])) {
+      if ('=!?<>+-*/%&|.['.includes(match[0][0]) && !decidesAlone(text, match.index, literal.word, parentheses)) {
         literal.word = undefined;
         literal.text = undefined;
       }

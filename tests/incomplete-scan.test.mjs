@@ -307,6 +307,16 @@ test('the step summary shows repository text as text', () => {
   assert.equal(row.split('|').length, 6);
 });
 
+test('the step summary keeps baseline entries of an incomplete scan', () => {
+  const baseline = { known: 0, new: 0, stale: [{ file: 'src/app.js', ruleId: 'a/b', count: 1, matched: 0 }] };
+  const scan = { summary: { findings: 0, filesScanned: 1 }, findings: [], baseline };
+  const partial = buildStepSummary({ ...scan, incomplete: [{ code: 'file-limit', message: 'stopped' }] }, { failOn: 'high' }, 2);
+  assert.match(partial, /1 unmatched baseline entry\)/);
+  assert.match(partial, /keep them until a complete scan/);
+  assert.doesNotMatch(partial, /stale/i);
+  assert.match(buildStepSummary({ ...scan, incomplete: [] }, { failOn: 'high' }, 0), /1 stale baseline entry\)[^]*Stale baseline entries:/);
+});
+
 test('a config key cannot write a command into the log', async (t) => {
   const root = await makeTree(t, { ...POLICY, '.sentinelrc.json': '{"a\\n::error::pwned": 1, "plugins": []}' });
   const { stderr } = await cli(['scan', '.'], root);
