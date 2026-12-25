@@ -13,6 +13,9 @@ const PUBLIC_ACL_VALUES = [
   'website',
 ];
 
+const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
+const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
+
 // The parts of Terraform code that matter here, read from left to right.
 const CODE_RE =
   /(?<skip>[^\S\n]+|(?:#|\/\/)[^\n]*)|\/\*|<<-?(?<heredoc>[\p{L}_][\p{L}\p{N}_-]*)[^\n]*|(?<word>[\p{L}\p{N}_][\p{L}\p{N}_-]*)|[=!<>]=|=>|[^]/gu;
@@ -157,4 +160,35 @@ const publicBucketAcl = defineRule({
   },
 });
 
-export const terraformRules = Object.freeze([publicBucketAcl]);
+const unencryptedRdsInstance = defineRule({
+  id: 'terraform/unencrypted-rds-instance',
+  title: 'RDS storage encryption is disabled',
+  category: 'terraform',
+  severity: 'error',
+  cwe: 'CWE-311',
+  docsUrl: DOCS + 'terraformunencrypted-rds-instance',
+  rationale:
+    'RDS instances and clusters with explicit storage encryption disabled store data and snapshots unencrypted at rest. This can expose sensitive data if the underlying storage is accessed without authorization.',
+  fix:
+    'Set storage_encrypted = true and use an encrypted storage key. Encrypt existing storage with a snapshot restore before enabling it again.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { word, block, offset } of readAssignments(ctx.text, RDS_ENCRYPTION_NAMES)) {
+      if (word !== 'false' || block?.type !== 'resource' || !RDS_RESOURCE_TYPES.has(block.labels[0])) {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'RDS resource explicitly disables storage encryption. Set storage_encrypted to true.',
+      });
+    }
+    return findings;
+  },
+});
+
+export const terraformRules = Object.freeze([publicBucketAcl, unencryptedRdsInstance]);

@@ -30,7 +30,7 @@ Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
 also finds committed credentials, such as cloud keys and database passwords. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **73 security rules**, runs offline and has no runtime dependencies.
+It ships **74 security rules**, runs offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -175,6 +175,7 @@ To see findings in the Security tab of your repository, follow the
 | [`supply-chain/pip-http-index-url`](docs/rules.md#supply-chainpip-http-index-url) | warning | pip package index uses plaintext HTTP |
 | [`supply-chain/pip-trusted-host`](docs/rules.md#supply-chainpip-trusted-host) | error | pip `trusted-host` turns off certificate checks for a package host |
 | [`terraform/public-bucket-acl`](docs/rules.md#terraformpublic-bucket-acl) | critical | S3 bucket ACL grants public access or public ACL blocking is disabled |
+| [`terraform/unencrypted-rds-instance`](docs/rules.md#terraformunencrypted-rds-instance) | error | RDS instance or cluster explicitly disables storage encryption |
 
 </details>
 

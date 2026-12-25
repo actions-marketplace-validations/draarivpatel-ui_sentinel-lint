@@ -1860,6 +1860,31 @@ take the same ones. Values that come from a variable or an expression are not
 resolved. Comments and heredoc text are skipped. Findings are capped at 100 per
 file.
 
+## terraform/unencrypted-rds-instance
+
+Severity: `error` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags `aws_db_instance` and `aws_rds_cluster` resources that explicitly set
+`storage_encrypted = false`. Data and snapshots of an unencrypted RDS
+resource are stored without encryption at rest.
+
+```hcl
+# finding
+resource "aws_db_instance" "example" {
+  storage_encrypted = false
+}
+
+# safe
+resource "aws_rds_cluster" "example" {
+  storage_encrypted = true
+}
+```
+
+Set `storage_encrypted = true` and encrypt existing storage with a snapshot
+restore if needed. Values that come from a variable or an expression are not
+resolved. Comments, strings and heredoc text are skipped, and unrelated
+resource blocks stay clean. Findings are capped at 100 per file.
+
 ## Adding a rule
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the contract and

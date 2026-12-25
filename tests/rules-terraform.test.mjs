@@ -196,6 +196,66 @@ module "m" { acl = "public-read" }
   assert.deepEqual(byRule(result, RULE_ID).map((f) => [f.line, f.column]), [[2, 3], [3, 3], [5, 14]]);
 });
 
+const RDS_RULE_ID = 'terraform/unencrypted-rds-instance';
+
+test('detects explicit unencrypted storage on RDS instances and clusters', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_db_instance" "primary" {
+  storage_encrypted = false
+}
+resource "aws_rds_cluster" "analytics" {
+  storage_encrypted = false
+}`,
+  });
+
+  const findings = byRule(result, RDS_RULE_ID);
+
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [[2, 3], [5, 3]]);
+  assert.equal(findings[0].severity, 'error');
+  assert.match(findings[0].message, /storage_encrypted/);
+});
+
+test('does not flag RDS resources with encrypted storage', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_db_instance" "primary" {
+  storage_encrypted = true
+}
+resource "aws_rds_cluster" "analytics" {
+  storage_encrypted = true
+}
+resource "aws_db_instance" "defaulted" {
+  instance_class = "db.t3.micro"
+}`,
+  });
+
+  assert.deepEqual(byRule(result, RDS_RULE_ID), []);
+});
+
+test('ignores unencrypted RDS settings in comments, strings, heredocs and unrelated resources', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_db_instance" "primary" {
+  # storage_encrypted = false
+  /* storage_encrypted = false */
+  description   = "storage_encrypted = false"
+  policy        = <<-EOT
+    storage_encrypted = false
+  EOT
+}
+resource "aws_s3_bucket" "bucket" {
+  storage_encrypted = false
+}
+resource "aws_ebs_volume" "volume" {
+  storage_encrypted = false
+}
+module "rds" {
+  storage_encrypted = false
+}`,
+  });
+
+  assert.deepEqual(byRule(result, RDS_RULE_ID), []);
+});
+
 test('stays fast on broken Terraform files', async (t) => {
   const pieces = [
     '{', '}', '"${', '"', '/*', '/* x', '<<A\n', '<<A', 'resource "a" ', 'a ', 'acl=', 'acl=(', '{acl=x\n', '"${{', '%{', '\\', '<<-A\nB\n', 'acl="${x}"\n',
