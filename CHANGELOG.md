@@ -7,7 +7,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 ### Fixed
 
 - `scan --output` to a path that cannot be written now reports `could not write report file <path>: <code>` and exits 2 instead of an internal error with a stack trace.
-- - `repo/committed-dotenv` no longer reports a dotenv value that is only asterisks or only the letter `x`, such as `*****` or `xxxxxxxx`, or a `sk-` or `sb_publishable_` key prefix followed by `...`, such as `sk-...`. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#171](https://github.com/draarivpatel-ui/sentinel-lint/pull/171).
+- `repo/committed-dotenv` no longer reports a dotenv value that is only asterisks or only the letter `x`, such as `*****` or `xxxxxxxx`, or a `sk-` or `sb_publishable_` key prefix followed by `...`, such as `sk-...`. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#171](https://github.com/draarivpatel-ui/sentinel-lint/pull/171).
 - `repo/hardcoded-token` no longer reports a PEM private key header that no key can follow, such as one quoted in documentation or in a regular expression, when no key-like text comes after it and the file has no END marker and no text as long as a key. A key after the header is still reported, also when it is joined from strings or written as an array of lines. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#172](https://github.com/draarivpatel-ui/sentinel-lint/pull/172).
 
 ## [0.12.1] - 2026-12-25
