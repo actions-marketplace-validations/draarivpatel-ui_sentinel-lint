@@ -797,9 +797,33 @@ test('a literal that decides a whole condition is the assigned value', async (t)
   assert.deepEqual(byRule(fixed, 'terraform/rds-publicly-accessible').map((f) => f.line), [2, 6]);
   assert.deepEqual(byRule(fixed, 'terraform/unencrypted-rds-instance').map((f) => f.line), [3, 7]);
 
-  const open = await scanTree(t, {
-    'main.tf': database('true || var.a ? var.b : false', 'false && var.a || var.b') + database('(true || var.a) == var.b', '(false && var.a) || var.b'),
-  });
-  assert.deepEqual(byRule(open, 'terraform/rds-publicly-accessible'), []);
-  assert.deepEqual(byRule(open, 'terraform/unencrypted-rds-instance'), []);
+  const settled = [
+    ['true || var.e == "a?b"', 'false && var.x # enable later?'],
+    ['(true || var.e == "x")', 'false && (var.a || var.b)'],
+    ['true || var.a && "${var.b ? "}" : ")"}" == ""', '(false && var.a && var.b)'],
+    ['(true || var.a) || var.b', '((false && var.a) && var.b) // var.c || var.d'],
+    ['true || contains(["?"], var.a) /* ? */', '(false &&\n    var.a)'],
+  ];
+  for (const [expose, encrypt] of settled) {
+    const result = await scanTree(t, { 'main.tf': database(expose, encrypt) });
+    assert.equal(byRule(result, 'terraform/rds-publicly-accessible').length, 1, expose);
+    assert.equal(byRule(result, 'terraform/unencrypted-rds-instance').length, 1, encrypt);
+  }
+
+  const open = [
+    ['true || var.a ? var.b : false', 'false && var.a || var.b'],
+    ['(true || var.a) == var.b', '(false && var.a) || var.b'],
+    ['(true || var.a) && var.b', '(false && var.a\n  ) ? true : var.b'],
+  ];
+  for (const [expose, encrypt] of open) {
+    const result = await scanTree(t, { 'main.tf': database(expose, encrypt) });
+    assert.deepEqual(byRule(result, 'terraform/rds-publicly-accessible'), [], expose);
+    assert.deepEqual(byRule(result, 'terraform/unencrypted-rds-instance'), [], encrypt);
+  }
+});
+
+test('many unfinished Terraform conditions are read quickly', async (t) => {
+  const start = performance.now();
+  await scanTree(t, { 'main.tf': `resource "aws_db_instance" "db" {\n${'  publicly_accessible = (true || (\n'.repeat(20000)}` });
+  assert.ok(performance.now() - start < 5000);
 });

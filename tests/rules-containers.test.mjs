@@ -1662,6 +1662,12 @@ test('Compose still checks privileged builds, lifecycle commands and legacy serv
   assert.deepEqual(byRule(result, 'container/privileged-mode').map((f) => f.line), [3, 5, 9]);
 });
 
+test('a legacy Compose service named jobs does not hide the others', async (t) => {
+  const result = await composeScan(t, 'web: {image: "b:1", privileged: true, network_mode: host}\njobs: {image: worker, privileged: true}\n');
+  assert.deepEqual(byRule(result, 'container/privileged-mode').map((f) => f.line), [1, 2]);
+  assert.deepEqual(byRule(result, 'container/host-network').map((f) => f.line), [1]);
+});
+
 test('Compose checks jobs, containers before the start and watch commands', async (t) => {
   const container = '{image: "b:1", privileged: true, network_mode: host, volumes: ["/var/run/docker.sock:/s"]}';
   const result = await composeScan(t, [
