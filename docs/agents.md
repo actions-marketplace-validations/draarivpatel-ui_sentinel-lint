@@ -32,8 +32,8 @@ the Model Context Protocol with hard rules instead:
 - `sentinel-ignore` comments in the project still hide findings, and the answer
   says how many
 - every tool is read only; `preview_fix` prints the diff `--fix` would make
-  and never writes. The diff is printed as it is, so a secret on a changed
-  line is inside it
+  and never writes. A secret on a changed line is inside the diff. Characters
+  that a person cannot see are written out as `\u{200b}`
 - paths cannot leave the server root, also not through symbolic links
 - tool arguments are validated exactly, and an answer larger than 256 KiB is
   an explicit error instead of a silent cut

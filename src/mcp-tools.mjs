@@ -16,6 +16,11 @@ import { loadBuiltinRules } from './rules/index.mjs';
 import { singleLine } from './text.mjs';
 import { VERSION } from './version.mjs';
 
+/** Characters that a person does not see, but an agent reads, written out. */
+function showHidden(value) {
+  return value.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, (char) => `\\u{${char.codePointAt(0).toString(16)}}`);
+}
+
 /** Longest text one tool answer may carry; larger output is an explicit error. */
 const MAX_TOOL_TEXT = 256 * 1024;
 const MAX_CONFIG_BYTES = 1024 * 1024;
@@ -274,7 +279,7 @@ async function scanInside(root, args) {
   const { config, notes } = await safeConfig(folder);
   const threshold = args.severity ?? config.failOn ?? DEFAULT_CONFIG.failOn;
   notes.unshift(`fail threshold: ${threshold}`);
-  let result = await scan({ root: target, config, rules: loadBuiltinRules() });
+  let result = await scan({ root: target, config, rules: loadBuiltinRules(), pinned: true });
   if (args.changedOnly === true) {
     const { commit, files } = await changedSince(target, args.since ?? 'HEAD');
     result = filterChanged(result, files);
@@ -321,14 +326,14 @@ export async function callTool(root, name, args) {
         parts.push(`${result.summary.suppressed} finding(s) left out because of sentinel-ignore comments in the scanned files`);
       }
       if (plan.skipped.length > 0) parts.push(`${plan.skipped.length} finding(s) cannot be fixed automatically`);
-      parts.push(diff.length > 0 ? diff : 'no automatically fixable findings');
+      parts.push(diff.length > 0 ? showHidden(diff) : 'no automatically fixable findings');
       return text(capText(parts.join('\n')));
     }
     throw new ToolArgumentsError(`unknown tool "${name}"`);
   } catch (error) {
     if (error instanceof ToolArgumentsError) throw error;
     // Tool execution failures are content, never a stack trace.
-    const detail = singleLine(error && error.message ? error.message : error).slice(0, 500);
+    const detail = singleLine(error && error.message ? error.message : error).replaceAll(root, '<server root>').slice(0, 500);
     const closest = (error?.suggestions ?? []).length > 0 ? `; closest known ids: ${error.suggestions.join(', ')}` : '';
     return text(`error: ${detail}${closest}`, true);
   }

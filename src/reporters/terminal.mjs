@@ -177,7 +177,7 @@ export function formatTerminal(result, options = {}) {
     summaryParts.push(`${result.summary.suppressed} suppressed`);
   }
   if (result.summary.omittedUnchanged !== undefined) {
-    summaryParts.push(`${result.summary.omittedUnchanged} in unchanged files not shown`);
+    summaryParts.push(`${result.summary.omittedUnchanged} in unchanged or ignored files not shown`);
   }
   out.push(summaryParts.join(', '));
 

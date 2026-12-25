@@ -532,7 +532,7 @@ async function commandScan(options, io) {
   }
 
   if (fixDiff !== null && result.summary.omittedUnchanged !== undefined) {
-    write(io.stderr, `sentinel-lint: ${result.summary.omittedUnchanged} findings in unchanged files are not reported because --changed is active\n`);
+    write(io.stderr, `sentinel-lint: ${result.summary.omittedUnchanged} findings in files that are unchanged or that git ignores are not reported because --changed is active\n`);
   }
 
   if (writeBaselinePath !== null) {

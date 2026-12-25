@@ -7,9 +7,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { readFile, symlink, writeFile } from 'node:fs/promises';
+import { readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { scan } from '../src/engine.mjs';
 import { CLEAN_TREE, makeTempDir, makeTree } from './helpers.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/sentinel-lint.mjs', import.meta.url));
@@ -51,14 +52,14 @@ const LEGACY_INIT = JSON.stringify({
   params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
 });
 const INITIALIZED = '{"jsonrpc":"2.0","method":"notifications/initialized"}';
-const MODERN_META = '"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}';
+const MODERN_META = '"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}';
 
 function modernCall(id, name, args = {}) {
   return JSON.stringify({
     jsonrpc: '2.0',
     id,
     method: 'tools/call',
-    params: { name, arguments: args, _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } },
+    params: { name, arguments: args, _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} } },
   });
 }
 
@@ -139,8 +140,8 @@ test('tools/list names the four read only tools with annotations', async (t) => 
 test('modern stateless requests need no handshake and carry resultType complete', async (t) => {
   const root = await makeTempDir(t);
   const session = await mcpSession(root, [
-    JSON.stringify({ jsonrpc: '2.0', id: 'd', method: 'server/discover', params: { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } } }),
-    JSON.stringify({ jsonrpc: '2.0', id: 'l', method: 'tools/list', params: { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' } } }),
+    JSON.stringify({ jsonrpc: '2.0', id: 'd', method: 'server/discover', params: { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} } } }),
+    JSON.stringify({ jsonrpc: '2.0', id: 'l', method: 'tools/list', params: { _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} } } }),
   ]);
   const discover = session.messages[0].result;
   assert.equal(discover.resultType, 'complete');
@@ -225,7 +226,7 @@ test('array or null params are invalid params errors', async (t) => {
 test('null tool arguments count as no arguments and fail validation cleanly', async (t) => {
   const root = await makeTempDir(t);
   const session = await mcpSession(root, [
-    '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"scan","arguments":null,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}',
+    '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"scan","arguments":null,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}',
   ]);
   // null is not an object, so validation rejects it as invalid params.
   assert.equal(session.messages[0].error.code, -32602);
@@ -277,7 +278,7 @@ test('invalid tool arguments are invalid params errors', async (t) => {
     modernCall(2, 'scan', { severity: 'fatal' }),
     modernCall(3, 'scan', { nope: true }),
     modernCall(4, 'explain_rule', {}),
-    '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"no-such-tool","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}',
+    '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"no-such-tool","arguments":{},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}',
   ]);
   for (const message of session.messages) assert.equal(message.error.code, -32602, JSON.stringify(message));
 });
@@ -430,6 +431,60 @@ test('ignore comments are named in the scan and in the preview', async (t) => {
   const root = await makeTree(t, { ...CLEAN_TREE, 'src/app.js': '// sentinel-ignore-file\neval(input);\n' });
   const session = await mcpSession(root, [modernCall(1, 'scan'), modernCall(2, 'preview_fix')]);
   for (const message of session.messages) assert.match(message.result.content[0].text, /1 finding.* because of sentinel-ignore comments/);
+});
+
+test('a stateless request without the client capabilities is refused', async (t) => {
+  const root = await makeTempDir(t);
+  const session = await mcpSession(root, [
+    '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}',
+  ]);
+  assert.equal(session.messages[0].error.code, -32602);
+  assert.match(session.messages[0].error.message, /clientCapabilities/);
+});
+
+test('a client that stops reading ends the server without an error', { skip: process.platform === 'win32' }, async (t) => {
+  const root = await makeTree(t, CLEAN_TREE);
+  const child = spawn(process.execPath, [BIN, 'mcp', root], { stdio: ['pipe', 'pipe', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => { stderr += chunk; });
+  child.stdin.on('error', () => {});
+  child.stdout.destroy();
+  for (let id = 0; id < 5; id += 1) child.stdin.write(`${modernCall(id, 'list_rules')}\n`);
+  const code = await new Promise((resolve) => child.on('close', resolve));
+  assert.equal(stderr, '');
+  assert.equal(code, 0);
+});
+
+test('the preview writes out characters that a person cannot see', async (t) => {
+  const workflow = [
+    'name: ci',
+    'on: pull_request_target',
+    'jobs:',
+    '  test:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - run: echo "${{ github.event.pull_request.title }}" # zero\u200bwidth \u{e0001}tag',
+    '',
+  ].join('\n');
+  const root = await makeTree(t, { ...CLEAN_TREE, '.github/workflows/ci.yml': workflow });
+  const session = await mcpSession(root, [modernCall(1, 'preview_fix')]);
+  const text = session.messages[0].result.content[0].text;
+  assert.match(text, /zero\\u\{200b\}width \\u\{e0001\}tag/);
+  assert.doesNotMatch(text, /[\u200b\u{e0001}]/u);
+});
+
+test('a file over the size limit is counted in the answer', async (t) => {
+  const root = await makeTree(t, { ...CLEAN_TREE, 'src/large.js': `eval(input);\n${' '.repeat(1100000)}` });
+  const session = await mcpSession(root, [modernCall(1, 'scan')]);
+  assert.match(session.messages[0].result.content[0].text, /1 file over the size limit \(maxFileSize\) not read/);
+});
+
+test('a pinned scan refuses a path that leads elsewhere', async (t) => {
+  const outside = await realpath(await makeTree(t, { 'src/app.js': 'eval(input);\n' }));
+  const root = await realpath(await makeTree(t, CLEAN_TREE));
+  await symlink(outside, path.join(root, 'link'), 'junction');
+  await assert.rejects(scan({ root: path.join(root, 'link'), pinned: true }), /changed while it was checked/);
+  assert.equal((await scan({ root: outside, pinned: true })).summary.filesScanned, 1);
 });
 
 test('explain_rule names the closest rules for an unknown id', async (t) => {

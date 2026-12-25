@@ -304,7 +304,7 @@ test('--changed reports only findings in files changed against HEAD', async (t) 
   assert.match(result.stdout, /src\/other\.js:1/);
   assert.doesNotMatch(result.stdout, /src\/app\.js:1/);
   assert.doesNotMatch(result.stdout, /workflows\/ci\.yml:10/);
-  assert.match(result.stdout, /2 findings in unchanged files are not shown/);
+  assert.match(result.stdout, /2 findings in files that are unchanged or that git ignores are not shown/);
   // The command to check again names the commit, not HEAD, which moves.
   assert.match(result.stdout, /--changed=[0-9a-f]{40}/);
 });
@@ -620,7 +620,7 @@ test('the sarif report carries omittedUnchanged in the run properties', () => {
 test('the terminal summary names the omitted findings', () => {
   const filtered = filterChanged(makeResult(), new Set());
   const report = formatTerminal(filtered);
-  assert.match(report, /1 in unchanged files not shown/);
+  assert.match(report, /1 in unchanged or ignored files not shown/);
 });
 
 test('a zero omission count is still shown when --changed is active', async (t) => {
@@ -634,9 +634,9 @@ test('a zero omission count is still shown when --changed is active', async (t) 
   await git(root, ['commit', '-qm', 'init']);
   const result = await runCli(['scan', root, '--format', 'agent', '--changed'], root);
   assert.equal(result.code, EXIT_CODES.ok);
-  assert.match(result.stdout, /0 findings in unchanged files are not shown/);
+  assert.match(result.stdout, /0 findings in files that are unchanged or that git ignores are not shown/);
   const terminal = formatTerminal(filterChanged(makeResult({ findings: [] }), new Set()));
-  assert.match(terminal, /0 in unchanged files not shown/);
+  assert.match(terminal, /0 in unchanged or ignored files not shown/);
 });
 
 test('an empty message falls back to a visible placeholder', () => {
@@ -661,5 +661,5 @@ test('--fix-dry-run with --changed notes the omission on stderr', async (t) => {
   // workflow is committed, so modify the workflow to mark it changed.
   await appendFile(path.join(root, '.github', 'workflows', 'ci.yml'), '\n');
   const result = await runCli(['scan', root, '--fix-dry-run', '--changed'], root);
-  assert.match(result.stderr, /unchanged files/);
+  assert.match(result.stderr, /files that are unchanged or that git ignores/);
 });

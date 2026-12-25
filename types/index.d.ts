@@ -257,6 +257,8 @@ export interface ScanOptions {
   root?: string;
   config?: Partial<SentinelConfig>;
   rules?: readonly Rule[];
+  /** The root is a checked real path. It is refused when a link leads elsewhere by now. */
+  pinned?: boolean;
 }
 
 export interface FixedFinding {

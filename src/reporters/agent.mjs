@@ -134,7 +134,13 @@ export function formatAgent(result, options = {}) {
     const omittedCount = result.summary.omittedUnchanged;
     const wide = result.summary.omittedRepository ?? 0;
     out.push('');
-    out.push(`${omittedCount} ${plural(omittedCount, 'finding')} in unchanged files are not shown because --changed is active${omittedCount === 0 ? '' : '; they still exist'}.${wide === 0 ? '' : ` ${wide} of them ${wide === 1 ? 'is' : 'are'} about the whole repository, not about one file.`}`);
+    out.push(`${omittedCount} ${plural(omittedCount, 'finding')} in files that are unchanged or that git ignores are not shown because --changed is active${omittedCount === 0 ? '' : '; they still exist'}.${wide === 0 ? '' : ` ${wide} of them ${wide === 1 ? 'is' : 'are'} about the whole repository, not about one file.`}`);
+  }
+
+  const large = result.stats?.tooLargeSkipped ?? 0;
+  if (large > 0) {
+    out.push('');
+    out.push(`${large} ${plural(large, 'file')} over the size limit (maxFileSize) not read.`);
   }
 
   if (result.summary.suppressed > 0) {

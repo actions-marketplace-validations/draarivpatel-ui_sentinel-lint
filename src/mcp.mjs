@@ -18,6 +18,7 @@ const LIST_TTL_MS = 5 * 60 * 1000;
 const LEGACY_VERSIONS = Object.freeze(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']);
 const MODERN_VERSION = '2026-07-28';
 const META_KEY = 'io.modelcontextprotocol/protocolVersion';
+const CAPABILITIES_KEY = 'io.modelcontextprotocol/clientCapabilities';
 
 const PARSE_ERROR = -32700;
 const INVALID_REQUEST = -32600;
@@ -103,6 +104,18 @@ async function* frames(input) {
   } else if (pendingBytes > 0) yield Buffer.concat(pending).toString('utf8');
 }
 
+/** The same frames until the client has gone, when the input is cut off. */
+async function* openFrames(input, isClosed) {
+  try {
+    for await (const frame of frames(input)) {
+      if (isClosed()) return;
+      yield frame;
+    }
+  } catch (error) {
+    if (!isClosed()) throw error;
+  }
+}
+
 /**
  * Serve MCP requests until the input stream ends.
  *
@@ -115,8 +128,20 @@ async function* frames(input) {
 export async function serveMcp({ root, input, output }) {
   let initialized = false;
 
+  // A client that stops reading has gone away. That ends the server, it is no error.
+  let closed = false;
+  output.on('error', () => {
+    closed = true;
+    input.destroy();
+  });
+
   async function send(text) {
-    if (!output.write(`${text}\n`)) await once(output, 'drain');
+    if (closed || output.write(`${text}\n`)) return;
+    try {
+      await once(output, 'drain');
+    } catch {
+      closed = true;
+    }
   }
 
   const supported = [MODERN_VERSION, ...LEGACY_VERSIONS];
@@ -158,6 +183,9 @@ export async function serveMcp({ root, input, output }) {
           requested: requestedVersion,
           supported,
         });
+      }
+      if (!isPlainObject(meta[CAPABILITIES_KEY])) {
+        return errorMessage(id, INVALID_PARAMS, `params._meta needs "${CAPABILITIES_KEY}"`);
       }
       modern = true;
     }
@@ -221,7 +249,7 @@ export async function serveMcp({ root, input, output }) {
     return errorMessage(id, METHOD_NOT_FOUND, `unknown method "${message.method}"`);
   }
 
-  for await (const frame of frames(input)) {
+  for await (const frame of openFrames(input, () => closed)) {
     // The null sentinel marks a dropped oversized frame: exactly one error,
     // then the stream goes on at the next newline.
     if (frame === null) {
