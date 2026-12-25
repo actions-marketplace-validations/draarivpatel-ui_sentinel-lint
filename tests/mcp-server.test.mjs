@@ -409,6 +409,35 @@ test('preview_fix returns the same diff as the CLI and writes nothing', async (t
   assert.equal(after, before);
 });
 
+test('changedOnly names the commit, and since keeps committed work in the report', async (t) => {
+  const { root, git } = await makeGitRepo(t, { 'src/app.js': 'eval(input);\n' });
+  await writeFile(path.join(root, 'src', 'other.js'), 'eval(more);\n');
+  const ask = async (args) => {
+    const session = await mcpSession(root, [modernCall(1, 'scan', { changedOnly: true, ...args })]);
+    return session.messages[0].result?.content[0].text ?? session.messages[0].error.message;
+  };
+  const commit = (await ask({})).match(/changed against commit ([0-9a-f]{40})/)[1];
+  git(['add', '-A']);
+  git(['commit', '-qm', 'not fixed']);
+  assert.doesNotMatch(await ask({}), /src\/other\.js/);
+  assert.match(await ask({ since: commit }), /src\/other\.js/);
+  assert.match(await ask({ since: '--output=x' }), /must not start with/);
+  assert.match(await ask({ since: '' }), /non-empty string/);
+  assert.match(await ask({ since: commit, changedOnly: false }), /needs "changedOnly"/);
+});
+
+test('ignore comments are named in the scan and in the preview', async (t) => {
+  const root = await makeTree(t, { ...CLEAN_TREE, 'src/app.js': '// sentinel-ignore-file\neval(input);\n' });
+  const session = await mcpSession(root, [modernCall(1, 'scan'), modernCall(2, 'preview_fix')]);
+  for (const message of session.messages) assert.match(message.result.content[0].text, /1 finding.* because of sentinel-ignore comments/);
+});
+
+test('explain_rule names the closest rules for an unknown id', async (t) => {
+  const root = await makeTree(t, CLEAN_TREE);
+  const session = await mcpSession(root, [modernCall(1, 'explain_rule', { ruleId: 'actions/script-injections' })]);
+  assert.match(session.messages[0].result.content[0].text, /closest known ids: actions\/script-injection,/);
+});
+
 test('changedOnly uses git and a hostile fsmonitor never runs', async (t) => {
   const { root, git } = await makeGitRepo(t, { 'src/app.js': 'eval(input);\n' });
   const marker = path.join(root, 'fsmonitor-was-here');

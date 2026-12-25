@@ -28,7 +28,9 @@ the Model Context Protocol with hard rules instead:
   says so
 - the project's `.sentinelrc.json` is still applied, but every way it narrows
   the scan (rules switched off, changed severities, exclusions, trust entries)
-  is named in the answer, so a silent pass cannot fool the agent
+  is named in the answer
+- `sentinel-ignore` comments in the project still hide findings, and the answer
+  says how many
 - every tool is read only; `preview_fix` prints the diff `--fix` would make
   and never writes. The diff is printed as it is, so a secret on a changed
   line is inside it
@@ -50,8 +52,11 @@ and the modern stateless version 2026-07-28, selected per request through
 <https://modelcontextprotocol.io/specification/2026-07-28/basic/lifecycle> and
 <https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle>.
 
-The tools are `scan` (path, changedOnly, severity), `explain_rule`,
-`list_rules` and `preview_fix`. All are marked read only in their annotations.
+The tools are `scan` (path, changedOnly, since, severity), `explain_rule`,
+`list_rules` and `preview_fix` (path, changedOnly, since). All are marked read only in their annotations.
+With `changedOnly` the answer names the commit it compared with. An agent that
+commits before it scans again passes that id as `since`, so that findings it
+has just committed are still reported.
 
 ### Claude Code
 

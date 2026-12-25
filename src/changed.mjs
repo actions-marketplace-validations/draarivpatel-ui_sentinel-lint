@@ -7,14 +7,17 @@
  */
 
 import { execFile } from 'node:child_process';
-import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { reportFolder } from './walk.mjs';
 
 const execFileAsync = promisify(execFile);
 
 const GIT_TIMEOUT_MS = 30000;
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+// Git for Windows reads this name as its null device, but fails on the device
+// path that os.devNull gives there.
+const NO_FILE = '/dev/null';
 const HEX_OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** Arguments pinned before every git command, so a hostile config cannot win. */
@@ -22,9 +25,13 @@ const GIT_PINNED = Object.freeze([
   '-c',
   'core.fsmonitor=false',
   '-c',
-  `core.hooksPath=${os.devNull}`,
+  `core.hooksPath=${NO_FILE}`,
   '-c',
   'core.untrackedCache=false',
+  '-c',
+  'core.checkStat=default',
+  '-c',
+  'core.trustctime=true',
 ]);
 
 export class ChangedError extends Error {
@@ -51,7 +58,7 @@ function gitFailure(error, ref) {
  * @returns {Promise<string>} stdout, or null when git exits with code 1 and
  *   `allowExitOne` is set (the config query uses 1 for "no match").
  */
-async function git(cwd, args, { allowExitOne = false } = {}) {
+async function git(cwd, args, { allowExitOne = false, userConfig = false } = {}) {
   // Windows looks for a program in the working directory before PATH, so git is
   // never started inside the scanned repository, which could hold a git.exe.
   try {
@@ -67,9 +74,10 @@ async function git(cwd, args, { allowExitOne = false } = {}) {
         // Neither the user's nor the system wide git config may change what
         // these commands do: a system Git LFS install otherwise rewrites the
         // diff or runs commands of its own.
-        GIT_CONFIG_GLOBAL: os.devNull,
-        GIT_CONFIG_NOSYSTEM: '1',
+        ...(userConfig ? {} : { GIT_CONFIG_GLOBAL: NO_FILE, GIT_CONFIG_NOSYSTEM: '1' }),
         GIT_OPTIONAL_LOCKS: '0',
+        // The messages below are matched in English.
+        LC_ALL: 'C',
         GIT_ALLOW_PROTOCOL: '',
       },
     });
@@ -78,6 +86,26 @@ async function git(cwd, args, { allowExitOne = false } = {}) {
     if (allowExitOne && error.code === 1) return null;
     throw error;
   }
+}
+
+/**
+ * The folders of other owners that the user told git to trust. Git reads this
+ * setting only from the user's and the system's config, never from the
+ * repository, and those two are not read otherwise.
+ */
+async function trustedFolders() {
+  const pinned = [];
+  for (const scope of ['--system', '--global']) {
+    let output;
+    try {
+      output = await git(path.dirname(process.execPath), ['config', scope, '-z', '--get-all', 'safe.directory'], { allowExitOne: true, userConfig: true });
+    } catch {
+      continue;
+    }
+    // An empty value resets the list, so the order is kept and empty ones stay.
+    for (const value of (output ?? '').split('\0').slice(0, -1)) pinned.push('-c', `safe.directory=${value}`);
+  }
+  return pinned;
 }
 
 function parseNullSeparated(output) {
@@ -90,16 +118,30 @@ function parseNullSeparated(output) {
 
 /**
  * Files changed against `ref`, plus staged and untracked files, as a Set of
- * POSIX style paths relative to `cwd`.
+ * paths in the form scan() reports them for the same target. A folder that is
+ * a repository of its own is one entry that ends with a slash.
  *
- * @param {string} cwd Directory inside the working tree git runs in.
+ * @param {string} target Folder or file that is scanned.
  * @param {string} [ref] Revision to compare with, default HEAD.
  * @returns {Promise<Set<string>>}
+ * @throws {ChangedError} See changedSince().
+ */
+export async function changedFiles(target, ref = 'HEAD') {
+  return (await changedSince(target, ref)).files;
+}
+
+/**
+ * The same files together with the id of the commit `ref` stood for, so a
+ * later scan can compare with that commit after HEAD has moved.
+ *
+ * @param {string} target
+ * @param {string} [ref]
+ * @returns {Promise<{commit: string, files: Set<string>}>}
  * @throws {ChangedError} When the ref is invalid, git is missing, this is not
  *   a repository, or the repository configures a filter command that running
  *   the diff could execute.
  */
-export async function changedFiles(cwd, ref = 'HEAD') {
+export async function changedSince(target, ref = 'HEAD') {
   if (typeof ref !== 'string' || ref.length === 0) {
     throw new ChangedError('--changed needs a non-empty revision, for example --changed=HEAD or --changed=main');
   }
@@ -107,17 +149,29 @@ export async function changedFiles(cwd, ref = 'HEAD') {
     throw new ChangedError(`refusing revision "${ref}": a revision must not start with "-"`);
   }
 
+  const cwd = await reportFolder(target);
+  const resolve = ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`];
+  let pinned = [];
   let oid;
   try {
-    oid = (await git(cwd, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`])).trim();
+    try {
+      oid = (await git(cwd, resolve)).trim();
+    } catch (error) {
+      if (!/dubious ownership/i.test(error.stderr ?? '')) throw error;
+      pinned = await trustedFolders();
+      if (pinned.length === 0) throw error;
+      oid = (await git(cwd, [...pinned, ...resolve])).trim();
+    }
   } catch (error) {
-    if (error instanceof ChangedError) throw error;
     if (error.code === 'ENOENT') throw new ChangedError('--changed needs git, but no git executable was found');
     const stderr = typeof error.stderr === 'string' ? error.stderr : '';
     if (/not a git repository/i.test(stderr)) {
       throw new ChangedError('--changed needs a git repository, and this path is not inside one');
     }
-    throw new ChangedError(`revision "${ref}" does not name a commit`);
+    if (/needed a single revision|expected commit type|unknown revision|bad revision/i.test(stderr)) {
+      throw new ChangedError(`revision "${ref}" does not name a commit`);
+    }
+    throw gitFailure(error, ref);
   }
   if (!HEX_OID.test(oid)) {
     throw new ChangedError(`revision "${ref}" did not resolve to a commit id`);
@@ -128,7 +182,7 @@ export async function changedFiles(cwd, ref = 'HEAD') {
   // execute one; refuse instead of hoping no code path reaches it.
   let filterConfig;
   try {
-    filterConfig = await git(cwd, ['config', '--name-only', '--get-regexp', '^filter[.]'], { allowExitOne: true });
+    filterConfig = await git(cwd, [...pinned, 'config', '--name-only', '--get-regexp', '^filter[.]'], { allowExitOne: true });
   } catch (error) {
     throw gitFailure(error, ref);
   }
@@ -143,14 +197,24 @@ export async function changedFiles(cwd, ref = 'HEAD') {
   }
 
   const common = ['--relative', '--no-ext-diff', '--no-textconv', '--no-renames', '--ignore-submodules=all'];
+  let insideTree;
   let unstaged;
   let staged;
   let untracked;
+  let tracked;
   try {
-    unstaged = await git(cwd, ['diff', ...common, '--name-only', '-z', oid, '--', '.']);
-    staged = await git(cwd, ['diff', '--cached', ...common, '--name-only', '-z', oid, '--', '.']);
-    untracked = await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z', '--', '.']);
+    insideTree = (await git(cwd, [...pinned, 'rev-parse', '--is-inside-work-tree'])).trim();
+    // core.worktree and core.bare in the repository config can point git at
+    // other files than the ones that are scanned.
+    if (insideTree !== 'true') {
+      throw new ChangedError('refusing to diff in this repository: its git config names another working tree than the scanned folder');
+    }
+    unstaged = await git(cwd, [...pinned, 'diff', ...common, '--name-only', '-z', oid, '--', '.']);
+    staged = await git(cwd, [...pinned, 'diff', '--cached', ...common, '--name-only', '-z', oid, '--', '.']);
+    untracked = await git(cwd, [...pinned, 'ls-files', '--others', '--exclude-standard', '-z', '--', '.']);
+    tracked = await git(cwd, [...pinned, 'ls-files', '-v', '-z', '--', '.']);
   } catch (error) {
+    if (error instanceof ChangedError) throw error;
     throw gitFailure(error, ref);
   }
 
@@ -158,7 +222,12 @@ export async function changedFiles(cwd, ref = 'HEAD') {
   for (const output of [unstaged, staged, untracked]) {
     for (const file of parseNullSeparated(output)) files.add(file);
   }
-  return files;
+  // Files marked assume-unchanged (a lowercase tag) or skip-worktree (S) are
+  // never compared by git, so they count as changed.
+  for (const entry of parseNullSeparated(tracked)) {
+    if (/^[a-zS] /.test(entry)) files.add(entry.slice(2));
+  }
+  return { commit: oid, files };
 }
 
 /**
@@ -171,13 +240,18 @@ export async function changedFiles(cwd, ref = 'HEAD') {
  * @returns {object}
  */
 export function filterChanged(result, paths) {
-  const hits = (file) => typeof file === 'string' && paths.has(file);
+  const folders = [...paths].filter((entry) => entry.endsWith('/'));
+  const hits = (file) => typeof file === 'string' && (paths.has(file) || folders.some((folder) => file.startsWith(folder)));
   const kept = [];
   let omitted = 0;
+  let omittedRepository = 0;
   for (const finding of result.findings) {
     const inChanged = hits(finding.file) || (finding.related ?? []).some((entry) => hits(entry.file));
     if (inChanged) kept.push(finding);
-    else omitted += 1;
+    else {
+      omitted += 1;
+      if (typeof finding.file !== 'string') omittedRepository += 1;
+    }
   }
 
   const bySeverity = {};
@@ -192,6 +266,7 @@ export function filterChanged(result, paths) {
       findings: kept.length,
       bySeverity,
       omittedUnchanged: omitted,
+      omittedRepository,
     },
   };
 

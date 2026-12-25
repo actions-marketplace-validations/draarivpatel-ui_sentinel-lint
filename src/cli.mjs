@@ -15,7 +15,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { applyBaseline, BaselineError, formatBaseline, loadBaseline } from './baseline.mjs';
-import { changedFiles, ChangedError, filterChanged } from './changed.mjs';
+import { ChangedError, changedSince, filterChanged } from './changed.mjs';
 import { explainRule, ExplainError } from './explain.mjs';
 import { serveMcp } from './mcp.mjs';
 import { ConfigError, CONFIG_FILE, DEFAULT_CONFIG, loadConfig } from './config.mjs';
@@ -446,8 +446,9 @@ async function commandScan(options, io) {
   // Resolve the changed file list before any plugin module is loaded: a
   // failure here must not run code the repository or its config named.
   let changedPaths = null;
+  let changedCommit = null;
   if (options.changed !== null) {
-    changedPaths = await changedFiles(scanFolder, options.changed);
+    ({ commit: changedCommit, files: changedPaths } = await changedSince(target, options.changed));
   }
 
   const rules = await loadRulesForScan(configResult, options.plugins);
@@ -491,7 +492,8 @@ async function commandScan(options, io) {
     failOn: threshold,
     recheck: {
       target: options.target ?? '.',
-      ...(options.changed === null ? {} : { changed: options.changed }),
+      // The commit id, because HEAD moves when the work is committed.
+      ...(changedCommit === null ? {} : { changed: changedCommit }),
       failOn: threshold,
       include: options.include,
       exclude: options.exclude,

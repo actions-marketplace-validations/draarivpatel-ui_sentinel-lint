@@ -232,6 +232,8 @@ export interface ScanSummary {
   durationMs: number;
   /** Present only with --changed: findings left out because their files did not change. */
   omittedUnchanged?: number;
+  /** How many of those are about the whole repository, not about one file. */
+  omittedRepository?: number;
 }
 
 export interface ScanResult {
@@ -510,7 +512,7 @@ export declare class ChangedError extends Error {
   name: 'ChangedError';
 }
 
-export declare function changedFiles(cwd: string, ref?: string): Promise<Set<string>>;
+export declare function changedFiles(target: string, ref?: string): Promise<Set<string>>;
 export declare function filterChanged(result: ScanResult, paths: Set<string>): ScanResult;
 
 export declare class ExplainError extends Error {

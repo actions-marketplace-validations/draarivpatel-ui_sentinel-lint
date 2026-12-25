@@ -6,7 +6,7 @@
 
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { changedFiles, filterChanged } from './changed.mjs';
+import { changedSince, filterChanged } from './changed.mjs';
 import { CONFIG_FILE, DEFAULT_CONFIG, validateConfig } from './config.mjs';
 import { scan } from './engine.mjs';
 import { explainRule } from './explain.mjs';
@@ -27,6 +27,11 @@ const ANNOTATIONS = Object.freeze({
   openWorldHint: false,
 });
 
+const SINCE = Object.freeze({
+  type: 'string',
+  description: 'With changedOnly: compare with this revision instead of HEAD. Pass the commit id an earlier answer named, so that work committed since then is still reported',
+});
+
 export const TOOLS = Object.freeze([
   {
     name: 'scan',
@@ -40,6 +45,7 @@ export const TOOLS = Object.freeze([
           type: 'boolean',
           description: 'Report only findings in files changed against HEAD, plus staged and untracked files',
         },
+        since: SINCE,
         severity: {
           type: 'string',
           enum: ['info', 'warning', 'error', 'critical'],
@@ -78,6 +84,7 @@ export const TOOLS = Object.freeze([
       properties: {
         path: { type: 'string', description: 'Path inside the server root, default the root itself' },
         changedOnly: { type: 'boolean', description: 'Restrict the preview to files changed against HEAD' },
+        since: SINCE,
       },
       additionalProperties: false,
     },
@@ -108,6 +115,16 @@ function optionalBoolean(args, key) {
   return args[key];
 }
 
+function changedArguments(args) {
+  const changedOnly = optionalBoolean(args, 'changedOnly');
+  if (args.since === undefined) return { changedOnly };
+  if (typeof args.since !== 'string' || args.since.length === 0) {
+    throw new ToolArgumentsError('"since" must be a non-empty string');
+  }
+  if (!changedOnly) throw new ToolArgumentsError('"since" needs "changedOnly": true');
+  return { changedOnly, since: args.since };
+}
+
 function optionalPath(args) {
   if (args.path === undefined) return '.';
   if (typeof args.path !== 'string' || args.path.length === 0) {
@@ -124,16 +141,16 @@ function optionalPath(args) {
 export function validateToolArguments(name, args) {
   if (!isPlainObject(args)) throw new ToolArgumentsError('tool arguments must be an object');
   if (name === 'scan') {
-    checkKeys(args, ['path', 'changedOnly', 'severity']);
+    checkKeys(args, ['path', 'changedOnly', 'since', 'severity']);
     const severity = args.severity;
     if (severity !== undefined && !['info', 'warning', 'error', 'critical'].includes(severity)) {
       throw new ToolArgumentsError('"severity" must be one of info, warning, error, critical');
     }
-    return { path: optionalPath(args), changedOnly: optionalBoolean(args, 'changedOnly'), severity };
+    return { path: optionalPath(args), ...changedArguments(args), severity };
   }
   if (name === 'preview_fix') {
-    checkKeys(args, ['path', 'changedOnly']);
-    return { path: optionalPath(args), changedOnly: optionalBoolean(args, 'changedOnly') };
+    checkKeys(args, ['path', 'changedOnly', 'since']);
+    return { path: optionalPath(args), ...changedArguments(args) };
   }
   if (name === 'list_rules') {
     checkKeys(args, []);
@@ -259,8 +276,9 @@ async function scanInside(root, args) {
   notes.unshift(`fail threshold: ${threshold}`);
   let result = await scan({ root: target, config, rules: loadBuiltinRules() });
   if (args.changedOnly === true) {
-    result = filterChanged(result, await changedFiles(folder, 'HEAD'));
-    notes.push('only files changed against HEAD (plus staged and untracked files) are reported');
+    const { commit, files } = await changedSince(target, args.since ?? 'HEAD');
+    result = filterChanged(result, files);
+    notes.push(`only files changed against commit ${commit} (plus staged and untracked files) are reported; to check again after a commit, pass this id as "since"`);
   }
   return { result, notes, config, threshold };
 }
@@ -299,6 +317,9 @@ export async function callTool(root, name, args) {
       if ((result.incomplete ?? []).length > 0) {
         parts.push('the scan is incomplete, so findings and fixes may be missing');
       }
+      if (result.summary.suppressed > 0) {
+        parts.push(`${result.summary.suppressed} finding(s) left out because of sentinel-ignore comments in the scanned files`);
+      }
       if (plan.skipped.length > 0) parts.push(`${plan.skipped.length} finding(s) cannot be fixed automatically`);
       parts.push(diff.length > 0 ? diff : 'no automatically fixable findings');
       return text(capText(parts.join('\n')));
@@ -308,6 +329,7 @@ export async function callTool(root, name, args) {
     if (error instanceof ToolArgumentsError) throw error;
     // Tool execution failures are content, never a stack trace.
     const detail = singleLine(error && error.message ? error.message : error).slice(0, 500);
-    return text(`error: ${detail}`, true);
+    const closest = (error?.suggestions ?? []).length > 0 ? `; closest known ids: ${error.suggestions.join(', ')}` : '';
+    return text(`error: ${detail}${closest}`, true);
   }
 }

@@ -305,7 +305,8 @@ test('--changed reports only findings in files changed against HEAD', async (t) 
   assert.doesNotMatch(result.stdout, /src\/app\.js:1/);
   assert.doesNotMatch(result.stdout, /workflows\/ci\.yml:10/);
   assert.match(result.stdout, /2 findings in unchanged files are not shown/);
-  assert.match(result.stdout, /--changed=HEAD/);
+  // The command to check again names the commit, not HEAD, which moves.
+  assert.match(result.stdout, /--changed=[0-9a-f]{40}/);
 });
 
 test('--changed counts staged and unstaged modifications', async (t) => {
@@ -360,7 +361,7 @@ test('--changed outside a git repository exits 2 with a clear line', async (t) =
   const root = await makeTree(t, CLEAN_TREE);
   const result = await runCli(['scan', root, '--changed'], root);
   assert.equal(result.code, EXIT_CODES.usage);
-  assert.match(result.stderr, /not inside one|could not resolve|git/);
+  assert.match(result.stderr, /not inside one/);
 });
 
 test('a hostile core.fsmonitor in .git/config never runs', async (t) => {
@@ -406,6 +407,82 @@ test('odd file names survive the round trip through git -z output', async (t) =>
   for (const odd of names) {
     assert.ok(files.has(odd), `expected ${JSON.stringify(odd)} in ${JSON.stringify([...files])}`);
   }
+});
+
+test('--changed on the .github folder or a workflow reports changed workflows', async (t) => {
+  const root = await makeRepo(t);
+  await appendFile(path.join(root, '.github', 'workflows', 'ci.yml'), '      - run: echo "${{ github.event.issue.title }}"\n');
+  for (const target of ['.', '.github', '.github/workflows', '.github/workflows/ci.yml']) {
+    const result = await runCli(['scan', target, '--format', 'json', '--changed'], root);
+    const files = JSON.parse(result.stdout).findings.map((finding) => finding.file);
+    assert.equal(files.filter((file) => file === '.github/workflows/ci.yml').length, 2, target);
+  }
+});
+
+test('the command to check again still fails after the finding was committed', async (t) => {
+  const root = await makeRepo(t);
+  await writeFile(path.join(root, 'src', 'other.js'), 'eval(more);\n');
+  const first = await runCli(['scan', '.', '--format', 'agent', '--changed'], root);
+  const changed = first.stdout.match(/--changed=[0-9a-f]+/)[0];
+  await git(root, ['add', '-A']);
+  await git(root, ['commit', '-qm', 'not fixed']);
+  const again = await runCli(['scan', '.', '--format', 'agent', changed], root);
+  assert.equal(again.code, EXIT_CODES.findings);
+  assert.match(again.stdout, /src\/other\.js:1/);
+});
+
+test('findings behind ignore comments are counted in the agent report', async (t) => {
+  const root = await makeTree(t, { ...CLEAN_TREE, 'src/app.js': '// sentinel-ignore-file\neval(input);\n' });
+  const result = await runCli(['scan', root, '--format', 'agent'], root);
+  assert.equal(result.code, 0);
+  assert.match(result.stdout, /1 finding not shown because of sentinel-ignore comments/);
+});
+
+test('a repository that points git at another working tree is refused', async (t) => {
+  const root = await makeRepo(t);
+  const copy = await makeRepo(t);
+  await git(root, ['config', 'core.worktree', copy]);
+  await writeFile(path.join(root, 'src', 'other.js'), 'eval(more);\n');
+  const result = await runCli(['scan', root, '--changed'], root);
+  assert.equal(result.code, EXIT_CODES.usage);
+  assert.match(result.stderr, /another working tree/);
+});
+
+test('files that git was told not to compare count as changed', async (t) => {
+  for (const flag of ['--assume-unchanged', '--skip-worktree']) {
+    const root = await makeRepo(t);
+    await git(root, ['update-index', flag, 'src/app.js']);
+    const files = await changedFiles(root);
+    assert.deepEqual([...files], ['src/app.js'], flag);
+  }
+});
+
+test('a folder that is a repository of its own counts as changed', async (t) => {
+  const root = await makeRepo(t);
+  await mkdir(path.join(root, 'tool', 'src'), { recursive: true });
+  await writeFile(path.join(root, 'tool', 'src', 'run.js'), 'eval(more);\n');
+  await git(path.join(root, 'tool'), ['init', '-q', '.']);
+  const result = await runCli(['scan', '.', '--format', 'json', '--changed'], root);
+  assert.deepEqual(JSON.parse(result.stdout).findings.map((finding) => finding.file), ['tool/src/run.js']);
+});
+
+test('a repository of another owner is read only when the user trusts it', async (t) => {
+  const root = await makeRepo(t);
+  await writeFile(path.join(root, 'src', 'other.js'), 'eval(more);\n');
+  const home = await makeTree(t, { 'gitconfig': '' });
+  const file = path.join(home, 'gitconfig');
+  const saved = { ...process.env };
+  t.after(() => {
+    for (const name of ['GIT_TEST_ASSUME_DIFFERENT_OWNER', 'GIT_CONFIG_GLOBAL']) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  });
+  process.env.GIT_CONFIG_GLOBAL = file;
+  process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = '1';
+  await assert.rejects(changedFiles(root), /dubious ownership/);
+  await writeFile(file, '[safe]\n\tdirectory = *\n');
+  assert.ok((await changedFiles(root)).has('src/other.js'));
 });
 
 // ----- filterChanged -----

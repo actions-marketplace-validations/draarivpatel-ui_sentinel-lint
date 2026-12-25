@@ -133,6 +133,12 @@ async function reportRoot(location, isDirectory) {
   return segments.slice(0, index).join(path.sep) || path.sep;
 }
 
+/** The folder that the paths in a report on this target are relative to. */
+export async function reportFolder(target) {
+  const location = await fs.realpath(path.resolve(target));
+  return reportRoot(location, (await fs.stat(location)).isDirectory());
+}
+
 /**
  * Walk a repository and return readable text files.
  *
