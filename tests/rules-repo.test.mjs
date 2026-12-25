@@ -1240,3 +1240,26 @@ test('repo/dangerous-html-sink ignores a comparison with innerHTML', async (t) =
   });
   assert.deepEqual(byRule(result, 'repo/dangerous-html-sink').map((finding) => finding.line), [5]);
 });
+
+test('repo/hardcoded-token reports encrypted and PGP private key blocks', async (t) => {
+  for (const kind of ['ENCRYPTED PRIVATE KEY', 'PGP PRIVATE KEY BLOCK']) {
+    const result = await scanTree(t, {
+      'key.txt': `-----BEGIN ${kind}-----\n${PEM_BODY}\n-----END ${kind}-----\n`,
+      'docs.md': `The file must start with \`-----BEGIN ${kind}-----\`.\n`,
+      'public.txt': `-----BEGIN PGP PUBLIC KEY BLOCK-----\n${PEM_BODY}\n-----END PGP PUBLIC KEY BLOCK-----\n`,
+    });
+    assert.deepEqual(byRule(result, 'repo/hardcoded-token').map((finding) => finding.file), ['key.txt'], kind);
+  }
+});
+
+test('repo/committed-dotenv reads lines that end with a lone carriage return', async (t) => {
+  const result = await scanTree(t, {
+    'a/.env': 'DEBUG=true\rAPI_KEY=synthetic-secret-123\r',
+    'b/.env': 'DEBUG=true\n\rAPI_KEY=synthetic-secret-123\n',
+    'c/.env': 'DEBUG=true\r# API_KEY=synthetic-secret-123\r',
+  });
+  assert.deepEqual(
+    byRule(result, 'repo/committed-dotenv').map(({ file, line, column }) => [file, line, column]),
+    [['a/.env', 1, 12], ['b/.env', 2, 2]],
+  );
+});

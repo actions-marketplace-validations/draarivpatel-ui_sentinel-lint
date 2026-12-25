@@ -521,7 +521,9 @@ switches back; only the runtime image is reported.
 Flags `RUN` instructions that pipe `curl` or `wget` output into `sh`, `bash` or
 another shell, including `sudo` and `env` wrappers, shells named by path, shell
 `-c` wrappers, exec form, here-documents, `ONBUILD`, `bash <(curl ...)`,
-`eval "$(curl ...)"` and backslash continuations. A quoted echo example that only prints text is not flagged.
+`eval "$(curl ...)"` and backslash continuations. A here-string for a shell, as
+in `bash <<< "$(curl ...)"`, a pipe into `source /dev/stdin` and a variable that
+gets the download first, as in `x=$(curl ...); eval "$x"`, are flagged as well. A quoted echo example that only prints text is not flagged.
 A script given to `-c` is flagged when it runs the download. It is not flagged
 when all of it is plain text that can be read and no shell gets the download, as
 in `sh -c "curl ... | tar xz"`. A script with variables, backslashes, joined
@@ -531,6 +533,10 @@ download and a pipe, because it cannot be ruled out.
 A here-document is read when the `RUN` starts with it or with a shell, as in
 `RUN <<EOF` and `RUN bash <<EOF`. One that reaches a shell later in the line, as in
 `RUN cat <<EOF | sh`, is not.
+
+The rule is about shells and about one command that hands the download over. A
+download into another interpreter, as in `curl ... | python3`, a file that is
+saved and started later, and PowerShell are not covered.
 
 Use a pinned artifact and verify a checksum or signature before execution.
 
