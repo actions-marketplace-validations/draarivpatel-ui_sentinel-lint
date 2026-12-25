@@ -22,7 +22,7 @@ const ANY_DOWNLOAD_SUBSTITUTION = /(?:\$\(|`)\s*(?:sudo\s+)?(?:curl|wget)\b/gi;
 const DOWNLOAD_ASSIGNMENT = /(?<![^\s;&|(){}])([A-Za-z_]\w*)=("?)(?:\$\(|`)\s*(?:sudo\s+)?(?:curl|wget)\b/gi;
 const VARIABLE = /\$\{?([A-Za-z_]\w*)/g;
 const LEADING_VARIABLE = /^["\s]*\$\{?([A-Za-z_]\w*)/;
-const STANDARD_INPUT = /^["']?\/(?:dev\/stdin|dev\/fd\/0|proc\/self\/fd\/0)(?![\w./-])/;
+const STANDARD_INPUT = /^["']?\/(?:dev\/stdin|dev\/fd\/0|proc\/self\/fd\/0)(?![\w/-]|\.\w)/;
 const SHELL_OPTIONS = new Set(['pipefail', 'errexit', 'nounset', 'xtrace', 'verbose', 'noglob', 'nocasematch']);
 const MAX_WORDS = 12;
 const MAX_NESTED_SHELLS = 8;
