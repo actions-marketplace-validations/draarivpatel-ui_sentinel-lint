@@ -138,7 +138,15 @@ test('--output to a directory is a usage error, not an internal error', async (t
 test('--output through a link that leaves the folder keeps its usage error', async (t) => {
   const base = await makeTree(t, { 'repo/a.txt': 'a\n', 'victim.txt': 'keep\n' });
   const root = path.join(base, 'repo');
-  await symlink('../victim.txt', path.join(root, 'report.txt'));
+  try {
+    await symlink('../victim.txt', path.join(root, 'report.txt'));
+  } catch (error) {
+    if (process.platform === 'win32' && (error.code === 'EPERM' || error.code === 'EACCES')) {
+      t.skip('this Windows account may not create links');
+      return;
+    }
+    throw error;
+  }
   const result = await runCli(['scan', '.', '--output', 'report.txt'], root);
   assert.equal(result.code, EXIT_CODES.usage);
   assert.match(result.stderr, /goes through a link that leaves/);
