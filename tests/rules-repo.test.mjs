@@ -338,6 +338,97 @@ test('repo/child-process-injection allows an execFile argument array', async (t)
   assert.equal(byRule(result, 'repo/child-process-injection').length, 0);
 });
 
+test('repo/child-process-injection ignores exec on a regex literal', async (t) => {
+  const result = await scanTree(t, {
+    'src/hash.js': [
+      `import { execFile } from 'node:child_process';`,
+      `const ok = /^sha/.exec(text + 'x');`,
+      `const flagged = /^sha/i.exec(text + 'x');`,
+    ].join('\n') + '\n',
+  });
+  assert.equal(byRule(result, 'repo/child-process-injection').length, 0);
+});
+
+test('repo/child-process-injection ignores exec on regex constants', async (t) => {
+  const result = await scanTree(t, {
+    'src/hash.js': [
+      `import { execFile } from 'node:child_process';`,
+      'const NAME = /^md5/i;',
+      'const match = NAME.exec(text.slice(start, start + length));',
+      `const REGEXP_NAME = new RegExp('^md5', 'i');`,
+      'const other = REGEXP_NAME.exec(text + suffix);',
+    ].join('\n') + '\n',
+  });
+  assert.equal(byRule(result, 'repo/child-process-injection').length, 0);
+});
+
+test('repo/child-process-injection still flags execSync on a regex-named receiver', async (t) => {
+  const result = await scanTree(t, {
+    'src/hash.js': [
+      `import { execSync } from 'node:child_process';`,
+      'const NAME = /^md5/i;',
+      'NAME.execSync(cmd + x);',
+    ].join('\n') + '\n',
+  });
+  assert.equal(byRule(result, 'repo/child-process-injection').length, 1);
+});
+
+test('repo/child-process-injection keeps finding real child_process exec calls', async (t) => {
+  const result = await scanTree(t, {
+    'src/bare.js': `import { exec } from 'node:child_process';\nexec(cmd + x);\n`,
+    'src/receiver.js': `const cp = require('node:child_process');\ncp.exec(cmd + x);\n`,
+    'src/module.js': `import child_process from 'node:child_process';\nchild_process.exec(cmd + x);\n`,
+    'src/require.js': `require('child_process').exec(cmd + x);\nrequire('node:child_process').exec(cmd + x);\n`,
+    'src/unknown.js': `const cp = require('node:child_process');\nconst tool = makeTool();\ntool.exec(cmd + x);\n`,
+    'src/alias.js': `import { exec as run } from 'node:child_process';\nrun(cmd + x);\n`,
+  });
+  const findings = byRule(result, 'repo/child-process-injection');
+  assert.deepEqual(
+    findings.map((finding) => finding.file).sort(),
+    ['src/bare.js', 'src/module.js', 'src/receiver.js', 'src/require.js', 'src/require.js', 'src/unknown.js'],
+  );
+});
+
+test('repo/child-process-injection keeps exec calls that may not be on a regex', async (t) => {
+  const head = `const child = require('child_process');\n`;
+  const cases = {
+    'parameter.js': 'const cp = /^a/;\nfunction run(cp, x) { cp.exec(cmd + x); }\n',
+    'arrow.js': 'const cp = /^a/;\nconst run = (x, cp) => cp.exec(cmd + x);\n',
+    'rest.js': 'const cp = /^a/;\nfunction run(...cp) { cp.exec(cmd + x); }\n',
+    'catch.js': 'const cp = /^a/;\ntry { a(); } catch (cp) { cp.exec(cmd + x); }\n',
+    'destructured.js': 'function a() { const cp = /^a/; }\nconst { cp } = tools;\ncp.exec(cmd + x);\n',
+    'other-scope.js': `const cp = require('child_process');\nfunction run(x) { cp.exec(cmd + x); }\nfunction parse(text) { const cp = /^a/; return cp.exec(text); }\n`,
+    'imported.js': `import * as cp from 'child_process';\nfunction a() { const cp = /^a/; }\ncp.exec(cmd + x);\n`,
+    'let.js': 'let cp = /^a/;\ncp = child;\ncp.exec(cmd + x);\n',
+    'after-call.js': `const cp = RegExp('a') && child;\ncp.exec(cmd + x);\n`,
+    'after-call-line.js': `const cp = RegExp('a')\n  || child;\ncp.exec(cmd + x);\n`,
+    'member-of-call.js': `const cp = new RegExp('a').tool;\ncp.exec(cmd + x);\n`,
+    'after-literal.js': 'const cp = /a/ && child;\ncp.exec(cmd + x);\n',
+    'private.js': 'const cp = /^a/;\nclass A { #cp = child; run(x) { this.#cp.exec(cmd + x); } }\n',
+    'property.js': 'const cp = /^a/;\ntool. cp.exec(cmd + x);\ntool\n  .cp\n  .exec(cmd + x);\n',
+    'division.js': 'const b = 1;\nconst r = a / b / cp.exec(cmd + x);\n',
+    'letters.js': 'const cp = /^a/;\nécp.exec(cmd + x);\n',
+  };
+  const result = await scanTree(t, Object.fromEntries(Object.entries(cases).map(([name, text]) => [name, head + text])));
+  const found = new Set(byRule(result, 'repo/child-process-injection').map((finding) => finding.file));
+  assert.deepEqual([...found].sort(), Object.keys(cases).sort());
+  assert.equal(byRule(result, 'repo/child-process-injection').filter((finding) => finding.file === 'property.js').length, 2);
+});
+
+test('repo/child-process-injection ignores more ways to use a regex', async (t) => {
+  const head = `const child = require('child_process');\n`;
+  const result = await scanTree(t, {
+    'slashes.js': `${head}const m = /a\\/b[/"]/g.exec(text + x);\n`,
+    'optional.js': `${head}const RE = /a/;\nconst m = RE?.exec(text + x);\n`,
+    'lines.js': `${head}const RE = /a/\nconst m = RE\n  .exec(text + x);\n`,
+    'nested-call.js': `${head}const RE = new RegExp(join('(', list(1)), 'g');\nRE.lastIndex = 0;\nconst m = RE.exec(text + x);\n`,
+    'argument.js': `${head}const RE = /a/;\ntext.replace(RE, 'b');\ntext.match(RE);\nconst m = RE.exec(text + x);\n`,
+    'twice.js': `${head}function a() { const re = /a/; return re.exec(text + x); }\nfunction b() { const re = /b/; return re.exec(text + x); }\n`,
+    'typed.ts': `${head}const RE: RegExp = /a/;\nconst m = RE.exec(text + x);\n`,
+  });
+  assert.deepEqual(byRule(result, 'repo/child-process-injection'), []);
+});
+
 test('repo/missing-security-policy warns when no policy exists', async (t) => {
   const result = await scanTree(t, { 'package.json': '{"name": "demo"}\n' });
   const findings = byRule(result, 'repo/missing-security-policy');

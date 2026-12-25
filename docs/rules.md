@@ -1397,6 +1397,10 @@ Flags `exec` and `execSync` calls whose first argument is a template literal
 with interpolation or a concatenation. Use `execFile` or `spawn` with an
 argument array so no shell parses the data.
 
+`exec` on a regular expression runs no command, so `/^a/.exec(text + x)` is not
+reported. That is also true for a `const` that holds a regular expression, when
+no parameter, import or other variable of the file has the same name.
+
 ```js
 // finding
 exec(`convert ${userPath} out.png`);
