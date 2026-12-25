@@ -199,7 +199,7 @@ test('hostile text cannot break out of the markdown', () => {
   });
   const report = formatAgent(makeResult({ findings: [hostile] }));
   // No zero width, bidi or control characters survive.
-  assert.doesNotMatch(report, /[​‮]/);
+  assert.doesNotMatch(report, /[\u200b\u202e\u0007]/);
   // The injected newline is folded away: the whole message stays on one line.
   const folded = report.split('\n').find((line) => line.includes('line one'));
   assert.match(folded, /line one line two/);
