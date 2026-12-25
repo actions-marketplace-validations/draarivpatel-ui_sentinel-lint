@@ -470,6 +470,26 @@ test('a scan of a subfolder works in a hook of a linked worktree', async (t) => 
   assert.deepEqual([...(await changedFiles(path.join(linked, 'src')))], ['other.js']);
 });
 
+test('a file in the place of a submodule counts as changed', async (t) => {
+  const root = await makeRepo(t);
+  const id = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
+  await git(root, ['update-index', '--add', '--cacheinfo', `160000,${id},sub.js`]);
+  await git(root, ['commit', '-qm', 'submodule']);
+  await writeFile(path.join(root, 'sub.js'), 'eval(input);\n');
+  const result = await runCli(['scan', '.', '--format', 'agent', '--changed'], root);
+  assert.equal(result.code, EXIT_CODES.findings);
+  assert.match(result.stdout, /sub\.js/);
+});
+
+test('a replace ref cannot put other content behind the commit', async (t) => {
+  const root = await makeRepo(t, { 'src/app.js': 'eval();\n' });
+  const first = (await git(root, ['rev-parse', 'HEAD'])).stdout.trim();
+  await writeFile(path.join(root, 'src', 'app.js'), 'eval(input);\n');
+  await git(root, ['commit', '-qam', 'second']);
+  await git(root, ['replace', first, 'HEAD']);
+  assert.deepEqual([...(await changedFiles(root, first))], ['src/app.js']);
+});
+
 test('line endings that git converts are not a change', async (t) => {
   const root = await makeRepo(t);
   await writeFile(path.join(root, 'src', 'app.js'), 'eval(input);\r\n');

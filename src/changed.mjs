@@ -85,6 +85,8 @@ async function git(cwd, args, { allowExitOne = false, userConfig = false } = {})
         GIT_DIR: undefined,
         GIT_WORK_TREE: undefined,
         GIT_NO_LAZY_FETCH: '1',
+        // A replace ref in the repository can put other content behind a commit id.
+        GIT_NO_REPLACE_OBJECTS: '1',
         // Neither the user's nor the system wide git config may change what
         // these commands do: a system Git LFS install otherwise rewrites the
         // diff or runs commands of its own.
@@ -295,7 +297,7 @@ export async function changedSince(target, ref = 'HEAD') {
     for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
       const [file, { mode, id }] = next;
       if (mode === '160000') files.add(`${file}/`);
-      else if (!(await isCommitted(path.join(cwd, file), id))) files.add(file);
+      else if (file.split('/').includes('..') || !(await isCommitted(path.join(cwd, file), id))) files.add(file);
     }
   };
   await Promise.all(Array.from({ length: PARALLEL_READS }, worker));
@@ -317,7 +319,8 @@ export function filterChanged(result, paths) {
   const plain = (name) => name.normalize('NFC').toLowerCase();
   const names = new Set([...paths].map(plain));
   const folders = [...names].filter((entry) => entry.endsWith('/'));
-  const hits = (file) => typeof file === 'string' && (names.has(plain(file)) || folders.some((folder) => plain(file).startsWith(folder)));
+  // The slash is added so that a file in the place of a submodule matches too.
+  const hits = (file) => typeof file === 'string' && (names.has(plain(file)) || folders.some((folder) => `${plain(file)}/`.startsWith(folder)));
   const removed = MISSING_FILE_PATHS.some((file) => names.has(file));
   const kept = [];
   let omitted = 0;
