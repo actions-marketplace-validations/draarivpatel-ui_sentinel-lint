@@ -354,3 +354,24 @@ for (const [name, tree] of Object.entries(LIMITED)) {
     }
   });
 }
+
+test('SARIF retains incomplete reasons when warnings fill the diagnostic limit', async (t) => {
+  const rule = defineRule({
+    id: 'demo/example',
+    title: 'Example',
+    severity: 'info',
+    appliesTo: ['**/*'],
+    check(ctx) {
+      for (let i = 0; i < 100; i += 1) ctx.diagnostic('notice', 'Notice ' + i);
+      throw new Error('could not check this file');
+    },
+  });
+  const result = await scanTree(t, { 'app.js': 'hello\n' }, { rules: [rule] });
+  const [reason] = JSON.parse(formatJson(result)).incomplete;
+  assert.equal(reason.code, 'rule-error');
+  assert.match(formatTerminal(result), /could not check this file/);
+  const [invocation] = JSON.parse(formatSarif(result)).runs[0].invocations;
+  assert.equal(invocation.executionSuccessful, false);
+  const errors = invocation.toolExecutionNotifications.filter((entry) => entry.level === 'error');
+  assert.deepEqual(errors.map((entry) => entry.message.text), [reason.message]);
+});
