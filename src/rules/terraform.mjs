@@ -10,6 +10,24 @@ const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
 const EBS_NAMES = new Set(['encrypted']);
 const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
 const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
+const SECURITY_GROUP_NAMES = new Set([
+  'type',
+  'from_port',
+  'to_port',
+  'protocol',
+  'ip_protocol',
+  'cidr_blocks',
+  'ipv6_cidr_blocks',
+  'cidr_ipv4',
+  'cidr_ipv6',
+]);
+// The names of all rules here. A new rule adds its names too.
+const WATCHED_NAMES = new Set([
+  ...PUBLIC_ACL_NAMES,
+  ...EBS_NAMES,
+  ...RDS_ENCRYPTION_NAMES,
+  ...SECURITY_GROUP_NAMES,
+]);
 const PUBLIC_ACL_VALUES = [
   'public-read',
   'public-read-write',
@@ -168,6 +186,19 @@ function readAssignments(text, names) {
   return found;
 }
 
+// Every rule reads the same assignments, so each file is read once, for the names of all rules.
+const fileAssignments = new WeakMap();
+
+/** The assignments of the wanted names in the file of `ctx`. The names must be in WATCHED_NAMES. */
+function assignmentsOf(ctx, names) {
+  let found = fileAssignments.get(ctx.file);
+  if (found === undefined) {
+    found = readAssignments(ctx.text, WATCHED_NAMES);
+    fileAssignments.set(ctx.file, found);
+  }
+  return found.filter((assignment) => names.has(assignment.name));
+}
+
 const publicBucketAcl = defineRule({
   id: 'terraform/public-bucket-acl',
   title: 'S3 bucket allows a public ACL',
@@ -182,7 +213,7 @@ const publicBucketAcl = defineRule({
   appliesTo: ['**/*.tf'],
   check(ctx) {
     const findings = [];
-    for (const { name, text, word, block, offset } of readAssignments(ctx.text, PUBLIC_ACL_NAMES)) {
+    for (const { name, text, word, block, offset } of assignmentsOf(ctx, PUBLIC_ACL_NAMES)) {
       let message;
       if (name === 'acl' && PUBLIC_ACL_VALUES.includes(text)) {
         message = `S3 bucket ACL "${text}" grants public access. Remove the public ACL and keep the bucket private.`;
@@ -213,7 +244,7 @@ const unencryptedEbsVolume = defineRule({
   appliesTo: ['**/*.tf'],
   check(ctx) {
     const findings = [];
-    for (const { text, word, block, offset } of readAssignments(ctx.text, EBS_NAMES)) {
+    for (const { text, word, block, offset } of assignmentsOf(ctx, EBS_NAMES)) {
       // Terraform reads the string "false" as the value false.
       if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_ebs_volume') continue;
       if (findings.length === MAX_FINDINGS_PER_FILE) {
@@ -243,7 +274,7 @@ const unencryptedRdsInstance = defineRule({
   appliesTo: ['**/*.tf'],
   check(ctx) {
     const findings = [];
-    for (const { text, word, block, offset } of readAssignments(ctx.text, RDS_ENCRYPTION_NAMES)) {
+    for (const { text, word, block, offset } of assignmentsOf(ctx, RDS_ENCRYPTION_NAMES)) {
       // Terraform reads the string "false" as the value false.
       if ((word ?? text) !== 'false' || block?.type !== 'resource' || !RDS_RESOURCE_TYPES.has(block.labels[0])) {
         continue;
@@ -261,17 +292,6 @@ const unencryptedRdsInstance = defineRule({
   },
 });
 
-const SECURITY_GROUP_NAMES = new Set([
-  'type',
-  'from_port',
-  'to_port',
-  'protocol',
-  'ip_protocol',
-  'cidr_blocks',
-  'ipv6_cidr_blocks',
-  'cidr_ipv4',
-  'cidr_ipv6',
-]);
 const PUBLIC_CIDRS = new Set(['0.0.0.0/0', '::/0']);
 // The protocols that carry neither SSH nor RDP, by name and by number.
 const OTHER_PROTOCOLS = new Set(['udp', '17', 'icmp', '1', 'icmpv6', '58']);
@@ -333,7 +353,7 @@ const openSecurityGroupIngress = defineRule({
   appliesTo: ['**/*.tf'],
   check(ctx) {
     const groups = new Map();
-    for (const assignment of readAssignments(ctx.text, SECURITY_GROUP_NAMES)) {
+    for (const assignment of assignmentsOf(ctx, SECURITY_GROUP_NAMES)) {
       if (assignment.block === null) continue;
       let group = groups.get(assignment.block);
       if (group === undefined) {
