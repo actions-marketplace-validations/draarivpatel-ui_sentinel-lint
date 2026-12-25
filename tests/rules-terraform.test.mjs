@@ -480,6 +480,7 @@ test('reads every way to write an open ingress', async (t) => {
     'second.tf': group([...SSH, 'cidr_blocks = [var.office, "${var.ip}/32", "0.0.0.0/0"]']),
     'after-heredoc.tf': group([...SSH, 'cidr_blocks = [<<A\n]\nA\n, "0.0.0.0/0"]']),
     'after-call.tf': group([...SSH, 'cidr_blocks = [f("a", ["b"]), "0.0.0.0/0"]']),
+    'index.tf': 'resource "aws_vpc_security_group_ingress_rule" "a" {\n  ip_protocol = "-1"\n  cidr_ipv6 = ["::/0"][0]\n}\n',
     'brackets.tf': group([...SSH, 'cidr_blocks = (["0.0.0.0/0"])']),
     'quoted.tf': group(['from_port = "20"', 'to_port = "25"', 'protocol = "6"', OPEN]),
     'number.tf': group(['from_port = 0', 'to_port = 0', 'protocol = -1', OPEN]),
