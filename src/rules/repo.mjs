@@ -310,22 +310,90 @@ const dangerousEval = defineRule({
   },
 });
 
-// Match a single string or null at the start of the right-hand side, and the space behind it.
-const PLAIN_HTML_VALUE = /\s*(?:"(?:[^"\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*"|'(?:[^'\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*'|`(?:[^`\\$]|\\[\s\S]|\$(?!\{))*`|null)(\s*)/y;
+// One fixed string: a quoted string, or a template without interpolation.
+const PLAIN_HTML_STRING = /(?:"(?:[^"\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*"|'(?:[^'\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*'|`(?:[^`\\$]|\\[\s\S]|\$(?!\{))*`)/y;
 const EXPRESSION_CONTINUATION = /(?:[.([`?=!<>+*/%&|^:-]|(?:in|instanceof|as|satisfies)\b)/y;
 
+/**
+ * True when the whole right-hand side is fixed: fixed strings joined with
+ * "+", or a single fixed string or null, with brackets allowed around the
+ * value or around a joined piece. One variable among the pieces, or any
+ * other operator, keeps the finding. Null only counts on its own, never as
+ * a joined piece. The scan is iterative, so deep brackets cannot overflow
+ * the call stack.
+ */
 function isPlainHtmlAssignment(text, start) {
-  PLAIN_HTML_VALUE.lastIndex = start;
-  const match = PLAIN_HTML_VALUE.exec(text);
-  if (match === null) return false;
+  // One frame per open bracket, plus the top level. A frame remembers
+  // whether it joined pieces with "+" and whether its whole content so
+  // far is null, so "(null) + name" and '"a" + (null)' stay reported.
+  const stack = [{ joined: false, nullOnly: false, hasOperand: false }];
+  let expectOperand = true;
+  let operandNull = false;
+  let index = start;
 
-  const end = PLAIN_HTML_VALUE.lastIndex;
-  if (end === text.length || ';,)]}'.includes(text[end])) return true;
-  // A line break can terminate the assignment, unless the next token can
-  // extend the value, such as a binary operator or property access.
-  if (!/[\r\n\u2028\u2029]/.test(match[1])) return false;
-  EXPRESSION_CONTINUATION.lastIndex = end;
-  return !EXPRESSION_CONTINUATION.test(text);
+  while (true) {
+    let lineBreak = false;
+    while (index < text.length && /\s/.test(text[index])) {
+      if (/[\r\n\u2028\u2029]/.test(text[index])) lineBreak = true;
+      index += 1;
+    }
+    if (index >= text.length) return !expectOperand && stack.length === 1;
+
+    const frame = stack[stack.length - 1];
+    const char = text[index];
+
+    if (expectOperand) {
+      if (char === '(') {
+        stack.push({ joined: false, nullOnly: false, hasOperand: false });
+        index += 1;
+        continue;
+      }
+      PLAIN_HTML_STRING.lastIndex = index;
+      if (PLAIN_HTML_STRING.exec(text) !== null) {
+        frame.hasOperand = true;
+        operandNull = false;
+        expectOperand = false;
+        index = PLAIN_HTML_STRING.lastIndex;
+        continue;
+      }
+      if (text.startsWith('null', index) && !/[\w$]/.test(text[index + 4] ?? '')) {
+        if (frame.joined || frame.hasOperand) return false;
+        frame.hasOperand = true;
+        frame.nullOnly = true;
+        operandNull = true;
+        expectOperand = false;
+        index += 4;
+        continue;
+      }
+      return false;
+    }
+
+    if (char === ')') {
+      if (stack.length === 1) return true;
+      const closed = stack.pop();
+      const parent = stack[stack.length - 1];
+      if (closed.nullOnly && parent.joined) return false;
+      if (closed.nullOnly && !parent.hasOperand) parent.nullOnly = true;
+      parent.hasOperand = true;
+      operandNull = closed.nullOnly;
+      index += 1;
+      continue;
+    }
+    if (char === '+' && text[index + 1] !== '+' && text[index + 1] !== '=') {
+      if (operandNull || frame.nullOnly) return false;
+      frame.joined = true;
+      expectOperand = true;
+      index += 1;
+      continue;
+    }
+    if (stack.length > 1) return false;
+    if (';,]}'.includes(char)) return true;
+    // A line break can terminate the assignment, unless the next token can
+    // extend the value, such as a binary operator or property access.
+    if (!lineBreak) return false;
+    EXPRESSION_CONTINUATION.lastIndex = index;
+    return !EXPRESSION_CONTINUATION.test(text);
+  }
 }
 
 const dangerousHtmlSink = defineRule({
