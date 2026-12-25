@@ -6,7 +6,15 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
-- `scan --output` to a path that cannot be written now reports `could not write report file <path>: <code>` and exits 2 instead of an internal error with a stack trace.
+- `scan --output` with a path that cannot be written, such as a folder that does not exist, prints one line and exits with code 2 instead of an internal error with a stack trace. Contributed by [@vivekaashyap](https://github.com/vivekaashyap) in [#174](https://github.com/draarivpatel-ui/sentinel-lint/pull/174).
+
+## [0.12.2] - 2026-12-25
+
+### Fixed
+
+- `container/curl-pipe-shell`, `agent/shell-override-instruction` and `agent/t3-code-auto-run-remote-script` missed a download that reaches a shell by a here-string, by a variable that is given to `eval`, `sh -c` or a pipe, by `source /dev/stdin`, or inside double quotes in front of a pipe. Reported by [@thecodeworm](https://github.com/thecodeworm).
+- `repo/hardcoded-token` missed encrypted PKCS#8 private keys and the PGP private key blocks that GnuPG writes. Reported by [@thecodeworm](https://github.com/thecodeworm).
+- `repo/committed-dotenv` and the pip rules missed entries in a file whose lines end with a lone carriage return. Reported by [@thecodeworm](https://github.com/thecodeworm).
 - `repo/committed-dotenv` no longer reports a dotenv value that is only asterisks or only the letter `x`, such as `*****` or `xxxxxxxx`, or a `sk-` or `sb_publishable_` key prefix followed by `...`, such as `sk-...`. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#171](https://github.com/draarivpatel-ui/sentinel-lint/pull/171).
 - `repo/hardcoded-token` no longer reports a PEM private key header that no key can follow, such as one quoted in documentation or in a regular expression, when no key-like text comes after it and the file has no END marker and no text as long as a key. A key after the header is still reported, also when it is joined from strings or written as an array of lines. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#172](https://github.com/draarivpatel-ui/sentinel-lint/pull/172).
 
@@ -278,7 +286,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.1...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.2...HEAD
+[0.12.2]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.1...v0.12.2
 [0.12.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.10.0...v0.11.0

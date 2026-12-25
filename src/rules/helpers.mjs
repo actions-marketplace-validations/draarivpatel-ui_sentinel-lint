@@ -111,6 +111,25 @@ export function positionAt(text, offset) {
 }
 
 /**
+ * The lines of a text for a reader that also ends a line at a lone carriage
+ * return, as pip and the dotenv libraries do. `starts` has the offset of each
+ * line, because an editor and `positionAt` do not count such a line.
+ */
+export function splitAnyLines(text) {
+  const lines = [];
+  const starts = [];
+  let start = 0;
+  for (const found of text.matchAll(/\r\n?|\n/g)) {
+    lines.push(text.slice(start, found.index));
+    starts.push(start);
+    start = found.index + found[0].length;
+  }
+  lines.push(text.slice(start));
+  starts.push(start);
+  return { lines, starts };
+}
+
+/**
  * String items from an array node paired with their positions.
  */
 export function arrayStrings(arrayNode) {
@@ -314,7 +333,7 @@ export const TOKEN_PATTERNS = Object.freeze([
   },
   {
     kind: PRIVATE_KEY_KIND,
-    regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/g,
+    regex: /-----BEGIN (?:(?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----/g,
   },
 ]);
 
