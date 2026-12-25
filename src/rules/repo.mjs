@@ -15,6 +15,7 @@ import {
   placeholderContext,
   positionAt,
   reportFindingLimit,
+  splitAnyLines,
   tryParseJson,
 } from './helpers.mjs';
 import { collectMcpCredentials } from './mcp-credentials.mjs';
@@ -561,7 +562,7 @@ const committedDotenv = defineRule({
       const text = ctx.read(filePath);
       if (text === null) continue;
 
-      const lines = text.split(/\r?\n/);
+      const { lines, starts } = splitAnyLines(text);
 
       for (let index = 0; index < lines.length; index += 1) {
         const match = lines[index].match(
@@ -572,8 +573,7 @@ const committedDotenv = defineRule({
 
         findings.push({
           file: filePath,
-          line: index + 1,
-          column: 1,
+          ...positionAt(text, starts[index]),
           message:
             'Dotenv file contains a non-placeholder value that may expose sensitive configuration. Review the file before committing it.',
         });

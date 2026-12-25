@@ -3,7 +3,8 @@
  *
  * Shared by the Dockerfile rule and the agent instruction rules, so both see
  * the same shapes: a pipe into any spelling of a shell, process substitution,
- * and command substitution given to `-c` or `eval`. Every scan is linear.
+ * and command substitution given to `-c`, `eval` or a here-string, also by way
+ * of a variable. Every scan is linear.
  * Pure module.
  */
 
@@ -16,6 +17,12 @@ const WRAPPER_VALUE = /^(?:\d+(?:\.\d+)?[smhd]?|\{\})$/;
 const VALUE_FLAGS = new Set(['-u', '-g', '-C', '-n', '--user', '--group', '--unset']);
 const DOWNLOADER = /\b(?:curl|wget)\b/gi;
 const DOWNLOAD_SUBSTITUTION = /^["'\s]*(?:\$\(|`)\s*(?:sudo\s+)?(?:curl|wget)\b/i;
+// Downloads that masked text does not show, and the variables that hold one.
+const ANY_DOWNLOAD_SUBSTITUTION = /(?:\$\(|`)\s*(?:sudo\s+)?(?:curl|wget)\b/gi;
+const DOWNLOAD_ASSIGNMENT = /(?<![^\s;&|(){}])([A-Za-z_]\w*)=("?)(?:\$\(|`)\s*(?:sudo\s+)?(?:curl|wget)\b/gi;
+const VARIABLE = /\$\{?([A-Za-z_]\w*)/g;
+const LEADING_VARIABLE = /^["\s]*\$\{?([A-Za-z_]\w*)/;
+const STANDARD_INPUT = /^["']?\/(?:dev\/stdin|dev\/fd\/0|proc\/self\/fd\/0)(?![\w/-]|\.\w)/;
 const SHELL_OPTIONS = new Set(['pipefail', 'errexit', 'nounset', 'xtrace', 'verbose', 'noglob', 'nocasematch']);
 const MAX_WORDS = 12;
 const MAX_NESTED_SHELLS = 8;
@@ -189,6 +196,85 @@ function quotedArgument(text, from) {
   return quoted ? { script, end, closed } : null;
 }
 
+/** True when what a pipe gives to this program is run: a shell, or "source /dev/stdin". */
+function runsItsInput(text, masked, program) {
+  if (isShell(program.name)) return true;
+  if (program.name !== 'source' && text.slice(program.start, program.end) !== '.') return false;
+  const { start } = wordAt(masked, program.end);
+  return STANDARD_INPUT.test(text.slice(start, start + 24));
+}
+
+/**
+ * Position after `<<<` when a shell reads its script from there, or -1. A file
+ * operand in front of it is the script, and the here-string is only data then.
+ */
+function hereStringEnd(text, masked, from, sources) {
+  let cursor = from;
+  let standardInput = !sources;
+  let operands = false;
+  for (let count = 0; count < MAX_WORDS; count += 1) {
+    const word = wordAt(masked, cursor);
+    if (word.text === '') return standardInput && masked.startsWith('<<<', word.end) ? word.end + 3 : -1;
+    cursor = word.end;
+    if (operands || SHELL_OPTIONS.has(word.text)) continue;
+    const input = STANDARD_INPUT.exec(text.slice(word.start, word.start + 24));
+    if (input !== null) {
+      standardInput = operands = true;
+      cursor = word.start + input[0].length;
+    } else if (sources || !/^[-+]/.test(word.text)) return -1;
+    else if (/^-[A-Za-z]*s[A-Za-z]*$/.test(word.text)) operands = true;
+  }
+  return -1;
+}
+
+/**
+ * The variables that get a download, with the place of the first one. A later
+ * value does not take the download away: whether it is set for certain is a
+ * question for a real shell parser, and a wrong answer would hide a finding.
+ */
+function downloadVariables(text, masked) {
+  const variables = new Map();
+  for (const found of text.matchAll(DOWNLOAD_ASSIGNMENT)) {
+    if (masked[found.index] === found[1][0] && !variables.has(found[1])) {
+      variables.set(found[1], { index: found.index, quoted: found[2] !== '' });
+    }
+  }
+  return variables;
+}
+
+/**
+ * Downloads that reach a pipe inside double quotes, as in `echo "$(curl u)" | sh`
+ * or `x="$(curl u)"; echo "$x" | sh`. Single quotes expand nothing.
+ */
+function quotedPipes(text, masked, variables) {
+  const candidates = Array.from(text.matchAll(ANY_DOWNLOAD_SUBSTITUTION), (found) => found.index).filter((index) => masked[index] !== text[index]);
+  if (Array.from(variables.values()).some((variable) => variable.quoted)) {
+    for (const found of text.matchAll(VARIABLE)) {
+      const variable = variables.get(found[1]);
+      if (variable?.quoted && variable.index < found.index) candidates.push(found.index);
+    }
+    candidates.sort((left, right) => left - right);
+  }
+  const matches = [];
+  let quote = -1;
+  let cursor = 0;
+  let done = -1;
+  for (const index of candidates) {
+    for (; cursor <= index; cursor += 1) if (masked[cursor] === '"' || masked[cursor] === "'") quote = cursor;
+    if (index < done || text[index - 1] === '\\') continue;
+    let from = index;
+    if (masked[index] !== text[index]) {
+      if (quote === -1 || masked[quote] !== '"') continue;
+      from = masked.indexOf('"', index) + 1;
+      if (from === 0) break;
+    }
+    // One string is one source, however many downloads it holds.
+    done = from;
+    if (pipesIntoShell(text, masked, from)) matches.push({ index, kind: 'pipe' });
+  }
+  return matches;
+}
+
 /** True when the output of the command before `from` goes into a shell. */
 function pipesIntoShell(text, masked, from) {
   let cursor = from;
@@ -198,7 +284,7 @@ function pipesIntoShell(text, masked, from) {
     if (found === null || found[0].includes('&&')) return false;
     const program = programAt(text, masked, cursor + found[0].length);
     if (program === null) return false;
-    if (isShell(program.name)) return true;
+    if (runsItsInput(text, masked, program)) return true;
     cursor = program.end;
   }
   return false;
@@ -237,12 +323,22 @@ export function remoteShellMatches(text, masked, depth = 0) {
     advance(pipe);
     if (download === -1 || download === reported) continue;
     const program = programAt(text, masked, masked[pipe + 1] === '&' ? pipe + 2 : pipe + 1);
-    if (program === null || !isShell(program.name)) continue;
+    if (program === null || !runsItsInput(text, masked, program)) continue;
     reported = download;
     matches.push({ index: download, kind: 'pipe' });
   }
 
-  const starters = /(?:^|[\s;&|(`"'/])(sh|bash|zsh|dash|fish|ksh|ash|su|source|eval|\.)(?=\s)/gi;
+  const variables = downloadVariables(text, masked);
+  matches.push(...quotedPipes(text, masked, variables));
+  // A word that starts with a download, or with a variable that holds one.
+  const startsWithDownload = (from) => {
+    const start = text.slice(from, from + 200);
+    if (DOWNLOAD_SUBSTITUTION.test(start)) return true;
+    const variable = variables.get(LEADING_VARIABLE.exec(start)?.[1]);
+    return variable !== undefined && variable.index < from;
+  };
+
+  const starters = /(?:^|[\s;&|(`"'/])(sh|bash|zsh|dash|fish|ksh|ash|su|source|eval|\.)(?=\s|<<<)/gi;
   let unclosed = false;
   for (let found = starters.exec(masked); found !== null; found = starters.exec(masked)) {
     const index = found.index + found[0].length - found[1].length;
@@ -250,7 +346,7 @@ export function remoteShellMatches(text, masked, depth = 0) {
     starters.lastIndex = after;
     const name = found[1].toLowerCase();
     if (name === 'eval') {
-      if (DOWNLOAD_SUBSTITUTION.test(text.slice(after, after + 200))) matches.push({ index, kind: 'substitution' });
+      if (startsWithDownload(after)) matches.push({ index, kind: 'substitution' });
       continue;
     }
     if (name !== '.' && name !== 'source') {
@@ -259,11 +355,11 @@ export function remoteShellMatches(text, masked, depth = 0) {
         const argument = unclosed ? null : quotedArgument(text, command);
         if (argument === null) {
           // Without quotes a pipe ends the command, and the loop above saw it.
-          if (DOWNLOAD_SUBSTITUTION.test(text.slice(command, command + 200))) matches.push({ index, kind: 'shell-c' });
+          if (startsWithDownload(command)) matches.push({ index, kind: 'shell-c' });
           continue;
         }
         unclosed = !argument.closed;
-        if (runsDownload(argument.script, depth) || (downloads(argument.script) && pipesIntoShell(text, masked, argument.end))) {
+        if (runsDownload(argument.script, depth) || startsWithDownload(command) || (downloads(argument.script) && pipesIntoShell(text, masked, argument.end))) {
           matches.push({ index, kind: 'shell-c' });
         }
         continue;
@@ -271,7 +367,10 @@ export function remoteShellMatches(text, masked, depth = 0) {
     }
     if (/^(?:\s+-\S+){0,4}\s+<\(\s*(?:sudo\s+)?(?:curl|wget)\b/i.test(masked.slice(after, after + 200))) {
       matches.push({ index, kind: 'substitution' });
+      continue;
     }
+    const hereString = hereStringEnd(text, masked, after, name === '.' || name === 'source');
+    if (hereString !== -1 && startsWithDownload(hereString)) matches.push({ index, kind: 'substitution' });
   }
   return matches.sort((left, right) => left.index - right.index);
 }

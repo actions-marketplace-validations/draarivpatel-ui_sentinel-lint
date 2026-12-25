@@ -13,7 +13,7 @@ import {
   parseJsonDocument,
   stringValue,
 } from '../json-pos.mjs';
-import { reportFindingLimit, safeEvidenceLabel } from './helpers.mjs';
+import { positionAt, reportFindingLimit, safeEvidenceLabel, splitAnyLines } from './helpers.mjs';
 
 const DOCS = 'docs/rules.md#';
 const LIFECYCLE_SCRIPTS = new Set(['preinstall', 'install', 'postinstall']);
@@ -354,7 +354,7 @@ export const pipExtraIndexUrlRule = defineRule({
   fix: 'Replace extra-index-url with a single --index-url (or index-url in pip.conf) that combines or proxies both indexes. If both indexes must stay configured, pin exact versions with hashes.',
   appliesTo: ['**/requirements*.txt', '**/pip.conf'],
   check(ctx) {
-    const lines = ctx.text.split(/\r?\n/);
+    const { lines, starts } = splitAnyLines(ctx.text);
     const findings = [];
     const message =
       'extra-index-url configures a second package index, risking dependency confusion. Use --index-url with a single index that serves both, or pin packages with hashes.';
@@ -364,7 +364,7 @@ export const pipExtraIndexUrlRule = defineRule({
         return false;
       }
       // The URL is left out of the message because it can hold credentials.
-      findings.push({ line, column, message });
+      findings.push({ ...positionAt(ctx.text, starts[line - 1] + column - 1), message });
       return true;
     };
 
@@ -447,7 +447,7 @@ export const pipHttpIndexUrlRule = defineRule({
   fix: 'Use the HTTPS address of the package index.',
   appliesTo: ['**/requirements*.txt', '**/constraints*.txt', '**/pip.conf', '**/pip.ini'],
   check(ctx) {
-    const lines = ctx.text.split(/\r?\n/);
+    const { lines, starts } = splitAnyLines(ctx.text);
     const isConfig = ctx.file.name === 'pip.conf' || ctx.file.name === 'pip.ini';
     const options = isConfig ? pipConfigOptions(lines) : pipRequirementOptions(lines, ['--index-url', '-i']);
     const findings = [];
@@ -458,7 +458,7 @@ export const pipHttpIndexUrlRule = defineRule({
         break;
       }
       // The URL can contain credentials.
-      findings.push({ line, column, message: 'pip index-url uses plaintext HTTP. Use the HTTPS address of the package index.' });
+      findings.push({ ...positionAt(ctx.text, starts[line - 1] + column - 1), message: 'pip index-url uses plaintext HTTP. Use the HTTPS address of the package index.' });
     }
     return findings;
   },
@@ -479,7 +479,7 @@ export const pipTrustedHostRule = defineRule({
     'Remove trusted-host and use HTTPS with a valid certificate. For a private certificate authority, configure pip cert instead.',
   appliesTo: ['**/requirements*.txt', '**/constraints*.txt', '**/pip.conf', '**/pip.ini'],
   check(ctx) {
-    const lines = ctx.text.split(/\r?\n/);
+    const { lines, starts } = splitAnyLines(ctx.text);
     const isConfig = ctx.file.name === 'pip.conf' || ctx.file.name === 'pip.ini';
     const options = isConfig ? pipConfigOptions(lines) : pipRequirementOptions(lines, ['--trusted-host']);
     const findings = [];
@@ -490,7 +490,7 @@ export const pipTrustedHostRule = defineRule({
         break;
       }
       findings.push({
-        line, column,
+        ...positionAt(ctx.text, starts[line - 1] + column - 1),
         message: 'trusted-host disables certificate verification for a package host. Remove it and configure cert for a private certificate authority.',
       });
     }

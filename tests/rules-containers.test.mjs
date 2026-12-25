@@ -1509,3 +1509,83 @@ test('container/curl-pipe-shell keeps the finding when a variable can be run', a
     assert.equal(byRule(result, 'container/curl-pipe-shell').length, 1, command);
   }
 });
+
+test('container/curl-pipe-shell reads here-strings, variables and standard input', async (t) => {
+  const url = 'https://example.com/i.sh';
+  const cases = {
+    'bash <<< "$(curl U)"': 1,
+    'bash<<<"$(curl U)"': 1,
+    'bash -s -- a <<< "$(wget -qO- U)"': 1,
+    'bash -euo pipefail <<< "$(curl U)"': 1,
+    'source /dev/stdin <<< "$(curl U)"': 1,
+    'x=$(curl U); eval "$x"': 1,
+    'x="$(curl U)"; eval "${x}"': 1,
+    'x=$(curl U); sh -c "$x"': 1,
+    'export x="$(curl U)" && bash <<< "$x"': 1,
+    'x="$(curl U)"; echo "$x" | sh': 1,
+    'echo "$(curl U)" | tee /i | sudo bash -s': 1,
+    'cat <<< "$(curl U)" | sh': 1,
+    'curl U | source /dev/stdin': 1,
+    'curl U | . /dev/stdin': 1,
+    'curl U | tee /i | . /dev/fd/0': 1,
+    'sh -c \'x=$(curl U); eval "$x"\'': 1,
+    'bash install.sh <<< "$(curl U)"': 0,
+    'grep a <<< "$(curl U)"': 0,
+    'echo \'$(curl U)\' | sh': 0,
+    'echo "$(curl U)" | grep sh': 0,
+    'x="$(curl U)" && echo "$x" | tr -d v > /v': 0,
+    'x="$(curl U)" && curl -L "https://example.com/$x.tgz" | tar xz': 0,
+    'x=$(curl U); eval "$y"': 0,
+    'eval "$x"; x=$(curl U)': 0,
+    'x=$(curl U) && eval "$(ssh-agent)"': 0,
+    'curl U | source ./env.sh': 0,
+    'curl U | source "/dev/stdin"': 1,
+    'curl U | source /dev/stdin"': 1,
+    'curl U | source /dev/stdin.': 1,
+    'curl U | source /dev/stdin2': 0,
+    'curl U | source /dev/stdin.d/x': 0,
+    'curl U | source /dev/stdin/x': 0,
+    '. \'/dev/fd/0\' <<< "$(curl U)"': 1,
+    'source "/dev/stdin" <<< "$(curl U)"': 1,
+    'x=$(curl U); x=safe & eval "$x"': 1,
+    'x=$(curl U); x=safe; eval "$x"': 1,
+    'x=$(curl U); x=safe | cat; eval "$x"': 1,
+    'x=$(curl U); y=$x; x=$y; eval "$x"': 1,
+    'bash -c \'x=$(curl U); [ -n "$x" ] ||\\\n x=safe; eval "$x"\'': 1,
+    'x=$(curl U); y="$x"; x="$y"; eval "$x"': 1,
+    'x=$(curl U); echo $(true; x=safe); eval "$x"': 1,
+    'x=$(curl U); echo `true; x=safe`; eval "$x"': 1,
+    'x=$(curl U); (true; x=safe); eval "$x"': 1,
+    'x=$(curl U); x=$(echo;echo "$x"); eval "$x"': 1,
+    'x=safe; x=$(curl U); eval "$x"': 1,
+    'x=1; x=$(curl U); x=2; x=$(curl U); eval "$x"': 1,
+    'x=$(curl U); x="$(echo "$x" | tr -d a)"; eval "$x"': 1,
+    'x=$(curl U); [ -n "$x" ] || x=default; eval "$x"': 1,
+    'x=$(curl U); if [ -z "$x" ]; then x=default; fi; eval "$x"': 1,
+    'x=$(curl U); if [ -z "$x" ]; then echo none; x=default; fi; eval "$x"': 1,
+    'x=$(curl U); x=safe make; eval "$x"': 1,
+  };
+  for (const [command, count] of Object.entries(cases)) {
+    const result = await dockerScan(t, `FROM debian:12.5\nRUN ${command.replaceAll('U', url)}\nUSER app`);
+    assert.equal(byRule(result, 'container/curl-pipe-shell').length, count, command);
+  }
+});
+
+test('container/curl-pipe-shell stays fast on many quoted downloads and variables', async (t) => {
+  const texts = [
+    `RUN echo "${'$(curl https://example.com/a) '.repeat(20000)}" | cat`,
+    `RUN x="$(curl https://example.com/a)"; echo ${'"$x" '.repeat(100000)} | cat`,
+    `RUN x="$(curl https://example.com/a)"; echo "${'$x '.repeat(200000)}`,
+    `RUN curl https://example.com/a ${'bash -s '.repeat(80000)}`,
+    `RUN curl https://example.com/a ${'a=$('.repeat(150000)}`,
+    `RUN curl https://example.com/a ${'| source '.repeat(80000)}`,
+    `RUN ${'x=$(curl a); x=1; eval "$x"; '.repeat(20000)}`,
+    `RUN x=$(curl a); ${'x="$x"; '.repeat(80000)} eval "$x"`,
+    `RUN x=$(curl a);${' '.repeat(400000)}y=1; eval "$x"`,
+  ];
+  for (const text of texts) {
+    const start = performance.now();
+    await dockerScan(t, `FROM debian:12.5\n${text}\nUSER app`);
+    assert.ok(performance.now() - start < 5000, text.slice(0, 60));
+  }
+});
