@@ -6,7 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { changedFiles, filterChanged } from '../src/changed.mjs';
@@ -372,6 +372,14 @@ test('a hostile core.fsmonitor in .git/config never runs', async (t) => {
   assert.equal(result.code, EXIT_CODES.findings);
   assert.match(result.stdout, /src\/other\.js/);
   await assert.rejects(readFile(marker), /ENOENT/);
+});
+
+test('git is never started inside the scanned repository', { skip: process.platform !== 'win32' }, async (t) => {
+  // Windows looks in the working directory before PATH.
+  const root = await makeRepo(t);
+  await copyFile(process.execPath, path.join(root, 'git.exe'));
+  const result = await runCli(['scan', '.', '--changed'], root);
+  assert.notEqual(result.code, 2, result.stderr);
 });
 
 test('a hostile filter command in .git/config is refused before any diff', async (t) => {

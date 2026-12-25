@@ -13,6 +13,7 @@ import { callTool, TOOLS, ToolArgumentsError, validateToolArguments } from './mc
 import { VERSION } from './version.mjs';
 
 const MAX_FRAME_BYTES = 1024 * 1024;
+const LIST_TTL_MS = 5 * 60 * 1000;
 
 const LEGACY_VERSIONS = Object.freeze(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']);
 const MODERN_VERSION = '2026-07-28';
@@ -113,7 +114,6 @@ async function* frames(input) {
  */
 export async function serveMcp({ root, input, output }) {
   let initialized = false;
-  let negotiatedLegacy = false;
 
   async function send(text) {
     if (!output.write(`${text}\n`)) await once(output, 'drain');
@@ -127,9 +127,6 @@ export async function serveMcp({ root, input, output }) {
     // silently dropped.
     if (!Object.hasOwn(message, 'id')) {
       if (message.jsonrpc === '2.0' && typeof message.method === 'string') {
-        // notifications/initialized completes the handshake only after an
-        // initialize that carried a protocol version string.
-        if (message.method === 'notifications/initialized' && negotiatedLegacy) initialized = true;
         return null;
       }
       return errorMessage(null, INVALID_REQUEST, 'frame is not a JSON-RPC request or notification');
@@ -166,10 +163,13 @@ export async function serveMcp({ root, input, output }) {
     }
 
     const complete = modern ? { resultType: 'complete' } : {};
+    // The stateless version requires a cache hint on lists. The answers depend
+    // on the installed version only, never on the project or the user.
+    const cacheable = modern ? { ...complete, ttlMs: LIST_TTL_MS, cacheScope: 'public' } : {};
 
     if (modern && message.method === 'server/discover') {
       return resultMessage(id, {
-        ...complete,
+        ...cacheable,
         supportedVersions: supported,
         capabilities: capabilities(),
         _meta: { 'io.modelcontextprotocol/serverInfo': serverInfo() },
@@ -186,8 +186,9 @@ export async function serveMcp({ root, input, output }) {
       }
       const requested = typeof params.protocolVersion === 'string' ? params.protocolVersion : null;
       const negotiated = requested !== null && LEGACY_VERSIONS.includes(requested) ? requested : LEGACY_VERSIONS[0];
-      initialized = false;
-      negotiatedLegacy = requested !== null;
+      // Some clients ask for the tools before they send notifications/initialized.
+      // Nothing here waits for that message, so the answer to initialize is enough.
+      initialized = requested !== null;
       return resultMessage(id, {
         protocolVersion: negotiated,
         capabilities: capabilities(),
@@ -197,10 +198,10 @@ export async function serveMcp({ root, input, output }) {
 
     if (message.method === 'tools/list' || message.method === 'tools/call') {
       if (!modern && !initialized) {
-        return errorMessage(id, INVALID_REQUEST, 'send initialize and notifications/initialized first');
+        return errorMessage(id, INVALID_REQUEST, 'send initialize first');
       }
       if (message.method === 'tools/list') {
-        return resultMessage(id, { ...complete, tools: TOOLS });
+        return resultMessage(id, { ...cacheable, tools: TOOLS });
       }
       const name = typeof params.name === 'string' ? params.name : null;
       if (name === null || !TOOLS.some((tool) => tool.name === name)) {

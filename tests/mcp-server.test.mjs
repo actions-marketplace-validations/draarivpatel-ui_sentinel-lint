@@ -144,9 +144,13 @@ test('modern stateless requests need no handshake and carry resultType complete'
   ]);
   const discover = session.messages[0].result;
   assert.equal(discover.resultType, 'complete');
+  assert.equal(discover.cacheScope, 'public');
+  assert.ok(discover.ttlMs >= 0);
   assert.deepEqual(discover.supportedVersions, ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']);
   assert.equal(discover._meta['io.modelcontextprotocol/serverInfo'].name, 'sentinel-lint');
   assert.equal(session.messages[1].result.resultType, 'complete');
+  assert.equal(session.messages[1].result.cacheScope, 'public');
+  assert.ok(session.messages[1].result.ttlMs >= 0);
 });
 
 test('an unsupported meta version is error -32022 with the supported list', async (t) => {
@@ -242,6 +246,12 @@ test('notifications/initialized before initialize does not open the handshake', 
   // first error, the initialize reply and then the tools/list reply.
   assert.equal(session.messages.length, 3);
   assert.ok(Array.isArray(session.messages[2].result.tools));
+});
+
+test('tools are listed right after initialize, without cache fields the old versions do not know', async (t) => {
+  const root = await makeTempDir(t);
+  const session = await mcpSession(root, [LEGACY_INIT, '{"jsonrpc":"2.0","id":2,"method":"tools/list"}']);
+  assert.deepEqual(Object.keys(session.messages[1].result), ['tools']);
 });
 
 test('the severity argument overrides a raised project failOn for the verdict', async (t) => {

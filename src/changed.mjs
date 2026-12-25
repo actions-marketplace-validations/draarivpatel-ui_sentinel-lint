@@ -8,6 +8,7 @@
 
 import { execFile } from 'node:child_process';
 import os from 'node:os';
+import path from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -51,9 +52,11 @@ function gitFailure(error, ref) {
  *   `allowExitOne` is set (the config query uses 1 for "no match").
  */
 async function git(cwd, args, { allowExitOne = false } = {}) {
+  // Windows looks for a program in the working directory before PATH, so git is
+  // never started inside the scanned repository, which could hold a git.exe.
   try {
-    const { stdout } = await execFileAsync('git', [...GIT_PINNED, ...args], {
-      cwd,
+    const { stdout } = await execFileAsync('git', ['-C', path.resolve(cwd), ...GIT_PINNED, ...args], {
+      cwd: path.dirname(process.execPath),
       shell: false,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: MAX_OUTPUT_BYTES,

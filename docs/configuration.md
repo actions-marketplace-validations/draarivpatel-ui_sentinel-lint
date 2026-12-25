@@ -301,7 +301,8 @@ exits 2. A revision that starts with `-` is refused. Write the revision in the
 `--changed=ref` form when anything else follows the flag on the command line.
 
 The repository's own git configuration is not trusted: the diff runs with the
-file system monitor and hooks pinned off, never through a shell, and a
+file system monitor and hooks pinned off, never through a shell and never with
+the repository as its working folder, and a
 repository that configures a `clean` or `process` filter command is refused,
 because running git there would execute it.
 
