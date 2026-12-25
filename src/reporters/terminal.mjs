@@ -176,6 +176,9 @@ export function formatTerminal(result, options = {}) {
   if (result.summary.suppressed > 0) {
     summaryParts.push(`${result.summary.suppressed} suppressed`);
   }
+  if (result.summary.omittedUnchanged !== undefined) {
+    summaryParts.push(`${result.summary.omittedUnchanged} in unchanged files not shown`);
+  }
   out.push(summaryParts.join(', '));
 
   const incomplete = result.incomplete ?? [];

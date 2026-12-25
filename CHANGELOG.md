@@ -6,6 +6,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
+- `sentinel-lint explain <rule-id>` prints the rule's section of the rule reference as plain text, with its default severity and the ignore comment. An unknown id exits 2 and names the closest known ids.
+- `scan --format agent` writes a short Markdown report for coding agents: the verdict first, each finding once with its fix and the matching explain command, identical findings grouped, at most 50 groups, and the exact command that checks the fixes again at the end. Text from the scanned repository is control stripped, kept on one line and capped.
+- `scan --changed [ref]` scans the whole repository but reports and fails only on findings in files changed against the revision (default `HEAD`), plus staged and untracked files. Every format says how many findings in unchanged files were left out (`summary.omittedUnchanged` in JSON, `runs[0].properties.omittedUnchanged` in SARIF). The diff never uses a shell, pins the file system monitor and hooks off and refuses a repository whose git config sets a filter command.
+
 - Added `terraform/kms-key-rotation-disabled`, which reports a KMS key that sets `enable_key_rotation = false`, unless it is a kind of key that cannot rotate. Contributed by [@musaaak](https://github.com/musaaak) in [#184](https://github.com/draarivpatel-ui/sentinel-lint/pull/184).
 - Added `terraform/rds-publicly-accessible`, which reports an RDS instance that sets `publicly_accessible = true`. Contributed by [@musaaak](https://github.com/musaaak) in [#186](https://github.com/draarivpatel-ui/sentinel-lint/pull/186).
 - Added `repo/python-ssl-unverified-context`, which reports Python code that turns off certificate checks with `ssl._create_unverified_context`. Contributed by [@musaaak](https://github.com/musaaak) in [#183](https://github.com/draarivpatel-ui/sentinel-lint/pull/183).

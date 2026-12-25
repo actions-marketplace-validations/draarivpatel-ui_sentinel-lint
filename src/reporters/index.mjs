@@ -6,10 +6,12 @@
  * consumer can render results without spawning a process.
  */
 
+import { formatAgent } from './agent.mjs';
 import { formatJson, toJson } from './json.mjs';
 import { formatSarif, toSarif } from './sarif.mjs';
 import { formatTerminal } from './terminal.mjs';
 
+export { formatAgent, recheckCommand } from './agent.mjs';
 export { formatJson, toJson, JSON_REPORT_VERSION } from './json.mjs';
 export { formatSarif, toSarif, SARIF_SCHEMA, SARIF_VERSION } from './sarif.mjs';
 export { formatTerminal, supportsColor } from './terminal.mjs';
@@ -17,12 +19,13 @@ export { formatTerminal, supportsColor } from './terminal.mjs';
 /**
  * Supported reporter names.
  */
-export const REPORTER_NAMES = Object.freeze(['terminal', 'json', 'sarif']);
+export const REPORTER_NAMES = Object.freeze(['terminal', 'json', 'sarif', 'agent']);
 
 const FORMATTERS = Object.freeze({
   terminal: formatTerminal,
   json: formatJson,
   sarif: formatSarif,
+  agent: formatAgent,
 });
 
 /**
