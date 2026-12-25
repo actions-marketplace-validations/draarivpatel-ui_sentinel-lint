@@ -2000,6 +2000,33 @@ The string `"true"` counts too, because Terraform reads it as `true`. Comments,
 strings and heredoc text are skipped. Only direct attributes of the two
 resources are checked, and variables are not resolved. Findings are capped at 100 per file.
 
+## terraform/kms-key-rotation-disabled
+
+Severity: `warning` | CWE: CWE-324 | Applies to: `**/*.tf`
+
+Flags `aws_kms_key` resources that explicitly set `enable_key_rotation = false`.
+Disabling automatic rotation leaves the same key material in use indefinitely.
+
+```hcl
+# finding
+resource "aws_kms_key" "primary" {
+  enable_key_rotation = false
+}
+
+# safe
+resource "aws_kms_key" "primary" {
+  enable_key_rotation = true
+}
+```
+
+Set `enable_key_rotation = true` so AWS rotates the key material automatically.
+The string `"false"` counts too, because Terraform reads it as `false`. Comments,
+strings and heredoc bodies are ignored. Only `aws_kms_key` resource blocks are
+reported. Keys that cannot rotate are skipped: asymmetric keys
+(`customer_master_key_spec` other than `"SYMMETRIC_DEFAULT"`), keys with
+non-`ENCRYPT_DECRYPT` `key_usage`, keys with `custom_key_store_id` set, or keys
+where these attributes are configured by a variable or non-literal value.
+
 ## terraform/open-security-group-ingress
 
 Severity: `critical` | CWE: CWE-284 | Applies to: `**/*.tf`

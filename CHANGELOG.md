@@ -6,6 +6,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
+- Added `terraform/kms-key-rotation-disabled`, which reports a KMS key that sets `enable_key_rotation = false`, unless it is a kind of key that cannot rotate. Contributed by [@musaaak](https://github.com/musaaak) in [#184](https://github.com/draarivpatel-ui/sentinel-lint/pull/184).
 - Added `terraform/rds-publicly-accessible`, which reports an RDS instance that sets `publicly_accessible = true`. Contributed by [@musaaak](https://github.com/musaaak) in [#186](https://github.com/draarivpatel-ui/sentinel-lint/pull/186).
 - Added `repo/python-ssl-unverified-context`, which reports Python code that turns off certificate checks with `ssl._create_unverified_context`. Contributed by [@musaaak](https://github.com/musaaak) in [#183](https://github.com/draarivpatel-ui/sentinel-lint/pull/183).
 - Added `repo/python-xml-etree-unsafe`, which reports Python code that reads XML with the standard library instead of `defusedxml`. Contributed by [@musaaak](https://github.com/musaaak) in [#182](https://github.com/draarivpatel-ui/sentinel-lint/pull/182).
