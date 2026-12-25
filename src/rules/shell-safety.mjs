@@ -33,6 +33,10 @@ const RUNNERS = new Set([
 // Commands that only print or handle their arguments, so a variable there starts nothing.
 // Not `cd`: the folder decides which file a later `./go` starts.
 const INERT = new Set(['echo', 'printf', 'mkdir', 'rm', 'chmod', 'chown', 'test']);
+// These may repeat too. They are not INERT, as a variable can name a downloaded package.
+const PACKAGE_MANAGERS = new Set(['apt-get', 'apt', 'apk', 'yum', 'dnf']);
+// A path, pattern, package file, config file or setting can hand them a download.
+const OWN_INPUT = /[/*?[\]~]|\.(?:deb|rpm|apk)$|^-(?:[A-Za-z]*[co]|-(?:con|opt|setopt))/;
 
 const BLANKS = /[ \t]+/y;
 const OPERATOR = /\|\||&&|\|&?|;|\n|&(?![&>])/y;
@@ -96,7 +100,8 @@ function isPlainCommand(words, piped, state, depth) {
   if (RUNNERS.has(name)) return false;
   if (FILTERS.has(name)) return true;
   if (piped) return false;
-  if (INERT.has(program.text)) state.inert.set(name, (state.inert.get(name) ?? 0) + 1);
+  const repeatable = INERT.has(program.text) || (PACKAGE_MANAGERS.has(program.text) && !args.some((word) => OWN_INPUT.test(word.text)));
+  if (repeatable) state.repeatable.set(name, (state.repeatable.get(name) ?? 0) + 1);
   else if (name !== 'curl' && name !== 'wget') state.started.push(name);
   return true;
 }
@@ -135,11 +140,11 @@ function isPlainScript(text, state, depth) {
 
 /** True when the whole command is understood and no shell gets a download. */
 function isPlain(text) {
-  const state = { names: new Map(), started: [], inert: new Map(), runsFile: false };
+  const state = { names: new Map(), started: [], repeatable: new Map(), runsFile: false };
   // A file that is named twice can be a download that is started afterwards.
   if (!isPlainScript(text, state, 0) || state.started.some((name) => state.names.get(name) !== 1)) return false;
   // Such a command may repeat, but a download saved under its name is still noticed.
-  if ([...state.inert].some(([name, uses]) => state.names.get(name) !== uses)) return false;
+  if ([...state.repeatable].some(([name, uses]) => state.names.get(name) !== uses)) return false;
   // Wget picks the name of the file itself.
   return !(state.runsFile && state.names.has('wget'));
 }
