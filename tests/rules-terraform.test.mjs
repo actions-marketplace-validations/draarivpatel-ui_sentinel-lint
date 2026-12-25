@@ -196,6 +196,13 @@ module "m" { acl = "public-read" }
   assert.deepEqual(byRule(result, RULE_ID).map((f) => [f.line, f.column]), [[2, 3], [3, 3], [5, 14]]);
 });
 
+test('finds settings in the objects of a list', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': 'locals {\n  type = [{ acl = "public-read" }]\n  protocol = [\n    { acl = "public-read" },\n  ]\n}\n',
+  });
+  assert.deepEqual(byRule(result, RULE_ID).map((f) => [f.line, f.column]), [[2, 13], [4, 7]]);
+});
+
 // In groups, so that the limit does not depend on how many pieces and rules there are.
 const BROKEN_PIECES = [
   '{', '}', '"${', '"', '/*', '/* x', '<<A\n', '<<A', 'resource "a" ', 'a ', 'acl=', 'acl=(', '{acl=x\n', '"${{', '%{', '\\', '<<-A\nB\n', 'acl="${x}"\n',

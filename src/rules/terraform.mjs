@@ -21,6 +21,9 @@ const SECURITY_GROUP_NAMES = new Set([
   'cidr_ipv4',
   'cidr_ipv6',
 ]);
+// The settings whose value is a list that a rule needs. Other lists are read like the rest
+// of the file, because an object in them can hold settings of its own.
+const LIST_NAMES = new Set(['cidr_blocks', 'ipv6_cidr_blocks']);
 // The names of all rules here. A new rule adds its names too.
 const WATCHED_NAMES = new Set([
   ...PUBLIC_ACL_NAMES,
@@ -55,7 +58,7 @@ function heredocEnd(text, start, name) {
 /**
  * The assignments `name = value` of a Terraform file for the wanted names, outside
  * strings, comments and heredocs. Each has its value as `text` for a plain string,
- * as `word`, or as `list` with the plain strings that are whole items of a list. The
+ * as `word`, or for LIST_NAMES as `list` with the plain strings that are whole items. The
  * `block` around it is `{ type, labels, parent, offset }`. An object and every other
  * pair of braces is a block with the type null.
  */
@@ -126,7 +129,7 @@ function readAssignments(text, names) {
     }
     // The value can stand in brackets.
     if (match[0] === '(' && pending !== null) continue;
-    if (match[0] === '[' && pending !== null) {
+    if (match[0] === '[' && pending !== null && LIST_NAMES.has(pending.name)) {
       pending.list = [];
       list = { items: pending.list, item: undefined, fresh: true, depth: 1 };
       pending = null;
