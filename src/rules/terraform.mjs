@@ -10,8 +10,15 @@ const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
 const EBS_NAMES = new Set(['encrypted']);
 const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
 const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
+const RDS_PUBLICLY_ACCESSIBLE_NAMES = new Set(['publicly_accessible']);
+const RDS_PUBLIC_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster_instance']);
 // The names of the rules that look at one setting at a time. A new rule of that kind adds its names.
-const SETTING_NAMES = new Set([...PUBLIC_ACL_NAMES, ...EBS_NAMES, ...RDS_ENCRYPTION_NAMES]);
+const SETTING_NAMES = new Set([
+  ...PUBLIC_ACL_NAMES,
+  ...EBS_NAMES,
+  ...RDS_ENCRYPTION_NAMES,
+  ...RDS_PUBLICLY_ACCESSIBLE_NAMES,
+]);
 const PUBLIC_ACL_VALUES = [
   'public-read',
   'public-read-write',
@@ -277,6 +284,38 @@ const unencryptedRdsInstance = defineRule({
   },
 });
 
+const rdsPubliclyAccessible = defineRule({
+  id: 'terraform/rds-publicly-accessible',
+  title: 'RDS instance is publicly accessible',
+  category: 'terraform',
+  severity: 'error',
+  cwe: 'CWE-284',
+  docsUrl: DOCS + 'terraformrds-publicly-accessible',
+  rationale:
+    'An RDS instance with publicly_accessible enabled gets a public address, so only its security group keeps the internet out. Public database endpoints increase exposure to brute force, vulnerability scanning and unauthorized access.',
+  fix:
+    'Set publicly_accessible = false and place the database in private subnets. Expose access only through controlled application or bastion paths.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, RDS_PUBLICLY_ACCESSIBLE_NAMES)) {
+      // Terraform reads the string "true" as the value true.
+      if ((word ?? text) !== 'true' || block?.type !== 'resource' || !RDS_PUBLIC_RESOURCE_TYPES.has(block.labels[0])) {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'RDS instance sets publicly_accessible = true, so the database gets a public address. Set publicly_accessible to false.',
+      });
+    }
+    return findings;
+  },
+});
+
 const SECURITY_GROUP_NAMES = new Set([
   'type',
   'from_port',
@@ -402,5 +441,6 @@ export const terraformRules = Object.freeze([
   publicBucketAcl,
   unencryptedEbsVolume,
   unencryptedRdsInstance,
+  rdsPubliclyAccessible,
   openSecurityGroupIngress,
 ]);
