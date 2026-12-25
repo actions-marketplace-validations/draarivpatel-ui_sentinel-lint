@@ -788,3 +788,18 @@ test('a literal at the start of an expression is not the assigned value', async 
   assert.deepEqual(byRule(result, 'terraform/unencrypted-rds-instance'), []);
   assert.deepEqual(byRule(result, 'terraform/rds-publicly-accessible').map((f) => f.line), [9]);
 });
+
+test('a literal that decides a whole condition is the assigned value', async (t) => {
+  const database = (expose, encrypt) => `resource "aws_db_instance" "db" {\n  publicly_accessible = ${expose}\n  storage_encrypted = ${encrypt}\n}\n`;
+  const fixed = await scanTree(t, {
+    'main.tf': database('true || var.expose', 'false && var.encrypt') + database('(true || var.expose)', '(false && var.encrypt) # off'),
+  });
+  assert.deepEqual(byRule(fixed, 'terraform/rds-publicly-accessible').map((f) => f.line), [2, 6]);
+  assert.deepEqual(byRule(fixed, 'terraform/unencrypted-rds-instance').map((f) => f.line), [3, 7]);
+
+  const open = await scanTree(t, {
+    'main.tf': database('true || var.a ? var.b : false', 'false && var.a || var.b') + database('(true || var.a) == var.b', '(false && var.a) || var.b'),
+  });
+  assert.deepEqual(byRule(open, 'terraform/rds-publicly-accessible'), []);
+  assert.deepEqual(byRule(open, 'terraform/unencrypted-rds-instance'), []);
+});

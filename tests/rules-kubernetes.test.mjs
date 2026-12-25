@@ -1434,3 +1434,9 @@ test('nested annotation merges take precedence over later mappings', async (t) =
   ].join('\n');
   assert.deepEqual(await apparmorFindings(t, text), []);
 });
+
+test('the last of several merge keys in one Kubernetes mapping wins', async (t) => {
+  const pod = (first, second) => ['kind: Pod', 'spec:', `  <<: {hostNetwork: ${first}}`, `  <<: {hostNetwork: ${second}}`];
+  const text = [...pod(false, true), '---', ...pod(true, false)].join('\n');
+  assert.deepEqual(await hostPositions(t, text), [[4, 8]]);
+});
