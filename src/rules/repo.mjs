@@ -1302,6 +1302,96 @@ const pythonShelveOpen = defineRule({
   },
 });
 
+const UNSAFE_XML_MODULES = new Set([
+  'xml.etree.ElementTree',
+  'xml.dom.minidom',
+  'xml.dom.pulldom',
+  'xml.sax',
+  'xml.parsers.expat',
+]);
+
+const UNSAFE_XML_FROM_NAMES = new Map([
+  ['xml.etree', new Set(['ElementTree'])],
+  ['xml.dom', new Set(['minidom', 'pulldom'])],
+  ['xml.parsers', new Set(['expat'])],
+]);
+
+function isUnsafeXmlModule(name) {
+  for (const mod of UNSAFE_XML_MODULES) {
+    if (name === mod || name.startsWith(mod + '.')) return true;
+  }
+  return false;
+}
+
+function unsafeXmlImportStarts(masked) {
+  const starts = [];
+  const re = /(?<![\w.])(?:from\s+(?<module>[\w.]+)\s+import\s+(?:\((?<bracket>[^()]*)\)|(?<names>(?:[^\n;\\]|\\(?:\r?\n|.))*))|import\s+(?<modules>(?:[^\n;\\]|\\(?:\r?\n|.))*))/g;
+  for (const match of masked.matchAll(re)) {
+    const { module, bracket, names, modules } = match.groups;
+    if (modules !== undefined) {
+      const entries = modules.replace(/\\\r?\n/g, ' ').split(',');
+      for (const entry of entries) {
+        const imported = PYTHON_MODULE_NAME_RE.exec(entry.trim());
+        if (!imported) continue;
+        const name = imported[1].replace(/\s+/g, '');
+        if (isUnsafeXmlModule(name)) {
+          starts.push(match.index);
+          break;
+        }
+      }
+      continue;
+    }
+
+    if (module !== undefined && isUnsafeXmlModule(module)) {
+      starts.push(match.index);
+      continue;
+    }
+
+    const allowed = module ? UNSAFE_XML_FROM_NAMES.get(module) : undefined;
+    if (!allowed) continue;
+    const entries = (bracket ?? names ?? '').replace(/\\\r?\n/g, ' ').split(',');
+    for (const entry of entries) {
+      const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+      if (!imported) continue;
+      if (allowed.has(imported[1])) {
+        starts.push(match.index);
+        break;
+      }
+    }
+  }
+  return starts;
+}
+
+const pythonXmlEtreeUnsafe = defineRule({
+  id: 'repo/python-xml-etree-unsafe',
+  title: 'Python stdlib XML parser is vulnerable to XXE',
+  category: 'repo',
+  severity: 'error',
+  cwe: 'CWE-611',
+  docsUrl: DOCS + 'repopython-xml-etree-unsafe',
+  rationale:
+    'The Python standard-library XML parsers such as xml.etree.ElementTree, xml.dom.minidom, xml.dom.pulldom, xml.sax and xml.parsers.expat are not hardened against XML external entity (XXE) attacks. Parsing untrusted XML with them can expose local files or cause network requests.',
+  fix: 'Use defusedxml (for example defusedxml.ElementTree, defusedxml.minidom, defusedxml.pulldom, defusedxml.sax or defusedxml.expatreader) instead of the stdlib XML modules.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    const findings = [];
+    for (const start of unsafeXmlImportStarts(maskPythonSource(ctx.text))) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, start);
+      findings.push({
+        line,
+        column,
+        message:
+          'Unsafe stdlib XML parser import detected. Use defusedxml instead of xml.etree.ElementTree, xml.dom.minidom/pulldom, xml.sax or xml.parsers.expat to prevent XXE.',
+      });
+    }
+    return findings;
+  },
+});
+
 export const repoRules = Object.freeze([
   hardcodedToken,
   dangerousEval,
@@ -1314,6 +1404,7 @@ export const repoRules = Object.freeze([
   pythonTempfileMktemp,
   pythonMarshalLoads,
   pythonShelveOpen,
+  pythonXmlEtreeUnsafe,
   pythonFlaskDebugTrue,
   pythonHashlibWeakHash,
 ]);

@@ -1668,6 +1668,31 @@ scope or reassignment tracking. Direct use of `shelve.Shelf` and
 `shelve.DbfilenameShelf` is not covered, and the rule does not determine whether
 the file is trusted.
 
+## repo/python-xml-etree-unsafe
+
+Severity: `error` | CWE: CWE-611 | Applies to: `**/*.py`
+
+Flags imports of Python standard-library XML parsers that are not hardened
+against XML external entity (XXE) attacks: `xml.etree.ElementTree`,
+`xml.dom.minidom`, `xml.dom.pulldom`, `xml.sax` and `xml.parsers.expat`.
+This includes `import ...`, `from ... import ...` and aliased imports.
+
+```python
+# finding
+import xml.etree.ElementTree as ET
+from xml.dom import minidom
+from xml.parsers.expat import ParserCreate
+
+# safe
+import defusedxml.ElementTree as ET
+from defusedxml import minidom
+```
+
+Comments and string literal contents are masked, so documentation or examples
+that mention these module names do not trigger findings. Use `defusedxml`
+(`defusedxml.ElementTree`, `defusedxml.minidom`, `defusedxml.pulldom`,
+`defusedxml.sax` or `defusedxml.expatreader`) for untrusted XML input.
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`

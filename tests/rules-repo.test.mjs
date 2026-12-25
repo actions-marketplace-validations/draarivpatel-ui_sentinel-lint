@@ -1326,3 +1326,81 @@ test('repo/committed-dotenv reads lines that end with a lone carriage return', a
     [['a/.env', 1, 12], ['b/.env', 2, 2]],
   );
 });
+
+const XML_RULE = 'repo/python-xml-etree-unsafe';
+
+test('repo/python-xml-etree-unsafe flags unsafe stdlib XML imports', async (t) => {
+  const result = await scanTree(t, {
+    'et.py': [
+      'import xml.etree.ElementTree',
+      'import xml.etree.ElementTree as ET',
+      'from xml.etree import ElementTree',
+      'from xml.etree.ElementTree import parse, fromstring',
+    ].join('\n') + '\n',
+    'dom.py': [
+      'import xml.dom.minidom',
+      'from xml.dom.minidom import parseString',
+      'import xml.dom.pulldom',
+      'from xml.dom import pulldom',
+      'from xml.dom import minidom as md, pulldom',
+    ].join('\n') + '\n',
+    'sax.py': [
+      'import xml.sax',
+      'from xml.sax import make_parser',
+      'import xml.sax.handler',
+    ].join('\n') + '\n',
+    'expat.py': [
+      'import xml.parsers.expat',
+      'from xml.parsers import expat',
+      'from xml.parsers.expat import ParserCreate',
+    ].join('\n') + '\n',
+  });
+
+  const findings = byRule(result, XML_RULE);
+  assert.deepEqual(
+    findings.map((f) => [f.file, f.line]),
+    [
+      ['dom.py', 1],
+      ['dom.py', 2],
+      ['dom.py', 3],
+      ['dom.py', 4],
+      ['dom.py', 5],
+      ['et.py', 1],
+      ['et.py', 2],
+      ['et.py', 3],
+      ['et.py', 4],
+      ['expat.py', 1],
+      ['expat.py', 2],
+      ['expat.py', 3],
+      ['sax.py', 1],
+      ['sax.py', 2],
+      ['sax.py', 3],
+    ]
+  );
+  assert.equal(findings[0].severity, 'error');
+  assert.equal(findings[0].cwe, 'CWE-611');
+  assert.match(findings[0].message, /defusedxml/);
+});
+
+test('repo/python-xml-etree-unsafe ignores defusedxml and non-code mentions', async (t) => {
+  const result = await scanTree(t, {
+    'safe.py': [
+      'import defusedxml.ElementTree as ET',
+      'from defusedxml import minidom',
+      'from defusedxml import pulldom',
+      'from defusedxml.sax import make_parser',
+      'from defusedxml.expatreader import create_parser',
+      'import xml.etree.ElementPath',
+      'from xml.dom import Node',
+      'from xml.parsers import expat_errors',
+    ].join('\n') + '\n',
+    'text.py': [
+      '# import xml.etree.ElementTree',
+      'DOC = """from xml.dom import minidom"""',
+      "MSG = 'import xml.parsers.expat'",
+    ].join('\n') + '\n',
+    'other.txt': 'import xml.etree.ElementTree\nfrom xml.sax import parse\n',
+  });
+
+  assert.equal(byRule(result, XML_RULE).length, 0);
+});
