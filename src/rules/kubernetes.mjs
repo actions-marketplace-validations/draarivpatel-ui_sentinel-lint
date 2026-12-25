@@ -266,7 +266,7 @@ const isTrue = (value) => isBoolean(value, YAML_TRUE_WORDS);
 const isFalse = (value) => isBoolean(value, YAML_FALSE_WORDS);
 
 /** The number zero in any YAML spelling. As above, a quoted one needs a tag. */
-function isZero(value) {
+export function isZero(value) {
   return value !== null && (value.style === 'plain' ? !STRING_TAGS.has(value.tag) : INTEGER_TAGS.has(value.tag)) && /^[-+]?0(?:[0_]*(?:\.0+)?|[xob][0_]*0)$/.test(value.value);
 }
 

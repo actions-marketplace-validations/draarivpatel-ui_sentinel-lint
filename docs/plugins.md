@@ -43,7 +43,7 @@ scan a project you do not trust.
 import { scan, formatSarif } from 'sentinel-lint';
 
 const result = await scan({ root: process.cwd() });
-process.stdout.write(formatSarif(result, { version: '0.11.0' }));
+process.stdout.write(formatSarif(result, { version: '0.12.2' }));
 ```
 
 `scan` never throws for a rule failure. A rule that crashes or returns junk

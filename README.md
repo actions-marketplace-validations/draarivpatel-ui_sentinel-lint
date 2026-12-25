@@ -30,7 +30,7 @@ Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
 also finds committed credentials, such as cloud keys and database passwords. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **72 security rules**, runs offline and has no runtime dependencies.
+It ships **73 security rules**, runs offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -70,7 +70,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: draarivpatel-ui/sentinel-lint@v0.11.0
+      - uses: draarivpatel-ui/sentinel-lint@v0.12.2
         with:
           fail-on: high
 ```
@@ -87,7 +87,7 @@ To see findings in the Security tab of your repository, follow the
 | ---- | ----- | -------- |
 | GitHub Actions | 10 | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target`, self-hosted runners on PRs |
 | AI agent instructions | 5 | Hidden Unicode, remote shell installers, instructions that leak keys |
-| Containers | 12 | Root users, privileged mode, host PID/IPC, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
+| Containers | 13 | Root users, privileged mode, host PID/IPC, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
 | Kubernetes | 14 | Privileged containers, root users, privilege escalation, unmasked `/proc`, dangerous capabilities, seccomp turned off, host namespaces and `hostPath` volumes in manifests and Helm charts |
 | CircleCI | 1 | Orbs on `volatile`, major-only or missing versions |
 | GitLab CI | 1 | Job images with no tag or on `latest` |
@@ -98,7 +98,7 @@ To see findings in the Security tab of your repository, follow the
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 72 rules</b></summary>
+<summary><b>See all 73 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
@@ -129,6 +129,7 @@ To see findings in the Security tab of your repository, follow the
 | [`container/compose-cap-add-dangerous`](docs/rules.md#containercompose-cap-add-dangerous) | error | Compose service adds a dangerous Linux capability via `cap_add` |
 | [`container/compose-pid-ipc-host`](docs/rules.md#containercompose-pid-ipc-host) | error | Compose service sets `pid: host` or `ipc: host` |
 | [`container/compose-apparmor-unconfined`](docs/rules.md#containercompose-apparmor-unconfined) | error | Compose service disables AppArmor confinement via `security_opt` |
+| [`container/compose-user-root`](docs/rules.md#containercompose-user-root) | error | Compose service explicitly sets `user` to root or uid `0` |
 | [`k8s/privileged-container`](docs/rules.md#k8sprivileged-container) | critical | Kubernetes container sets `privileged: true` or passes `--privileged` |
 | [`k8s/host-network-enabled`](docs/rules.md#k8shost-network-enabled) | error | Kubernetes pod spec sets `hostNetwork`, `hostPID` or `hostIPC` to `true` |
 | [`k8s/share-process-namespace`](docs/rules.md#k8sshare-process-namespace) | warning | Kubernetes pod spec shares its process namespace across containers |

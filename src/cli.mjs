@@ -448,6 +448,7 @@ async function commandScan(options, io) {
     quiet: options.quiet,
     color: options.color ?? undefined,
     ...(options.maxFindings === null ? {} : { maxFindings: options.maxFindings }),
+    ...(configResult.path === null ? {} : { configPath: configResult.path }),
   });
 
   if (options.output !== null) {
@@ -455,7 +456,12 @@ async function commandScan(options, io) {
       write(io.stdout, report);
     } else {
       const outputPath = path.resolve(io.cwd, options.output);
-      await writeInside(outputPath, options.output, guardedFolders, report);
+      try {
+        await writeInside(outputPath, options.output, guardedFolders, report);
+      } catch (error) {
+        if (error instanceof UsageError) throw error;
+        throw new UsageError(`could not write report file ${options.output}: ${error.code ?? error.message}`);
+      }
       if (!options.quiet) {
         write(io.stderr, `sentinel-lint: wrote ${format} report to ${path.relative(io.cwd, outputPath) || outputPath}\n`);
       }

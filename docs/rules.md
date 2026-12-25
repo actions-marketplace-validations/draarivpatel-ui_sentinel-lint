@@ -521,7 +521,9 @@ switches back; only the runtime image is reported.
 Flags `RUN` instructions that pipe `curl` or `wget` output into `sh`, `bash` or
 another shell, including `sudo` and `env` wrappers, shells named by path, shell
 `-c` wrappers, exec form, here-documents, `ONBUILD`, `bash <(curl ...)`,
-`eval "$(curl ...)"` and backslash continuations. A quoted echo example that only prints text is not flagged.
+`eval "$(curl ...)"` and backslash continuations. A here-string for a shell, as
+in `bash <<< "$(curl ...)"`, a pipe into `source /dev/stdin` and a variable that
+gets the download first, as in `x=$(curl ...); eval "$x"`, are flagged as well. A quoted echo example that only prints text is not flagged.
 A script given to `-c` is flagged when it runs the download. It is not flagged
 when all of it is plain text that can be read and no shell gets the download, as
 in `sh -c "curl ... | tar xz"`. A script with variables, backslashes, joined
@@ -531,6 +533,10 @@ download and a pipe, because it cannot be ruled out.
 A here-document is read when the `RUN` starts with it or with a shell, as in
 `RUN <<EOF` and `RUN bash <<EOF`. One that reaches a shell later in the line, as in
 `RUN cat <<EOF | sh`, is not.
+
+The rule is about shells and about one command that hands the download over. A
+download into another interpreter, as in `curl ... | python3`, a file that is
+saved and started later, and PowerShell are not covered.
 
 Use a pinned artifact and verify a checksum or signature before execution.
 
@@ -732,6 +738,33 @@ Remove the unconfined entry and use the default profile or an approved named
 profile such as `apparmor:docker-default`. A service's own `security_opt`
 overrides a merged `<<` key. Comments and other `security_opt` values stay
 clean.
+
+## container/compose-user-root
+
+- Severity: error
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: Compose YAML files
+
+Flags Compose services that explicitly set `user` to `root` or uid `0`,
+including `root:root`, `0:0`, `0:<gid>`, `root:<gid>`, quoted values, YAML
+aliases, `<<` merge keys and defaults such as `${APP_USER:-root}`. Only the user
+part before `:` is checked, so values like `1000:0` and `1000:root` stay clean.
+
+```yaml
+services:
+  app:
+    image: example/app:1.0.0
+    user: "1000:1000"   # clean
+    # user: root        # clean (comment)
+  admin:
+    image: example/app:1.0.0
+    user: "0:1000"      # finding
+```
+
+Set `user` to a dedicated non-root account or non-zero `uid:gid` and ensure any
+writable volumes match that account. A service's own `user` overrides a merged
+`<<` key, and `user` keys under `environment` or extension blocks stay clean.
 
 ## k8s/privileged-container
 
@@ -1313,6 +1346,17 @@ database passwords (also inside a connection string) and PEM private key
 headers. A match with a word such as `example`, `placeholder` or `your_` within
 120 characters on the same line is skipped.
 
+A PEM private key header is skipped only when nothing in the file looks like
+its key. All of this has to be true:
+
+- a closing quote, a backtick, a slash that ends a regular expression or `...`
+  comes right after the header
+- no key-like text comes after it, which is 16 or more base64 characters with a
+  digit or a plus sign among them, also when they are split over several
+  strings or lines
+- the file has no `-----END` marker and no run of 40 or more such characters,
+  before or after the header
+
 The patterns match synthetic formats only. No real credential is embedded in
 this repository or its tests.
 
@@ -1335,10 +1379,12 @@ and column values still match the source.
 - Files: the same JavaScript and markup globs
 
 Flags `dangerouslySetInnerHTML`, `.innerHTML =` / `.outerHTML =` and
-`document.write`. Assignments to `innerHTML` or `outerHTML` are ignored when
-the entire value is a single string literal, a template literal without
-interpolation, or `null`. Concatenation and interpolated templates are still
-reported. Use `textContent`, an escaping
+`document.write`. The assignment can also be `+=`, `??=`, `||=` or `&&=`, and a
+comparison is not one. Assignments to `innerHTML` or `outerHTML` are ignored when
+the entire value is fixed: a single string literal, a template literal without
+interpolation, fixed strings joined with `+`, or `null`, with brackets around
+the value or a joined piece allowed. One variable among the joined pieces and
+interpolated templates are still reported. Use `textContent`, an escaping
 template engine or a maintained sanitizer.
 
 ## repo/child-process-injection
@@ -1381,11 +1427,14 @@ expose sensitive configuration. Non-placeholder values are not necessarily
 credentials, so the rule reports a warning.
 
 Example and sample files are also scanned. Empty values, `true` and `false`,
-obvious placeholders, local addresses such as `http://localhost:8080/api` and
-standalone environment variable references are ignored. A placeholder word or a
-local host next to the shape of a token, a random looking value, a password or
-a query string is not. Only the first
-non-placeholder assignment per file is reported, without exposing its value.
+obvious placeholders, local addresses such as `http://localhost:8080/api`,
+standalone environment variable references, and masked values are ignored. A
+masked value is only asterisks or only the letter `x`, such as `*****` or
+`xxxxxxxx`. A key prefix `sk-` or `sb_publishable_` followed by `...`, such as
+`sk-...`, is ignored too. A placeholder word or a local host next to the shape
+of a token, a random looking value, a password or a query string is not. Only
+the first non-placeholder assignment per file is reported, without exposing its
+value.
 
 ```dotenv
 # finding
@@ -1395,6 +1444,8 @@ API_KEY=synthetic-secret-123
 API_KEY=your-api-key-here
 PASSWORD=sample-password
 TOKEN=changeme
+OPENAI_API_KEY=sk-...
+MASKED_KEY=*****
 ```
 
 Review committed dotenv values, move sensitive configuration to a secret

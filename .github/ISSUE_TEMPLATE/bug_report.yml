@@ -24,6 +24,6 @@ body:
     id: versions
     attributes:
       label: Versions
-      placeholder: sentinel-lint 0.11.0, Node.js 22, macOS
+      placeholder: sentinel-lint 0.12.2, Node.js 22, macOS
     validations:
       required: true
