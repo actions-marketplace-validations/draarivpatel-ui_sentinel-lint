@@ -31,7 +31,8 @@ const RUNNERS = new Set([
 ]);
 
 // Commands that only print or handle their arguments, so a variable there starts nothing.
-const INERT = new Set(['echo', 'printf', 'mkdir', 'cd', 'rm', 'chmod', 'chown', 'test']);
+// Not `cd`: the folder decides which file a later `./go` starts.
+const INERT = new Set(['echo', 'printf', 'mkdir', 'rm', 'chmod', 'chown', 'test']);
 
 const BLANKS = /[ \t]+/y;
 const OPERATOR = /\|\||&&|\|&?|;|\n|&(?![&>])/y;

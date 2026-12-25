@@ -115,3 +115,95 @@ resource "aws_s3_object" "page" {
   });
   assert.deepEqual(byRule(result, RULE_ID).map((f) => f.line), [3, 6]);
 });
+
+const ACCESS = 'aws_s3_bucket_public_access_block';
+
+test('reads every way to write the head of a block', async (t) => {
+  const heads = [
+    `resource "${ACCESS}" "x" {`,
+    `resource ${ACCESS} x {`,
+    `resource "${ACCESS}" "x"{`,
+    `resource/* a */"${ACCESS}" /* b */ "x" /* c */ {`,
+    `resource "${ACCESS}" "x" { # comment`,
+    `resource "${ACCESS}" "x" /* two\nlines */ {`,
+  ];
+  for (const head of heads) {
+    const result = await scanTree(t, { 'main.tf': `${head}\n  block_public_acls = false\n}\n` });
+    assert.equal(byRule(result, RULE_ID).length, 1, head);
+  }
+  const others = [
+    `data "${ACCESS}" "x" {`,
+    `resource "aws_other" "${ACCESS}" {`,
+    `resource "aws_other" "x" {\n  nested "${ACCESS}" {`,
+    `${ACCESS} "x" {`,
+  ];
+  for (const head of others) {
+    const result = await scanTree(t, { 'main.tf': `${head}\n  block_public_acls = false\n}\n` });
+    assert.deepEqual(byRule(result, RULE_ID), [], head);
+  }
+});
+
+test('reads on behind strings with an interpolation', async (t) => {
+  const values = [
+    '"${file("${path.module}/*.sh")}"',
+    '"${join("/*", ["a", "}"])}"',
+    '"${{ a = "{" }["a"]}/*"',
+    '"%{ if var.a == "/*" }x%{ else }{%{ endif }"',
+    '"$${ /* {"',
+    '"\\" /* {"',
+    '"${\n  var.a /* } */\n}/*"',
+    '"${upper("${lower("${var.a}//")}#")}"',
+  ];
+  for (const value of values) {
+    const text = `locals {\n  s = ${value}\n}\nresource "aws_s3_bucket" "b" {\n  acl = "public-read"\n}\n`;
+    const result = await scanTree(t, { 'main.tf': text });
+    const line = text.split('\n').length - 2;
+    assert.deepEqual(byRule(result, RULE_ID).map((f) => [f.line, f.column]), [[line, 3]], value);
+  }
+});
+
+test('ignores settings in strings, interpolations and heredocs', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_instance" "x" {
+  a = "acl = \\"public-read\\""
+  b = "\${jsonencode({ acl = "public-read" })}"
+  c = <<-END-TEXT
+    acl = "public-read"
+    "
+    END-TEXT
+  d = <<EOT
+  EOT acl = "public-read"
+EOT
+  e      = other.acl == "public-read"
+  my-acl = "public-read"
+  acl    = var.acl
+  acl    = "\${var.a}public-read"
+}
+`,
+  });
+  assert.deepEqual(byRule(result, RULE_ID), []);
+});
+
+test('reads a value in brackets and one behind a comment', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_s3_bucket" "b" {
+  acl = ("public-read")
+  acl /* a */ = /* b */ "public-read"
+}
+module "m" { acl = "public-read" }
+`,
+  });
+  assert.deepEqual(byRule(result, RULE_ID).map((f) => [f.line, f.column]), [[2, 3], [3, 3], [5, 14]]);
+});
+
+test('stays fast on broken Terraform files', async (t) => {
+  const pieces = [
+    '{', '}', '"${', '"', '/*', '/* x', '<<A\n', '<<A', 'resource "a" ', 'a ', 'acl=', 'acl=(', '{acl=x\n', '"${{', '%{', '\\', '<<-A\nB\n', 'acl="${x}"\n',
+  ];
+  const start = performance.now();
+  const result = await scanTree(t, Object.fromEntries(
+    pieces.map((piece, index) => [`f${index}.tf`, piece.repeat(Math.floor(900_000 / piece.length))]),
+  ));
+  assert.ok(!result.diagnostics.some((entry) => entry.code === 'rule-error'));
+  assert.ok(performance.now() - start < 15_000);
+});

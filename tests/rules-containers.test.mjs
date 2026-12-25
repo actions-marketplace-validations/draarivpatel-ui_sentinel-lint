@@ -1502,6 +1502,7 @@ test('container/curl-pipe-shell keeps the finding when a variable can be run', a
     'echo "`cat key.gpg`"',
     'curl -o /usr/local/bin/mkdir https://example.com/m && mkdir /x',
     'echo ok > echo && sh echo',
+    'cd "$DIR" && ./go',
   ];
   for (const command of rest) {
     const result = await dockerScan(t, `FROM debian:12.5\nRUN ${KEY_DOWNLOAD} && ${command}`);
