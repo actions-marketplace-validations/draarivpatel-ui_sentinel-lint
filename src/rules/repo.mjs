@@ -1521,6 +1521,97 @@ const pythonXmlEtreeUnsafe = defineRule({
   },
 });
 
+// Default HTTPS context assignments whose value is the unverified context helper.
+const SSL_UNVERIFIED_ASSIGN_RE =
+  /(?<![\w.])(?<module>[A-Za-z_]\w*)\s*\.\s*_create_default_https_context\s*=(?!=)\s*(?:(?<rhsModule>[A-Za-z_]\w*)\s*\.\s*)?(?<function>[A-Za-z_]\w*)\b(?!\s*\()/g;
+// The helper kept under another name, as in `unverified = ssl._create_unverified_context`.
+const SSL_UNVERIFIED_NAME_RE =
+  /(?<![\w.])(?<name>[A-Za-z_]\w*)\s*=(?!=)\s*(?<module>[A-Za-z_]\w*)\s*\.\s*_create_unverified_context\b(?!\s*\()/g;
+
+/**
+ * Where ssl._create_unverified_context is called, or where the unverified
+ * context helper is assigned to ssl._create_default_https_context, through the
+ * module or an imported name, read from masked text.
+ */
+function sslUnverifiedContexts(masked) {
+  const moduleNames = new Set();
+  const functionNames = new Set();
+  const calls = [];
+  for (const match of masked.matchAll(PYTHON_IMPORT_OR_CALL_RE)) {
+    const { module, bracket, names, modules, name, attribute } = match.groups;
+    if (name !== undefined) {
+      if (attribute === undefined || attribute === '_create_unverified_context') {
+        calls.push({ index: match.index, name, attribute });
+      }
+      continue;
+    }
+    if (module !== undefined && module !== 'ssl') continue;
+    const entries = (bracket ?? names ?? modules ?? '').replace(/\\\r?\n/g, ' ').split(',');
+    for (const entry of entries) {
+      const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+      if (!imported) continue;
+      const [, original, alias] = imported;
+      if (module === undefined) {
+        if (original === 'ssl') moduleNames.add(alias ?? original);
+      } else {
+        moduleNames.add('ssl');
+        if (original === '_create_unverified_context') functionNames.add(alias ?? original);
+      }
+    }
+  }
+
+  for (const match of masked.matchAll(SSL_UNVERIFIED_NAME_RE)) {
+    if (moduleNames.has(match.groups.module)) functionNames.add(match.groups.name);
+  }
+
+  const hits = new Set();
+  for (const { index, name, attribute } of calls) {
+    if (attribute === undefined ? functionNames.has(name) : moduleNames.has(name)) {
+      hits.add(index);
+    }
+  }
+  for (const match of masked.matchAll(SSL_UNVERIFIED_ASSIGN_RE)) {
+    const { module, rhsModule, function: rhs } = match.groups;
+    if (!moduleNames.has(module)) continue;
+    const usesFunction =
+      rhsModule === undefined
+        ? functionNames.has(rhs)
+        : moduleNames.has(rhsModule) && rhs === '_create_unverified_context';
+    if (usesFunction) hits.add(match.index);
+  }
+  return [...hits].sort((left, right) => left - right);
+}
+
+const pythonSslUnverifiedContext = defineRule({
+  id: 'repo/python-ssl-unverified-context',
+  title: 'Python SSL context disables certificate verification',
+  category: 'repo',
+  severity: 'error',
+  cwe: 'CWE-295',
+  docsUrl: DOCS + 'repopython-ssl-unverified-context',
+  rationale:
+    'ssl._create_unverified_context and assigning it to ssl._create_default_https_context disable TLS certificate validation, allowing man-in-the-middle attackers to intercept or alter traffic with a forged or expired certificate.',
+  fix: 'Use ssl.create_default_context() and configure trusted CA certificates instead of disabling verification.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    const findings = [];
+    for (const start of sslUnverifiedContexts(maskPythonSource(ctx.text))) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, start);
+      findings.push({
+        line,
+        column,
+        message:
+          'ssl._create_unverified_context disables TLS certificate verification. Use ssl.create_default_context() and configure trusted CA certificates instead.',
+      });
+    }
+    return findings;
+  },
+});
+
 export const repoRules = Object.freeze([
   hardcodedToken,
   dangerousEval,
@@ -1534,6 +1625,7 @@ export const repoRules = Object.freeze([
   pythonMarshalLoads,
   pythonShelveOpen,
   pythonXmlEtreeUnsafe,
+  pythonSslUnverifiedContext,
   pythonFlaskDebugTrue,
   pythonHashlibWeakHash,
 ]);
