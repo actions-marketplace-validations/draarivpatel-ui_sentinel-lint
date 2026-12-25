@@ -448,6 +448,7 @@ async function commandScan(options, io) {
     quiet: options.quiet,
     color: options.color ?? undefined,
     ...(options.maxFindings === null ? {} : { maxFindings: options.maxFindings }),
+    ...(configResult.path === null ? {} : { configPath: configResult.path }),
   });
 
   if (options.output !== null) {

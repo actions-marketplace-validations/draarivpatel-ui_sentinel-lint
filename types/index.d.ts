@@ -353,6 +353,7 @@ export interface TerminalOptions {
   version?: string;
   maxFindings?: number;
   quiet?: boolean;
+  configPath?: string;
 }
 
 export interface JsonOptions {

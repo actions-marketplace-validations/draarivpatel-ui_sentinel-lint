@@ -4,6 +4,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Added
+
+- The text report names the config file that was used, below the scan root. Contributed by [@musaaak](https://github.com/musaaak) in [#176](https://github.com/draarivpatel-ui/sentinel-lint/pull/176).
+
 ### Fixed
 
 - `repo/dangerous-html-sink` no longer reports a value that is fixed as a whole: fixed strings joined with `+`, and a fixed string or `null` in brackets. Contributed by [@gravion-ux](https://github.com/gravion-ux) in [#175](https://github.com/draarivpatel-ui/sentinel-lint/pull/175).
