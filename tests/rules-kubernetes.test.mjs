@@ -1403,3 +1403,34 @@ test('k8s/host-port-exposed leaves zero, unset and unrelated ports clean', async
   assert.deepEqual(await hostPortFindings(t, finding, 'config/pod.yaml'), []);
   assert.equal((await hostPortFindings(t, Array(105).fill(finding).join('---\n'))).length, 100);
 });
+
+test('Kubernetes merge lists take the first effective value for each key', async (t) => {
+  const text = [
+    'kind: Pod',
+    'spec:',
+    '  <<:',
+    '    - <<: {hostNetwork: false}',
+    '    - {hostNetwork: true, hostPID: true}',
+    '---',
+    'kind: Pod',
+    'spec:',
+    '  <<:',
+    '    - {hostNetwork: true}',
+    '    - {hostNetwork: false}',
+  ].join('\r\n');
+  assert.deepEqual(await hostPositions(t, text), [[5, 27], [10, 8]]);
+});
+
+test('nested annotation merges take precedence over later mappings', async (t) => {
+  const name = 'container.apparmor.security.beta.kubernetes.io/app';
+  const text = [
+    'kind: Pod',
+    'metadata:',
+    '  annotations:',
+    '    <<:',
+    '      - <<: {' + name + ': runtime/default}',
+    '      - {' + name + ': unconfined}',
+    'spec: {containers: [{name: app}]}',
+  ].join('\n');
+  assert.deepEqual(await apparmorFindings(t, text), []);
+});
