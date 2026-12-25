@@ -7,6 +7,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 ### Fixed
 
 - `container/curl-pipe-shell` no longer reports a download that no shell gets only because another command on the same line uses a quoted variable, such as `echo "$HOME"`, or because `echo`, `mkdir` or a similar command appears twice. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#160](https://github.com/draarivpatel-ui/sentinel-lint/pull/160).
+- `repo/committed-dotenv` no longer reports a dotenv value that is only asterisks or only lower case `x`, such as `*****` or `xxxxxxxx`, or a `sk-` or `sb_publishable_` key prefix followed by `...`, such as `sk-...`. Reported and fixed by [@thecodeworm](https://github.com/thecodeworm).
 
 ## [0.12.0] - 2026-12-25
 

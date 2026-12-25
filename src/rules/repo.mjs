@@ -523,6 +523,10 @@ function isDotenvPlaceholder(rawValue) {
   if (/^\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$/.test(value)) {
     return true;
   }
+  // A masked value is only asterisks or only lower case x, as in "*****" or "xxxxxxxx".
+  if (/^(?:\*+|x+)$/.test(value)) return true;
+  // A known key prefix followed by "..." is an example cut short, as in "sk-..." or "sb_publishable_...".
+  if (/^(?:sk-|sb_publishable_)\.\.\.$/.test(value)) return true;
   if (isObviousNonSecret(value)) return true;
 
   return false;
