@@ -1886,6 +1886,32 @@ nested blocks and other resource types do not match. Variables are not resolved.
 Missing attributes, provider defaults and account encryption settings are
 outside this rule's scope. Findings are capped at 100 per file.
 
+## terraform/unencrypted-rds-instance
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags `aws_db_instance` and `aws_rds_cluster` resources that explicitly set
+`storage_encrypted = false`. Data and snapshots of an unencrypted RDS
+resource are stored without encryption at rest.
+
+```hcl
+# finding
+resource "aws_db_instance" "example" {
+  storage_encrypted = false
+}
+
+# safe
+resource "aws_rds_cluster" "example" {
+  storage_encrypted = true
+}
+```
+
+Set `storage_encrypted = true`. An existing instance has to be restored from an
+encrypted copy of its snapshot. The string `"false"` counts too, because
+Terraform reads it as `false`. Comments, strings and heredoc text are skipped.
+Only direct attributes of the resource are checked, and variables are not
+resolved. Findings are capped at 100 per file.
+
 ## Adding a rule
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the contract and

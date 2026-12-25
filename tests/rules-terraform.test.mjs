@@ -276,3 +276,71 @@ test('caps EBS findings and preserves direct attributes after nested blocks', as
   assert.equal(findings[0].column, 3);
   assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
 });
+
+const RDS_RULE_ID = 'terraform/unencrypted-rds-instance';
+
+test('detects explicit unencrypted storage on RDS instances and clusters', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_db_instance" "primary" {
+  storage_encrypted = false
+}
+resource "aws_rds_cluster" "analytics" {
+  storage_encrypted = false
+}
+resource aws_db_instance text { storage_encrypted = "false" }`,
+  });
+
+  const findings = byRule(result, RDS_RULE_ID);
+
+  assert.equal(findings.length, 3);
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [[2, 3], [5, 3], [7, 33]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.match(findings[0].message, /storage_encrypted/);
+});
+
+test('does not flag RDS resources with encrypted storage', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_db_instance" "primary" {
+  storage_encrypted = true
+}
+resource "aws_rds_cluster" "analytics" {
+  storage_encrypted = true
+}
+resource "aws_db_instance" "defaulted" {
+  instance_class = "db.t3.micro"
+}`,
+  });
+
+  assert.deepEqual(byRule(result, RDS_RULE_ID), []);
+});
+
+test('ignores unencrypted RDS settings in comments, strings, heredocs and unrelated resources', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_db_instance" "primary" {
+  # storage_encrypted = false
+  /* storage_encrypted = false */
+  description   = "storage_encrypted = false"
+  policy        = <<-EOT
+    storage_encrypted = false
+  EOT
+}
+resource "aws_s3_bucket" "bucket" {
+  storage_encrypted = false
+}
+resource "aws_ebs_volume" "volume" {
+  storage_encrypted = false
+}
+module "rds" {
+  storage_encrypted = false
+}
+data "aws_db_instance" "read" { storage_encrypted = false }
+resource "aws_db_instance" "variable" { storage_encrypted = var.encrypted }
+resource "aws_db_instance" "nested" {
+  tags = { storage_encrypted = false }
+  restore { storage_encrypted = false }
+  x_storage_encrypted = false
+}`,
+  });
+
+  assert.deepEqual(byRule(result, RDS_RULE_ID), []);
+});

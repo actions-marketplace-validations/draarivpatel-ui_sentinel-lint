@@ -8,6 +8,8 @@ const ACCESS_BLOCK = 'aws_s3_bucket_public_access_block';
 
 const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
 const EBS_NAMES = new Set(['encrypted']);
+const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
+const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
 const PUBLIC_ACL_VALUES = [
   'public-read',
   'public-read-write',
@@ -186,4 +188,36 @@ const unencryptedEbsVolume = defineRule({
   },
 });
 
-export const terraformRules = Object.freeze([publicBucketAcl, unencryptedEbsVolume]);
+const unencryptedRdsInstance = defineRule({
+  id: 'terraform/unencrypted-rds-instance',
+  title: 'RDS storage encryption is disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-311',
+  docsUrl: DOCS + 'terraformunencrypted-rds-instance',
+  rationale:
+    'RDS instances and clusters with explicit storage encryption disabled store data and snapshots unencrypted at rest. This can expose sensitive data if the underlying storage is accessed without authorization.',
+  fix:
+    'Set storage_encrypted = true. An existing instance has to be restored from an encrypted copy of its snapshot, because the setting cannot be changed in place.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of readAssignments(ctx.text, RDS_ENCRYPTION_NAMES)) {
+      // Terraform reads the string "false" as the value false.
+      if ((word ?? text) !== 'false' || block?.type !== 'resource' || !RDS_RESOURCE_TYPES.has(block.labels[0])) {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'RDS resource explicitly disables storage encryption. Set storage_encrypted to true.',
+      });
+    }
+    return findings;
+  },
+});
+
+export const terraformRules = Object.freeze([publicBucketAcl, unencryptedEbsVolume, unencryptedRdsInstance]);
