@@ -20,11 +20,6 @@ const DOWNLOAD_SUBSTITUTION = /^["'\s]*(?:\$\(|`)\s*(?:sudo\s+)?(?:curl|wget)\b/
 // Downloads that masked text does not show, and the variables that hold one.
 const ANY_DOWNLOAD_SUBSTITUTION = /(?:\$\(|`)\s*(?:sudo\s+)?(?:curl|wget)\b/gi;
 const DOWNLOAD_ASSIGNMENT = /(?<![^\s;&|(){}])([A-Za-z_]\w*)=("?)(?:\$\(|`)\s*(?:sudo\s+)?(?:curl|wget)\b/gi;
-// A fixed value that a command of its own gives to a variable. Behind "x=1 make"
-// the old value is back, and "x=1 | cat" and "x=1 &" set it only for a moment.
-const FIXED_ASSIGNMENT = /(?<=^|[;\n])[ \t]*(?:export[ \t]+)?([A-Za-z_]\w*)=(?:"[^"]*"|'[^']*'|[^\s"'$`\\;&|<>()]*)[ \t]*(?=;|\n|&&|\|\||$)/g;
-// Inside of these an assignment may not run, or not last.
-const BLOCK = /(?:^|[\s;&|(])(?:if|case|for|while|until|select|function)\s|\{|\(\)/;
 const VARIABLE = /\$\{?([A-Za-z_]\w*)/g;
 const LEADING_VARIABLE = /^["\s]*\$\{?([A-Za-z_]\w*)/;
 const STANDARD_INPUT = /^(["']?)\/(?:dev\/stdin|dev\/fd\/0|proc\/self\/fd\/0)\1(?=[\s;&|<>)]|$)/;
@@ -233,52 +228,18 @@ function hereStringEnd(text, masked, from, sources) {
 }
 
 /**
- * The variables that get a download, each with its assignments in order. Only a
- * fixed value that is always set, and not in a subshell, replaces a download.
- * When that is not certain, as in `[ -n "$x" ] || x=default`, the download stays.
+ * The variables that get a download, with the place of the first one. A later
+ * value does not take the download away: whether it is set for certain is a
+ * question for a real shell parser, and a wrong answer would hide a finding.
  */
 function downloadVariables(text, masked) {
   const variables = new Map();
   for (const found of text.matchAll(DOWNLOAD_ASSIGNMENT)) {
-    if (masked[found.index] !== found[1][0]) continue;
-    const assignment = { index: found.index, download: true, quoted: found[2] !== '' };
-    if (variables.has(found[1])) variables.get(found[1]).push(assignment);
-    else variables.set(found[1], [assignment]);
-  }
-  if (variables.size === 0 || BLOCK.test(masked)) return variables;
-  let depth = 0;
-  let backticks = 0;
-  let cursor = 0;
-  for (const found of masked.matchAll(FIXED_ASSIGNMENT)) {
-    for (; cursor < found.index; cursor += 1) {
-      if (masked[cursor] === '(') depth += 1;
-      else if (masked[cursor] === ')') depth -= 1;
-      else if (masked[cursor] === '`') backticks += 1;
+    if (masked[found.index] === found[1][0] && !variables.has(found[1])) {
+      variables.set(found[1], { index: found.index, quoted: found[2] !== '' });
     }
-    if (!variables.has(found[1]) || depth !== 0 || backticks % 2 !== 0) continue;
-    // A line that ends with "&&", "||" or a backslash goes on.
-    let before = found.index - 1;
-    while (before >= 0 && /\s/.test(masked[before])) before -= 1;
-    if (before >= 0 && /[&|\\]/.test(masked[before])) continue;
-    const end = found.index + found[0].length;
-    if (/[$`]/.test(text.slice(found.index, end))) continue;
-    variables.get(found[1]).push({ index: end, download: false, quoted: false });
   }
-  for (const assignments of variables.values()) assignments.sort((left, right) => left.index - right.index);
   return variables;
-}
-
-/** The download that a variable holds at a place in the text, or null. */
-function downloadHeldAt(variables, name, index) {
-  const assignments = variables.get(name) ?? [];
-  let low = 0;
-  let high = assignments.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (assignments[middle].index < index) low = middle + 1;
-    else high = middle;
-  }
-  return low > 0 && assignments[low - 1].download ? assignments[low - 1] : null;
 }
 
 /**
@@ -289,7 +250,8 @@ function quotedPipes(text, masked, variables) {
   const candidates = Array.from(text.matchAll(ANY_DOWNLOAD_SUBSTITUTION), (found) => found.index).filter((index) => masked[index] !== text[index]);
   if (variables.size > 0) {
     for (const found of text.matchAll(VARIABLE)) {
-      if (downloadHeldAt(variables, found[1], found.index)?.quoted) candidates.push(found.index);
+      const variable = variables.get(found[1]);
+      if (variable?.quoted && variable.index < found.index) candidates.push(found.index);
     }
     candidates.sort((left, right) => left - right);
   }
@@ -372,7 +334,8 @@ export function remoteShellMatches(text, masked, depth = 0) {
   const startsWithDownload = (from) => {
     const start = text.slice(from, from + 200);
     if (DOWNLOAD_SUBSTITUTION.test(start)) return true;
-    return downloadHeldAt(variables, LEADING_VARIABLE.exec(start)?.[1], from) !== null;
+    const variable = variables.get(LEADING_VARIABLE.exec(start)?.[1]);
+    return variable !== undefined && variable.index < from;
   };
 
   const starters = /(?:^|[\s;&|(`"'/])(sh|bash|zsh|dash|fish|ksh|ash|su|source|eval|\.)(?=\s|<<<)/gi;
