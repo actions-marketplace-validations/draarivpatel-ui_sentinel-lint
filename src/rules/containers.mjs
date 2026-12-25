@@ -812,9 +812,11 @@ const MAX_CAP_ADD_FINDINGS = 100;
  * The mapping of every Compose service. Behind a YAML mistake, a loose mapping may be the rest of a service.
  */
 function composeServices(yaml) {
+  // Shared by the whole file, so that many `services` keys with one mapping stay cheap. Documents share no mappings.
+  const read = new Set();
   const services = yaml.documents
     .flatMap((root) => mapEntries(root, 'services'))
-    .flatMap((entry) => servicesIn(entry.value));
+    .flatMap((entry) => servicesIn(entry.value, read));
   return [...services, ...yaml.strays];
 }
 
@@ -822,12 +824,11 @@ function composeServices(yaml) {
  * The services of one `services:` mapping, with those it merges in through `<<`, also from a
  * list and from a merged mapping's own `<<`. As in Compose, a service written directly below
  * `services:` replaces a merged one of the same name, and the first mapping in a list wins.
- * Each mapping and list is read once, so one merged twice or into itself is not read again.
+ * `read` holds the mappings and lists that were read already, so one merged twice or into itself is not read again.
  */
-function servicesIn(node) {
+function servicesIn(node, read) {
   const services = [];
   const names = new Set();
-  const read = new Set();
   const root = resolveNode(node);
   const stack = root?.kind === 'map' ? [root] : [];
   while (stack.length > 0) {
