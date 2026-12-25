@@ -598,6 +598,10 @@ function isRegexExec(code, regexNames, callStart) {
   return code[skipBlanksBack(code, at)] !== '.';
 }
 
+// The module name as require and import write it. This is read from the raw text,
+// so a load that the comment mask takes for a comment still counts.
+const CHILD_PROCESS_SPECIFIER = /(?:["']|\(\s*`)(?:node:)?child_process\b/;
+
 const childProcessInjection = defineRule({
   id: 'repo/child-process-injection',
   title: 'Shell command is built from an interpolated value',
@@ -612,6 +616,8 @@ const childProcessInjection = defineRule({
   match: (file) => file.text.includes('child_process'),
   check(ctx) {
     const masked = maskJsSource(ctx.text);
+    // A comment that only mentions the module does not load it.
+    if (!masked.includes('child_process') && !CHILD_PROCESS_SPECIFIER.test(ctx.text)) return [];
     const code = maskJsSource(ctx.text, { strings: true });
     const regexNames = regexConstantNames(code);
     const findings = [];

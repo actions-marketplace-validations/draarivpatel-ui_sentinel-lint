@@ -1391,7 +1391,8 @@ template engine or a maintained sanitizer.
 
 - Severity: error
 - CWE: CWE-78
-- Files: JavaScript globs that mention `child_process`
+- Files: JavaScript globs that mention `child_process` outside a comment, or
+  quote it as a module name anywhere
 
 Flags `exec` and `execSync` calls whose first argument is a template literal
 with interpolation or a concatenation. Use `execFile` or `spawn` with an
