@@ -469,16 +469,18 @@ test('a folder that is a repository of its own counts as changed', async (t) => 
 test('a repository of another owner is read only when the user trusts it', async (t) => {
   const root = await makeRepo(t);
   await writeFile(path.join(root, 'src', 'other.js'), 'eval(more);\n');
-  const home = await makeTree(t, { 'gitconfig': '' });
+  const home = await makeTree(t, { gitconfig: '', system: '' });
   const file = path.join(home, 'gitconfig');
   const saved = { ...process.env };
   t.after(() => {
-    for (const name of ['GIT_TEST_ASSUME_DIFFERENT_OWNER', 'GIT_CONFIG_GLOBAL']) {
+    for (const name of ['GIT_TEST_ASSUME_DIFFERENT_OWNER', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM']) {
       if (saved[name] === undefined) delete process.env[name];
       else process.env[name] = saved[name];
     }
   });
   process.env.GIT_CONFIG_GLOBAL = file;
+  // The system config of a build machine may trust every folder.
+  process.env.GIT_CONFIG_SYSTEM = path.join(home, 'system');
   process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = '1';
   await assert.rejects(changedFiles(root), /dubious ownership/);
   await writeFile(file, '[safe]\n\tdirectory = *\n');
