@@ -263,20 +263,32 @@ function requirementTokens(lines) {
   const tokens = [];
   let token = null;
   let quote = null;
+  let comment = false;
   for (let row = 0; row < lines.length; row += 1) {
     const line = lines[row];
-    const continued = line.endsWith('\\');
-    const end = continued ? line.length - 1 : line.length;
-    for (let column = 0; column < end; column += 1) {
-      const char = line[column];
-      if (quote === null && char === '#' && (column === 0 || /\s/.test(line[column - 1]))) break;
+    // pip joins the lines first. A comment behind some text also hides the lines joined to it, but a line that is
+    // only a comment never goes on.
+    const continued = line.endsWith('\\') && !/^\s*#/.test(line);
+    let end = line.length;
+    while (continued && line[end - 1] === '\\') end -= 1;
+    for (let column = 0; column < end && !comment; column += 1) {
+      let char = line[column];
+      if (quote === null && char === '#' && (column === 0 || /\s/.test(line[column - 1]))) {
+        comment = true;
+        break;
+      }
       if (quote === null && /\s/.test(char)) {
         if (token !== null) tokens.push(token);
         token = null;
         continue;
       }
       if (token === null) token = { value: '', line: row + 1, column: column + 1 };
-      if (char === quote) quote = null;
+      if (quote === null && char === '\\' && column + 1 < end) {
+        // Outside of quotes a backslash only keeps the character after it.
+        column += 1;
+        char = line[column];
+        token.value += char;
+      } else if (char === quote) quote = null;
       else if (quote === null && (char === '"' || char === "'")) quote = char;
       else token.value += char;
     }
@@ -285,6 +297,7 @@ function requirementTokens(lines) {
       tokens.push({ value: '\n' });
       token = null;
       quote = null;
+      comment = false;
     }
   }
   if (token !== null) tokens.push(token);
@@ -307,7 +320,8 @@ function* pipConfigOptions(lines) {
       continue;
     }
     pending = null;
-    if (/^\s*\[[^\]]+\]\s*(?:[#;].*)?$/.test(line)) {
+    // ConfigParser ignores what stands behind the name of a section.
+    if (/^\s*\[[^\]]+\]/.test(line)) {
       inSection = true;
       continue;
     }
@@ -382,29 +396,29 @@ export const pipExtraIndexUrlRule = defineRule({
   },
 });
 
-function* pipRequirementIndexOptions(lines) {
+/** The options with one of these names and their values. pip ignores them in a line that starts with a requirement. */
+function* pipRequirementOptions(lines, names) {
   const tokens = requirementTokens(lines);
-  let optionsOnly = true;
+  let first = true;
+  let optionLine = true;
   for (let index = 0; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (token.value === '\n') {
-      optionsOnly = true;
+      first = true;
       continue;
     }
-    if (!token.value.startsWith('-') || token.value === '--') optionsOnly = false;
-    if (!optionsOnly) continue;
-    if (token.value === '--index-url' || token.value === '-i') {
-      const next = tokens[index + 1];
-      if (next !== undefined && next.value !== '\n') {
-        yield { ...token, value: next.value };
-        index += 1;
-      }
-    } else if (token.value.startsWith('--index-url=')) {
-      yield { ...token, value: token.value.slice('--index-url='.length) };
-    } else if (token.value.startsWith('-i')) {
-      yield { ...token, value: token.value.slice(2) };
+    if (first) optionLine = token.value.startsWith('-') && token.value !== '--';
+    first = false;
+    if (!optionLine) continue;
+    // "--name=value", or "-ivalue" for a short name.
+    const joined = names.find((name) => token.value.startsWith(name.startsWith('--') ? `${name}=` : name) && token.value !== name);
+    if (joined !== undefined) {
+      yield { ...token, value: token.value.slice(joined.startsWith('--') ? joined.length + 1 : joined.length) };
     } else if (PIP_VALUE_OPTIONS.has(token.value) || token.value === '--extra-index-url') {
-      if (tokens[index + 1]?.value !== '\n') index += 1;
+      const next = tokens[index + 1];
+      if (next === undefined || next.value === '\n') continue;
+      if (names.includes(token.value)) yield { ...token, value: next.value };
+      index += 1;
     }
   }
 }
@@ -435,7 +449,7 @@ export const pipHttpIndexUrlRule = defineRule({
   check(ctx) {
     const lines = ctx.text.split(/\r?\n/);
     const isConfig = ctx.file.name === 'pip.conf' || ctx.file.name === 'pip.ini';
-    const options = isConfig ? pipConfigOptions(lines) : pipRequirementIndexOptions(lines);
+    const options = isConfig ? pipConfigOptions(lines) : pipRequirementOptions(lines, ['--index-url', '-i']);
     const findings = [];
     for (const { key, value, line, column } of options) {
       if ((isConfig && key !== 'index-url') || !isRemoteHttpIndex(value)) continue;
@@ -450,10 +464,45 @@ export const pipHttpIndexUrlRule = defineRule({
   },
 });
 
+export const pipTrustedHostRule = defineRule({
+  id: 'supply-chain/pip-trusted-host',
+  title: 'pip configuration disables package host certificate verification',
+  category: 'supply-chain',
+  severity: 'error',
+  cwe: 'CWE-295',
+  owasp: [OWASP_INTEGRITY],
+  precision: 'high',
+  docsUrl: `${DOCS}supply-chainpip-trusted-host`,
+  rationale:
+    'A trusted-host option tells pip to trust a package host even without valid HTTPS, allowing package contents to be replaced on the network path.',
+  fix:
+    'Remove trusted-host and use HTTPS with a valid certificate. For a private certificate authority, configure pip cert instead.',
+  appliesTo: ['**/requirements*.txt', '**/constraints*.txt', '**/pip.conf', '**/pip.ini'],
+  check(ctx) {
+    const lines = ctx.text.split(/\r?\n/);
+    const isConfig = ctx.file.name === 'pip.conf' || ctx.file.name === 'pip.ini';
+    const options = isConfig ? pipConfigOptions(lines) : pipRequirementOptions(lines, ['--trusted-host']);
+    const findings = [];
+    for (const { key, value, line, column } of options) {
+      if (value === '' || (isConfig && key !== 'trusted-host')) continue;
+      if (findings.length >= MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        line, column,
+        message: 'trusted-host disables certificate verification for a package host. Remove it and configure cert for a private certificate authority.',
+      });
+    }
+    return findings;
+  },
+});
+
 export const supplyChainRules = Object.freeze([
   lifecycleScriptRule,
   gitUrlDependencyRule,
   npmrcStrictSslOffRule,
   pipExtraIndexUrlRule,
   pipHttpIndexUrlRule,
+  pipTrustedHostRule,
 ]);

@@ -100,7 +100,7 @@ export function isUntrustedPath(path) {
 }
 
 /** True when serializing the object at this path would print untrusted text. */
-function isUntrustedObject(path) {
+export function isUntrustedObject(path) {
   if (path[0] === 'inputs') return path.length === 1;
   if (path[0] !== 'github') return false;
   if (path.length === 1) return true;

@@ -43,6 +43,8 @@ export const REASONS = Object.freeze({
   coproc: 'the script uses coproc',
   lastArgument: 'the script uses $_, which can hold the value of the command before it',
   outputProcess: 'the script uses >(...), which hands output to a command',
+  numberedInput: 'the script moves input through a numbered file descriptor',
+  dynamicRead: 'read receives a variable name or option chosen by a variable',
   freeText: 'it has no quotes and is free text, so quoting would change how the shell reads it',
 });
 
@@ -756,7 +758,26 @@ function markLoops(reader) {
 }
 
 /** Why no expression of the script can be changed, or null. */
+/** Input moved through numbered descriptors, which this conservative fixer does not follow. */
+function hasNumberedInputFlow(script) {
+  return /<\s*&\s*(?:\d|\$)/.test(script) ||
+    /\/(?:dev\/fd|proc\/self\/fd)\/[1-9]\d*\b/.test(script) ||
+    /(?:^|[\s;&|])(?:[1-9]\d*|\{[A-Za-z_]\w*\})(?:<<<|<<|<)/.test(script) ||
+    /\b(?:read|mapfile|readarray)\b[^\n;&|]*(?:-u\s*\d|<\s*&\s*(?:\d|\$))/.test(script);
+}
+
+/** A read target or option chosen through a variable, which the fixer cannot name. */
+function hasDynamicReadShape(script) {
+  for (const match of script.matchAll(/(?:^|[;&|\n]\s*)read\s+([^;&|\n]*)/g)) {
+    const beforeInput = match[1].split(/<<<|<<|</)[0];
+    if (/\$(?:[A-Za-z_]\w*|\{[^}]+\})/.test(beforeInput)) return true;
+  }
+  return false;
+}
+
 function wholeScriptReason(reader) {
+  if (hasNumberedInputFlow(reader.text)) return REASONS.numberedInput;
+  if (hasDynamicReadShape(reader.text)) return REASONS.dynamicRead;
   if (LAST_ARGUMENT.test(reader.text)) return REASONS.lastArgument;
   for (const command of reader.commands) {
     const { words } = command;

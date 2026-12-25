@@ -226,6 +226,60 @@ function readTriggers(yaml, node) {
   return found;
 }
 
+function mergeInputType(target, name, type) {
+  if (!target.has(name)) {
+    target.set(name, type);
+    return;
+  }
+  if (target.get(name) !== type) target.set(name, 'conflicting');
+}
+
+/** Types declared below one workflow_dispatch or workflow_call trigger. */
+function readDeclaredInputTypes(triggerNode) {
+  const types = new Map();
+  for (const inputsEntry of mapEntries(triggerNode, 'inputs')) {
+    const inputs = resolveNode(inputsEntry.value);
+    if (inputs === null || inputs.kind !== 'map') continue;
+    for (const declaration of inputs.entries) {
+      const name = lowerText(scalarNode(declaration.key));
+      if (name === undefined || name === '') continue;
+      const typeNode = lastScalar(mapEntries(declaration.value, 'type'));
+      mergeInputType(types, name, lowerWord(typeNode) ?? 'missing');
+    }
+  }
+  return types;
+}
+
+/** Trigger names and the input types of the manual and reusable workflow triggers. */
+function readWorkflowControl(node) {
+  const control = {
+    triggerNames: new Set(),
+    dispatchInputs: new Map(),
+    callInputs: new Map(),
+  };
+  const add = (name, triggerNode) => {
+    if (name === undefined || name === '') return;
+    control.triggerNames.add(name);
+    if (name !== 'workflow_dispatch' && name !== 'workflow_call') return;
+    const target = name === 'workflow_dispatch' ? control.dispatchInputs : control.callInputs;
+    for (const [input, type] of readDeclaredInputTypes(triggerNode)) mergeInputType(target, input, type);
+  };
+  const value = resolveNode(node);
+  if (value === null || value.kind === 'scalar') add(lowerWord(scalarNode(node)), node);
+  else if (value.kind === 'seq') {
+    for (const item of value.items) add(lowerWord(scalarNode(item)), item);
+  } else if (value.kind === 'map') {
+    for (const entry of value.entries) add(lowerWord(scalarNode(entry.key)), entry.value);
+  }
+  return control;
+}
+
+function mergeWorkflowControl(control, part) {
+  for (const name of part.triggerNames) control.triggerNames.add(name);
+  for (const [name, type] of part.dispatchInputs) mergeInputType(control.dispatchInputs, name, type);
+  for (const [name, type] of part.callInputs) mergeInputType(control.callInputs, name, type);
+}
+
 /** Read every part of a workflow or composite action once. */
 function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
   const yaml = readYaml(text, { maxCharacters: MAX_WORKFLOW_CHARACTERS, maxLines: MAX_WORKFLOW_LINES });
@@ -323,6 +377,11 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
   const jobs = [];
   const permissions = [];
   const triggers = [];
+  const control = {
+    triggerNames: new Set(),
+    dispatchInputs: new Map(),
+    callInputs: new Map(),
+  };
   let topLevelPermissions = false;
 
   function addSteps(entries, context) {
@@ -354,6 +413,7 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
       const value = resolveNode(entry.value);
       if (value !== null && seenTriggers.has(value)) continue;
       seenTriggers.add(value);
+      mergeWorkflowControl(control, readWorkflowControl(entry.value));
       for (const trigger of readTriggers(yaml, entry.value)) triggers.push(trigger);
     }
 
@@ -415,7 +475,7 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
   for (const error of yaml.errors.slice(0, 1)) {
     diagnostics.push({ code: 'yaml-syntax', message: `not valid YAML at line ${error.line}, column ${error.column}: ${error.message}; the rest was still read` });
   }
-  return { yaml, steps, jobs, permissions, topLevelPermissions, triggers, runs, uses, scope: fileScope, diagnostics, limited, repeated: Math.min(allowance, allowance - repeatBudget) };
+  return { yaml, steps, jobs, permissions, topLevelPermissions, triggers, control, runs, uses, scope: fileScope, diagnostics, limited, repeated: Math.min(allowance, allowance - repeatBudget) };
 }
 
 const models = new Map();

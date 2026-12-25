@@ -30,7 +30,7 @@ Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
 also finds committed credentials, such as cloud keys and database passwords. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **67 security rules**, runs offline and has no runtime dependencies.
+It ships **72 security rules**, runs offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -70,7 +70,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: draarivpatel-ui/sentinel-lint@v0.9.0
+      - uses: draarivpatel-ui/sentinel-lint@v0.11.0
         with:
           fail-on: high
 ```
@@ -86,19 +86,19 @@ To see findings in the Security tab of your repository, follow the
 | Area | Rules | Examples |
 | ---- | ----- | -------- |
 | GitHub Actions | 10 | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target`, self-hosted runners on PRs |
-| AI agent instructions | 4 | Hidden Unicode, remote shell installers, instructions that leak keys |
+| AI agent instructions | 5 | Hidden Unicode, remote shell installers, instructions that leak keys |
 | Containers | 12 | Root users, privileged mode, host PID/IPC, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
-| Kubernetes | 13 | Privileged containers, root users, privilege escalation, unmasked `/proc`, dangerous capabilities, seccomp turned off, host namespaces and `hostPath` volumes in manifests and Helm charts |
+| Kubernetes | 14 | Privileged containers, root users, privilege escalation, unmasked `/proc`, dangerous capabilities, seccomp turned off, host namespaces and `hostPath` volumes in manifests and Helm charts |
 | CircleCI | 1 | Orbs on `volatile`, major-only or missing versions |
 | GitLab CI | 1 | Job images with no tag or on `latest` |
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
-| Source hygiene | 11 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification, Python `shell=True` |
-| Supply chain | 5 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url` or a plain `http://` index |
+| Source hygiene | 13 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification, Python `shell=True` |
+| Supply chain | 6 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url`, `trusted-host` or a plain `http://` index |
 | Terraform | 1 | S3 buckets with a public ACL or without public ACL blocking |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 67 rules</b></summary>
+<summary><b>See all 72 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
@@ -116,6 +116,7 @@ To see findings in the Security tab of your repository, follow the
 | [`agent/invisible-zero-width-unicode`](docs/rules.md#agentinvisible-zero-width-unicode) | error | Zero width, BOM and tag characters in agent instructions |
 | [`agent/shell-override-instruction`](docs/rules.md#agentshell-override-instruction) | critical | Remote shell installer or security review override instructions |
 | [`agent/exfiltration-instruction`](docs/rules.md#agentexfiltration-instruction) | critical | Instructions to upload tokens, `.env` or SSH keys |
+| [`agent/t3-code-auto-run-remote-script`](docs/rules.md#agentt3-code-auto-run-remote-script) | error | T3 Code `t3.json` auto-runs a command that pipes a download into a shell |
 | [`container/missing-non-root-user`](docs/rules.md#containermissing-non-root-user) | warning | Final image stage has no non-root `USER` |
 | [`container/explicit-root-user`](docs/rules.md#containerexplicit-root-user) | error | Final image explicitly runs as root |
 | [`container/curl-pipe-shell`](docs/rules.md#containercurl-pipe-shell) | critical | `RUN` pipes `curl` or `wget` into a shell |
@@ -139,6 +140,7 @@ To see findings in the Security tab of your repository, follow the
 | [`k8s/proc-mount-unmasked`](docs/rules.md#k8sproc-mount-unmasked) | error | Kubernetes container sets `procMount: Unmasked` |
 | [`k8s/seccomp-profile-unconfined`](docs/rules.md#k8sseccomp-profile-unconfined) | error | Kubernetes security context disables seccomp filtering |
 | [`k8s/apparmor-profile-unconfined`](docs/rules.md#k8sapparmor-profile-unconfined) | error | Kubernetes security context or annotation disables AppArmor confinement |
+| [`k8s/unsafe-sysctls`](docs/rules.md#k8sunsafe-sysctls) | error | Kubernetes pod configures a sysctl outside the documented safe set |
 | [`k8s/writable-root-filesystem`](docs/rules.md#k8swritable-root-filesystem) | warning | Kubernetes container sets `readOnlyRootFilesystem: false` |
 | [`k8s/automount-service-account-token`](docs/rules.md#k8sautomount-service-account-token) | warning | Kubernetes pod spec sets `automountServiceAccountToken: true` |
 | [`circleci/mutable-orb`](docs/rules.md#circlecimutable-orb) | warning | CircleCI orb on `volatile`, a major-only version or no version |
@@ -160,6 +162,8 @@ To see findings in the Security tab of your repository, follow the
 | [`repo/committed-dotenv`](docs/rules.md#repocommitted-dotenv) | warning | Dotenv file containing non-placeholder values |
 | [`repo/tls-reject-unauthorized-false`](docs/rules.md#repotls-reject-unauthorized-false) | error | `NODE_TLS_REJECT_UNAUTHORIZED = 0` or `rejectUnauthorized: false` |
 | [`repo/python-subprocess-shell-true`](docs/rules.md#repopython-subprocess-shell-true) | error | Python `subprocess` call with `shell=True` |
+| [`repo/python-marshal-loads`](docs/rules.md#repopython-marshal-loads) | error | Python `marshal.load` or `marshal.loads` deserialization |
+| [`repo/python-shelve-open`](docs/rules.md#repopython-shelve-open) | warning | Python `shelve.open` call, which reads values with `pickle` |
 | [`repo/python-tempfile-mktemp`](docs/rules.md#repopython-tempfile-mktemp) | warning | Python `tempfile.mktemp` call, which does not create the file |
 | [`repo/python-flask-debug-true`](docs/rules.md#repopython-flask-debug-true) | warning | Flask app started with `debug=True` |
 | [`repo/python-hashlib-weak-hash`](docs/rules.md#repopython-hashlib-weak-hash) | warning | Python `hashlib` call with MD5 or SHA-1 |
@@ -168,6 +172,7 @@ To see findings in the Security tab of your repository, follow the
 | [`supply-chain/npmrc-strict-ssl-off`](docs/rules.md#supply-chainnpmrc-strict-ssl-off) | error | `.npmrc` disables TLS verification or sets a registry without HTTPS |
 | [`supply-chain/pip-extra-index-url`](docs/rules.md#supply-chainpip-extra-index-url) | warning | `requirements*.txt` or `pip.conf` uses `extra-index-url` (dependency confusion risk) |
 | [`supply-chain/pip-http-index-url`](docs/rules.md#supply-chainpip-http-index-url) | warning | pip package index uses plaintext HTTP |
+| [`supply-chain/pip-trusted-host`](docs/rules.md#supply-chainpip-trusted-host) | error | pip `trusted-host` turns off certificate checks for a package host |
 | [`terraform/public-bucket-acl`](docs/rules.md#terraformpublic-bucket-acl) | critical | S3 bucket ACL grants public access or public ACL blocking is disabled |
 
 </details>

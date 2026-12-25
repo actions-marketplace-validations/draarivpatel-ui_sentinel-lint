@@ -886,9 +886,60 @@ export const writableRootFilesystemRule = defineRule({
   },
 });
 
+// Kubernetes v1.38 safe set, checked 2026-12-24:
+// https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/
+const SAFE_SYSCTLS = new Set([
+  'kernel.shm_rmid_forced', 'net.ipv4.ip_local_port_range',
+  'net.ipv4.tcp_syncookies', 'net.ipv4.ping_group_range',
+  'net.ipv4.ip_unprivileged_port_start', 'net.ipv4.ip_local_reserved_ports',
+  'net.ipv4.tcp_keepalive_time', 'net.ipv4.tcp_fin_timeout',
+  'net.ipv4.tcp_keepalive_intvl', 'net.ipv4.tcp_keepalive_probes',
+  'net.ipv4.tcp_rmem', 'net.ipv4.tcp_wmem',
+  'net.ipv4.tcp_slow_start_after_idle', 'net.ipv4.tcp_notsent_lowat',
+]);
+
+export const unsafeSysctlsRule = defineRule({
+  id: 'k8s/unsafe-sysctls',
+  title: 'Kubernetes pod configures an unsafe sysctl',
+  category: 'k8s',
+  severity: 'error',
+  cwe: 'CWE-250',
+  owasp: ['A05:2021-Security Misconfiguration'],
+  docsUrl: `${DOCS}k8sunsafe-sysctls`,
+  rationale:
+    'Sysctls outside the Kubernetes safe set can affect node stability or weaken isolation between pods. A compromised workload can gain influence beyond its container.',
+  fix: 'Remove unsafe sysctls from the pod securityContext or use only names in the documented Kubernetes safe set. Review any required exception with the cluster administrator.',
+  appliesTo: KUBERNETES_GLOBS,
+  check(ctx) {
+    const lists = new Set();
+    return checkPodSpecs(ctx, ['securityContext', 'sysctls', 'name'], (spec, settings, add) => {
+      for (const list of follow(settings, spec, ['securityContext', 'sysctls'])) {
+        if (list?.kind !== 'seq' || lists.has(list)) continue;
+        lists.add(list);
+        for (const item of new Set(list.items.map(resolveNode))) {
+          for (const setting of settings.find(item, 'name')) {
+            const node = scalarNode(setting.value);
+            // A name that a Helm template fills in is not known here.
+            // An action in front of the text, as in `{{ .Values.x }}-size`, is not part of the node.
+            if (node === null || ctx.text.slice(node.start, node.end).includes('{{') || /\}\}[ \t]*$/.test(ctx.text.slice(Math.max(0, node.start - 64), node.start))) continue;
+            const name = node.value;
+            // All safe names have separator dots only. Kubernetes swaps dots
+            // and slashes when the first separator is a slash; mixed spellings
+            // therefore cannot name any member of this safe set.
+            const normalized = name.includes('.') ? name : name.replaceAll('/', '.');
+            if (name && !SAFE_SYSCTLS.has(normalized)) {
+              add(setting, `This pod configures unsafe sysctl ${name}. Remove it or use a name in the documented Kubernetes safe set.`);
+            }
+          }
+        }
+      }
+    });
+  },
+});
+
 export const kubernetesRules = Object.freeze([
   privilegedContainerRule, hostNetworkEnabledRule, allowPrivilegeEscalationRule, runAsRootUserRule,
   hostPathVolumeRule, dangerousLinuxCapabilitiesRule, procMountUnmaskedRule,
   shareProcessNamespaceRule, automountServiceAccountTokenRule, seccompProfileUnconfinedRule,
-  apparmorProfileUnconfinedRule, writableRootFilesystemRule, hostPortExposedRule,
+  apparmorProfileUnconfinedRule, writableRootFilesystemRule, hostPortExposedRule, unsafeSysctlsRule,
 ]);

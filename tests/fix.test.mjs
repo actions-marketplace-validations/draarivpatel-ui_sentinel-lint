@@ -852,3 +852,21 @@ test('large scripts with written files and many variables are planned quickly', 
     assert.ok(Date.now() - started < 10000, `took ${Date.now() - started} ms`);
   }
 });
+
+test('a value fed through a dynamic read target or a file descriptor is skipped', async (t) => {
+  await assertSkipped(t, [
+    `target=x\nread "$target" <<< "${V}"\neval "$x"`,
+    `target=x\nread -r "$target" <<< "${V}"\neval "$x"`,
+    `arrname=arr\nread -a "$arrname" <<< "${V}"\neval "\${arr[0]}"`,
+  ], /later uses|variable|not a fixed name|read receives/);
+  await assertSkipped(t, [
+    `exec 3<<< "${V}"\nbash -s <&3`,
+    `exec 3<<< "${V}"\nsh <&3`,
+    `exec 3<<< "${V}"\n. /dev/fd/3`,
+    `exec 3<<< "${V}"\nread -u 3 x\neval "$x"`,
+    `exec 3<<< "${V}"\nmapfile -u 3 arr\neval "\${arr[0]}"`,
+    `exec 3<<< "${V}"\ncat <&3 > out\neval "$(cat out)"`,
+    `cat <<< "${V}" > out\nexec 3< out\nbash <&3`,
+    `exec {fd}<<< "${V}"\nbash <&$fd`,
+  ], /later uses|as code|written to a file|not a fixed name|numbered file descriptor/);
+});

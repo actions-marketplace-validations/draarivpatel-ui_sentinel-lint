@@ -36,6 +36,75 @@ async function accepts(t, scripts, options) {
   for (const script of scripts) assert.equal(await count(t, script, options), 0, script);
 }
 
+test('actions/expression-dataflow accepts constrained boolean and number workflow inputs', async (t) => {
+  const typedWorkflow = (trigger, inputType, expression) => [
+    'on:',
+    `  ${trigger}:`,
+    '    inputs:',
+    '      mode:',
+    `        type: ${inputType}`,
+    'jobs:',
+    '  a:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - env:',
+    `          T: \${{ ${expression} }}`,
+    '        run: eval "$T"',
+    '',
+  ].join('\n');
+
+  for (const [trigger, inputType, expression] of [
+    ['workflow_dispatch', 'boolean', 'inputs.mode'],
+    ['workflow_call', 'boolean', 'inputs.mode'],
+    ['workflow_call', 'number', 'inputs.mode'],
+  ]) {
+    const result = await scanTree(t, { [WORKFLOW]: typedWorkflow(trigger, inputType, expression) });
+    assert.equal(byRule(result, 'actions/expression-dataflow').length, 0, `${trigger} ${inputType}`);
+  }
+
+  for (const [trigger, inputType, expression] of [
+    ['workflow_dispatch', 'number', 'inputs.mode'],
+    ['workflow_dispatch', 'number', 'github.event.inputs.mode'],
+    ['workflow_dispatch', 'boolean', 'github.event.inputs.mode'],
+    ['workflow_call', 'boolean', 'github.event.inputs.mode'],
+    ['workflow_call', 'number', 'github.event.inputs.mode'],
+    ['workflow_dispatch', 'string', 'inputs.mode'],
+    ['workflow_dispatch', 'choice', 'inputs.mode'],
+    ['workflow_call', 'string', 'inputs.mode'],
+  ]) {
+    const result = await scanTree(t, { [WORKFLOW]: typedWorkflow(trigger, inputType, expression) });
+    assert.equal(byRule(result, 'actions/expression-dataflow').length, 1, `${trigger} ${inputType}`);
+  }
+});
+
+test('actions/expression-dataflow reads serialized event objects as untrusted env text', async (t) => {
+  const result = await scanTree(t, {
+    [WORKFLOW]: 'on: pull_request\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - env:\n          X: ${{ toJSON(github.event) }}\n        run: echo $X\n',
+  });
+  assert.equal(byRule(result, 'actions/expression-dataflow').length > 0, true);
+});
+
+test('actions/expression-dataflow does not widen typed input suppression beyond workflows that only run manually or as reusable workflows', async (t) => {
+  const mixed = [
+    'on:',
+    '  push:',
+    '  workflow_dispatch:',
+    '    inputs:',
+    '      mode:',
+    '        type: boolean',
+    'jobs:',
+    '  a:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - env:',
+    '          T: ${{ inputs.mode }}',
+    '        run: eval "$T"',
+    '',
+  ].join('\n');
+  const result = await scanTree(t, { [WORKFLOW]: mixed });
+  assert.equal(byRule(result, 'actions/expression-dataflow').length, 1);
+});
+
 test('actions/expression-dataflow keeps the strongest of several uses in a copy', async (t) => {
   await reports(t, [
     'w=$(gh api "x/$T" --jq .id)\nx="$w$T"\n[[ $x -eq 1 ]]',
@@ -344,6 +413,20 @@ test('actions/expression-dataflow reads on and is incomplete when something neve
 
 test('actions/expression-dataflow follows text that a command gets by name', async (t) => {
   await reports(t, ['x=$([[ "$T" =~ (.*) ]]; echo "${BASH_REMATCH[1]}")\ntar $x', 'x=$([ -n "$T" ] && printenv T)\ntar $x']);
+});
+
+test('actions/expression-dataflow reads case alternatives as patterns, not commands', async (t) => {
+  await accepts(t, [
+    'series="$T"\ncase "$GITHUB_REF" in\n  refs/heads/master|"refs/heads/$series") ;;\n  *) exit 1 ;;\nesac',
+    'series="$T"\ncase $series in\n  a) echo ok ;;\nesac',
+    'series="$T"\ncase x in\n  a) case $series in\n    b|$series) echo ok ;;\n  esac ;;\nesac',
+    'series="$T"\ncase "$GITHUB_REF" in\n  refs/heads/master|refs/heads/$series) ;;\n  *) exit 1 ;;\nesac',
+    'series="$T"\ncase "$GITHUB_REF" in\n  $series|refs/heads/master) ;;\n  *) exit 1 ;;\nesac',
+  ]);
+  await reports(t, [
+    'series="$T"\ncase "$GITHUB_REF" in\n  refs/heads/master|"refs/heads/$series") eval "$T" ;;\nesac',
+    'series="$T"\ncase x in\n  $(eval "$T")) echo ok ;;\nesac',
+  ]);
 });
 
 test('actions/expression-dataflow accepts a choice between fixed words', async (t) => {

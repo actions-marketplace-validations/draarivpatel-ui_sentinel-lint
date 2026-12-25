@@ -4,6 +4,37 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-25
+
+### Added
+
+- Added `agent/t3-code-auto-run-remote-script`, which reports a T3 Code `t3.json` script that runs by itself once it is imported (`runOnWorktreeCreate` or `runOnSettle` is `true`) and pipes downloaded content into a shell.
+- Added `k8s/unsafe-sysctls`, which reports a Kubernetes pod that sets a kernel parameter outside the documented safe set. Contributed by [@atirupati7](https://github.com/atirupati7) in [#143](https://github.com/draarivpatel-ui/sentinel-lint/pull/143).
+- Added `repo/python-shelve-open`, which reports `shelve.open` in Python, because `shelve` reads its values with `pickle`. Contributed by [@ysfce](https://github.com/ysfce) in [#149](https://github.com/draarivpatel-ui/sentinel-lint/pull/149).
+
+## [0.10.0] - 2026-12-25
+
+### Added
+
+- Added `supply-chain/pip-trusted-host`, which reports pip options that turn off certificate checks for a package host. Contributed by [@atirupati7](https://github.com/atirupati7) in [#55](https://github.com/draarivpatel-ui/sentinel-lint/pull/55).
+- Added `repo/python-marshal-loads`, which reports `marshal.load` and `marshal.loads` in Python. Contributed by [@atirupati7](https://github.com/atirupati7) in [#141](https://github.com/draarivpatel-ui/sentinel-lint/pull/141).
+
+### Fixed
+
+- `actions/env-file-injection` no longer reports an expression that reads untrusted input but can only be fixed text, true or false. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#139](https://github.com/draarivpatel-ui/sentinel-lint/pull/139).
+- The pip rules read a comment with a backslash at its end the way pip does: behind an option it also hides the next line, and a line that is only a comment does not. Found by [@thecodeworm](https://github.com/thecodeworm).
+- `actions/expression-dataflow` no longer reads the word after a bash here-string operator `<<<` as a file redirection target. The word still counts as input when command output is copied.
+- `actions/expression-dataflow` no longer reads the values in a bash array assignment as commands. Their text still taints the array, so a later command word, eval or unquoted expansion is still reported.
+- `actions/self-hosted-runner-on-pr` now understands a job condition that can only be true for a schedule run, such as a comparison with the nonempty `github.event.schedule` value. Empty and unequal comparisons still do not count as guards.
+- `repo/tls-reject-unauthorized-false` no longer scans compile-only `*.test-d.ts` and `*.test-d.tsx` type tests. Runtime TypeScript and JavaScript are still scanned.
+- `actions/expression-dataflow` now reads the subject and alternatives of a shell `case` statement as match data. A bar between alternatives is no longer read as a pipeline, while commands in the selected branch and in substitutions are still followed.
+- `actions/expression-dataflow` now follows a here-string that a shell reads as its script, and one that fills the variables of `read`, `mapfile` or `readarray`, also through a numbered descriptor, a file, a loop, a group, a function or the script of `bash -c`. A here-string is quiet only where it is certain to be data, such as `jq -r .title <<< "$BODY"`. Every other one is still reported.
+- `actions/expression-dataflow` now follows text through a pipe or `< <(...)` into a program that runs it, such as `echo "$TITLE" | python3`, `| xargs sh -c`, `| ssh host bash` or a loop with `eval`, and through a file that `tee` or `cp` writes.
+- `actions/expression-dataflow` now reads `&> file`, `&>> file` and `>& file` as one redirection of the command in front. Before, the command ended at the `&`.
+- `actions/expression-dataflow` judges the words of an exactly known bash array command as the simple command they make. Only the first word names the command, while shell, eval and trap operands still count.
+- `actions/expression-dataflow` no longer reads workflow inputs declared as `boolean` as free shell text when the workflow runs only for `workflow_dispatch` or `workflow_call`, and those declared as `number` when it runs only for `workflow_call`. `github.event.inputs` still counts as free text.
+- `actions/expression-dataflow` now reads array subscripts as arithmetic and follows `builtin eval`. It keeps a conservative report when unset elements, slices, explicit keys or associative arrays make array order uncertain, and reads a parenthesized assignment with trailing text as a scalar.
+
 ## [0.9.0] - 2026-12-24
 
 ### Added
@@ -221,7 +252,9 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.10.0...v0.11.0
+[0.10.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.8.1...v0.9.0
 [0.8.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.8.0...v0.8.1
 [0.8.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.7.0...v0.8.0

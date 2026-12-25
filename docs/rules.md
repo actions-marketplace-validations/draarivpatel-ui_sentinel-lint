@@ -111,6 +111,16 @@ for a shell to run, as in `echo "$NAME" | bash`, `eval "$(echo "$NAME")"` and
 `bash <(echo "$NAME")`. Text quoted with `printf %q` or `@sh` of `jq` is
 accepted there.
 
+The input of a command counts as well. A here-string such as `<<< "$NAME"` and
+text in a pipe are followed into shells, interpreters such as `python3`, `read`,
+loops, functions, files and the script of `bash -c`. A here-string is accepted
+only where it is certain to be data: for `read` and `mapfile`, whose variables are
+followed, and for programs such as `jq`, `grep` or `git commit -F -` when their
+output goes to the log, to `$GITHUB_OUTPUT`, to the job summary, into a variable
+or into a comparison in `[[ ]]`. Every other here-string is reported. Behind a
+plain pipe, as in `echo "$NAME" | tool`, a program that sentinel-lint does not
+know is not reported.
+
 In `(( ))`, `$(( ))` and `let`, bash also reads a bare `NAME` and runs a command
 in a subscript of its value. That is reported, unless a program made the value.
 
@@ -312,6 +322,9 @@ prints untrusted text to stdout. `${{ github.env }}`, `$env:GITHUB_ENV`,
 `%GITHUB_ENV%` and a `{ ... } >> file` group count as the file. Continuation lines, heredocs, CRLF input and
 multiline GitHub expressions are followed.
 
+An expression that can only be fixed text, true or false, such as
+`${{ inputs.beta && 'beta' || 'latest' }}`, is not reported.
+
 ## actions/self-hosted-runner-on-pr
 
 - Severity: warning
@@ -413,6 +426,30 @@ or `--config`, or stands behind a variable such as `https_proxy`. A request
 whose answer a shell runs, as in `bash -c "$(curl ...)"`, is no ordinary one. For a GitHub Enterprise Server, suppress the finding with a reason
 or keep its address in a variable.
 Protective warnings that tell the reader never to run the command are ignored.
+
+## agent/t3-code-auto-run-remote-script
+
+- Severity: error
+- CWE: CWE-494
+- OWASP: A08:2021-Software and Data Integrity Failures
+- Files: `t3.json` at any depth
+
+Flags a T3 Code project file (`t3.json`) whose `scripts` entry sets
+`runOnWorktreeCreate` or `runOnSettle` to the boolean `true` and whose
+`command` pipes downloaded content into a shell, such as
+`curl ... | sh`, `wget ... | bash`, `bash <(curl ...)` or
+`sh -c "curl ... | sh"`. Once a contributor has imported the scripts, T3 Code
+runs such a script by itself for each new worktree or each settled thread. The
+command then runs whatever the host returns that day, and nobody looks at it
+again.
+
+A script that only a person starts (neither flag set to `true`) is not
+reported. The string `"true"` is not the boolean `true` and stays silent, as
+do `false`, a missing flag, a non-string `command`, a `scripts` value that is
+not an array, and ordinary setup commands such as `pnpm install` or
+`curl -o file` without a shell pipe. Comments and trailing commas are read as T3 Code reads them. The detection
+is the same remote-shell reader that the Dockerfile and agent instruction
+rules use.
 
 ## container/missing-non-root-user
 
@@ -936,6 +973,49 @@ spec:
 number, which Kubernetes rejects, and a value that a Helm template fills in. A
 port with `hostIP: 127.0.0.1` is reported too, because every process on the node
 can still reach it.
+
+## k8s/unsafe-sysctls
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports each `name` outside the Kubernetes safe sysctl set in a pod's
+`spec.securityContext.sysctls` sequence. Uses the same workload kinds and lists
+as `k8s/host-network-enabled`, including Pod, Deployment, StatefulSet, DaemonSet,
+Job and CronJob. Unsafe kernel parameters can affect node stability or weaken
+isolation between pods. Remove them or review required exceptions with the
+cluster administrator.
+
+```yaml
+kind: Pod
+spec:
+  securityContext:
+    sysctls:
+    - name: kernel.shmmax # finding
+      value: "65536"
+    - name: net.ipv4.tcp_syncookies # clean
+      value: "1"
+```
+
+The allowlist follows the [Kubernetes v1.38 documentation](https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/),
+checked 2026-12-24: `kernel.shm_rmid_forced`, `net.ipv4.ip_local_port_range`,
+`net.ipv4.tcp_syncookies`, `net.ipv4.ping_group_range`,
+`net.ipv4.ip_unprivileged_port_start`, `net.ipv4.ip_local_reserved_ports`,
+`net.ipv4.tcp_keepalive_time`, `net.ipv4.tcp_fin_timeout`,
+`net.ipv4.tcp_keepalive_intvl`, `net.ipv4.tcp_keepalive_probes`,
+`net.ipv4.tcp_rmem`, `net.ipv4.tcp_wmem`,
+`net.ipv4.tcp_slow_start_after_idle` and `net.ipv4.tcp_notsent_lowat`.
+The last two entered the safe set in Kubernetes 1.37. Slash-separated safe
+names such as `net/ipv4/tcp_syncookies` are also accepted.
+
+This is a static name allowlist check. It does not infer cluster or kernel
+versions, validate values, determine node configuration, or assess host-network
+restrictions on otherwise safe names. Container security contexts, disconnected
+mappings, comments and strings that merely describe YAML are ignored. Aliases,
+merge keys, flow mappings and scalar names use the shared YAML reader. Missing
+or non-scalar names and names that a Helm template fills in are not reported;
+findings are capped at 100 per file.
 
 ## k8s/writable-root-filesystem
 
@@ -1489,6 +1569,54 @@ Not covered: an algorithm name taken from a variable, as in
 `hashlib.new(algorithm, data)`, and `usedforsecurity` passed through
 `**kwargs`.
 
+## repo/python-marshal-loads
+
+Severity: `error` | CWE: CWE-502 | Applies to: `**/*.py`
+
+Flags `marshal.load(...)` and `marshal.loads(...)` in Python files with a
+`marshal` import. These functions are unsafe on untrusted or maliciously crafted
+input and can crash the interpreter. Use a data-only format such as JSON for
+untrusted input, or restrict marshal data to trusted sources.
+
+```python
+import marshal
+value = marshal.loads(raw)
+```
+
+Recognizes module aliases, direct `from marshal import load, loads` imports
+(including aliases and parenthesized imports), and star imports. A
+`from marshal import ...` statement also enables the qualified `marshal` name.
+Comments and string contents are masked; `json.loads`, `marshal.dumps` and
+unrelated objects' `load` methods are ignored.
+
+This is a static source check: imports apply across the file, without Python
+scope or reassignment tracking. Dynamic imports and indirect calls are not
+resolved, and the rule does not determine whether the input is trusted.
+
+## repo/python-shelve-open
+
+Severity: `warning` | CWE: CWE-502 | Applies to: `**/*.py`
+
+Flags `shelve.open(...)` in Python files with a `shelve` import. `shelve` stores
+its values with `pickle`, so reading a value from a database file that someone
+else prepared can run arbitrary code. Use `sqlite3` or a JSON file for data that
+can come from outside, and only open shelve files that the program wrote itself.
+
+```python
+import shelve
+db = shelve.open(uploaded_path)
+```
+
+Recognizes module aliases, direct `from shelve import open` imports (including
+aliases and parenthesized imports), and star imports. Comments and string
+contents are masked. The built-in `open(...)`, a local function named `open` and
+other objects' `open` methods are ignored unless `open` comes from `shelve`.
+
+This is a static source check: imports apply across the file, without Python
+scope or reassignment tracking. Direct use of `shelve.Shelf` and
+`shelve.DbfilenameShelf` is not covered, and the rule does not determine whether
+the file is trusted.
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`
@@ -1613,6 +1741,39 @@ protect downloads from on-path tampering.
 
 Localhost and IPv4 and IPv6 loopback indexes stay clean. Finding messages omit
 URLs, which may contain credentials. Findings are capped at 100 per file.
+
+## supply-chain/pip-trusted-host
+
+- Severity: `error`
+- CWE: CWE-295
+- Files: `**/requirements*.txt`, `**/constraints*.txt`, `**/pip.conf`, `**/pip.ini`
+
+Reports nonempty `--trusted-host HOST` and `--trusted-host=HOST` options in
+requirements and constraints files, and `trusted-host` entries in pip configuration sections.
+Configuration keys are lowercased, underscores become hyphens and a leading
+`--` is removed, so `trusted_host` and `--trusted-host` are also recognized.
+These options let pip accept a package host without valid HTTPS certificate
+verification, allowing an attacker on the network path to replace packages.
+Remove the option, use HTTPS, and configure `cert` for a private certificate
+authority instead.
+
+```text
+# Finding in requirements.txt:
+--trusted-host packages.example.test
+# Clean:
+--index-url https://packages.example.test/simple
+demo==1.2.3
+```
+
+In `pip.conf` or `pip.ini`, `[global]` followed by `trusted-host = packages.example.test`
+is a finding. `cert = ca.pem` is clean. Requirements comments, quoted option
+values and continued lines are handled; pip configuration comments and indented
+multiline values are respected. A multiline trusted-host value produces one
+finding at its key. Findings point at the option or configuration key, omit host
+values, and are capped at 100 per file. pip ignores the option in a line that starts with a requirement, so that is clean.
+A shortened `--trusted` is not recognized. The rule does not resolve included files
+or environment variables, or infer which pip command will use a configuration
+section. Plain HTTP index URLs have a rule of their own.
 
 ## terraform/public-bucket-acl
 

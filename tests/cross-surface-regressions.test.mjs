@@ -91,6 +91,171 @@ test('regression: shell redirection targets are analyzed as path operands', () =
   assert.equal(found[0].kind, 'redirection-target');
 });
 
+test('regression: bash here-string input is not treated as a redirection path', () => {
+  assert.equal(events('jq -r .x <<< "$TAINTED"').length, 0);
+  const found = events('cat <<< fixed > "$TAINTED"');
+  assert.equal(found.length, 1);
+  assert.equal(found[0].kind, 'redirection-target');
+  assert.equal(found[0].consumer, '>');
+});
+
+test('regression: bash array assignments store data instead of making commands', () => {
+  for (const script of [
+    'arguments+=("$TAINTED")',
+    'arguments+=(one "$TAINTED")',
+    'arguments=("$TAINTED")',
+    'arguments+=(\n  one\n  "$TAINTED"\n)',
+  ]) {
+    assert.equal(events(script).length, 0, script);
+  }
+  const command = events('arguments+=("$TAINTED")\n$arguments --run');
+  assert.equal(command.length, 1);
+  assert.equal(command[0].kind, 'command-word');
+  const evaluated = events('arguments+=("$TAINTED")\neval "${arguments[@]}"');
+  assert.equal(evaluated.length, 1);
+  assert.equal(evaluated[0].kind, 'dangerous-consumer');
+});
+
+test('regression: shells that read scripts from here-strings are reported', () => {
+  for (const script of [
+    'bash <<< "$TAINTED"',
+    'sh <<< "$TAINTED"',
+    'bash <<<$TAINTED',
+    'sh -s <<< "$TAINTED"',
+    'bash -s <<< "$TAINTED"',
+    'source /dev/stdin <<< "$TAINTED"',
+    '. /dev/stdin <<< "$TAINTED"',
+    'env bash <<< "$TAINTED"',
+    'sudo sh <<< "$TAINTED"',
+    'bash 0<<< "$TAINTED"',
+    'bash <<< "$TAINTED" > result.txt',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, 'shell-input', script);
+  }
+
+  for (const script of [
+    'cat <<< "$TAINTED"',
+    'jq -r .x <<< "$TAINTED"',
+  ]) {
+    assert.equal(events(script).length, 0, script);
+  }
+
+  const copy = events('COPY="$TAINTED"\nbash <<< "$COPY"');
+  assert.equal(copy.length, 1);
+  assert.equal(copy[0].kind, 'shell-input');
+  assert.equal(copy[0].copied, true);
+  const printed = events('bash <<< "$(printf %s "$TAINTED")"');
+  assert.equal(printed.length, 1);
+  assert.equal(printed[0].kind, 'shell-input');
+});
+
+test('regression: here-string input taints read and mapfile target names', () => {
+  for (const script of [
+    'read x <<< "$TAINTED"\neval "$x"',
+    'read -r x <<< "$TAINTED"\neval "$x"',
+    'read <<< "$TAINTED"\neval "$REPLY"',
+    'read -a pieces <<< "$TAINTED"\neval "$pieces"',
+    'mapfile lines <<< "$TAINTED"\neval "$lines"',
+    'readarray lines <<< "$TAINTED"\neval "$lines"',
+    'while read -r x; do eval "$x"; done <<< "$TAINTED"',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, 'dangerous-consumer', script);
+  }
+
+  const arithmetic = events('read x <<< "$TAINTED"\necho $((x + 1))');
+  assert.equal(arithmetic.length, 1);
+  assert.equal(arithmetic[0].kind, 'test-expansion');
+  assert.equal(events('read x <<< fixed\neval "$x"').length, 0);
+});
+
+test('regression: only the first word of a whole array command names the command', () => {
+  for (const script of [
+    'a=(one "$TAINTED")\n"${a[@]}"',
+    'a=(one "$TAINTED")\n${a[0]}',
+    'first=one\na=($first "$TAINTED")\n"${a[@]}"',
+    'b=(one)\na=("${b[@]}" "$TAINTED")\n"${a[@]}"',
+  ]) {
+    assert.equal(events(script).length, 0, script);
+  }
+
+  for (const [script, kind] of [
+    ['a=("$TAINTED" one)\n"${a[@]}"', 'command-word'],
+    ['a=(one "$TAINTED")\na+=(two)\n"${a[@]}"', 'command-word'],
+    ['a[0]=one\na[1]="$TAINTED"\n"${a[@]}"', 'command-word'],
+    ['a=(one "$TAINTED")\n${a[@]}', 'command-word'],
+    ['a[0]="$TAINTED"\n"${a[@]}"', 'command-word'],
+    ['first=""\na=($first "$TAINTED")\n"${a[@]}"', 'command-word'],
+    ['b=()\na=("${b[@]}" "$TAINTED")\n"${a[@]}"', 'command-word'],
+    ['a=(bash -c "$TAINTED")\n"${a[@]}"', 'dangerous-consumer'],
+    ['a=(eval "$TAINTED")\n"${a[@]}"', 'dangerous-consumer'],
+    ['a=(sh -c "$TAINTED" x)\n"${a[@]}"', 'dangerous-consumer'],
+    ['a=(env bash -c "$TAINTED")\n"${a[@]}"', 'dangerous-consumer'],
+    ['b=(bash -c)\na=("${b[@]}" "$TAINTED")\n"${a[@]}"', 'dangerous-consumer'],
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, kind, script);
+  }
+});
+
+test('regression: uncertain array element order keeps whole array command reports', () => {
+  for (const script of [
+    'a=($TAINTED)\n"${a[@]}"',
+    'COPY="$TAINTED"\na=($COPY fixed)\n"${a[@]}"',
+    'b=(one "$TAINTED")\na=(${b[@]})\n"${a[@]}"',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, 'command-word', script);
+  }
+});
+
+test('regression: array subscripts are arithmetic and can run input', () => {
+  for (const script of [
+    'a=()\na[$TAINTED]=v',
+    'a=()\necho "${a[$TAINTED]}"',
+    'a=(fixed)\necho "${a[TAINTED]}"',
+    'a=()\na[0]="$TAINTED"\necho "${a[$TAINTED]}"',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, 'test-expansion', script);
+  }
+  assert.equal(events('a=()\necho "${a[0]}"').length, 0);
+  const scalar = events('a=("$TAINTED")b\n[[ $(( ${a[0]} )) -eq 1 ]]');
+  assert.equal(scalar.length, 1);
+  assert.equal(scalar[0].kind, 'test-expansion');
+});
+
+test('regression: builtin eval still consumes shell text', () => {
+  for (const script of [
+    'builtin eval "$TAINTED"',
+    'case x in ?) builtin eval "$TAINTED" ;; esac',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, 'dangerous-consumer', script);
+  }
+});
+
+test('regression: changed or keyed array order keeps whole array command reports', () => {
+  for (const script of [
+    'a=(one "$TAINTED")\nunset \'a[0]\'\n"${a[@]}"',
+    'a=(one "$TAINTED")\na=("${a[@]:1}")\n"${a[@]}"',
+    'declare -A a=([k]=one [z]="$TAINTED")\n"${a[@]}"',
+    'a=([1]=one [0]="$TAINTED")\n"${a[@]}"',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, 'command-word', script);
+  }
+  assert.equal(events('a=([0]=one [1]="$TAINTED")\n"${a[@]}"').length, 0);
+});
+
 test('regression: shell wrappers and combined shell flags resolve to the shell code operand', () => {
   for (const script of [
     'env sh -ec "$TAINTED"',
@@ -2905,4 +3070,307 @@ test('regression round12: incomplete container parse completeness unions identit
       row.id,
     );
   }
+});
+
+test('regression: exec runs exact array commands and direct shell operands', () => {
+  for (const [script, kind] of [
+    ['a=(bash -c "$TAINTED")\nexec "${a[@]}"', 'dangerous-consumer'],
+    ['a=(sh -c "$TAINTED")\nexec "${a[@]}"', 'dangerous-consumer'],
+    ['a=(env bash -c "$TAINTED")\nexec "${a[@]}"', 'dangerous-consumer'],
+    ['a=(bash -c "$TAINTED" x)\nexec "${a[@]}"', 'dangerous-consumer'],
+    ['a=("$TAINTED")\nexec "${a[@]}"', 'command-word'],
+    ['a=("$TAINTED" one)\nexec "${a[@]}"', 'command-word'],
+    ['a=(bash -c "$TAINTED")\nexec -c "${a[@]}"', 'dangerous-consumer'],
+    ['a=(bash -c "$TAINTED")\nexec -a name "${a[@]}"', 'dangerous-consumer'],
+    ['a=(bash -c "$TAINTED")\ncommand exec "${a[@]}"', 'dangerous-consumer'],
+    ['exec bash -c "$TAINTED"', 'dangerous-consumer'],
+    ['exec sh -c "$TAINTED"', 'dangerous-consumer'],
+    ['exec eval "$TAINTED"', 'dangerous-consumer'],
+    ['exec -c bash -c "$TAINTED"', 'dangerous-consumer'],
+    ['exec -a name bash -c "$TAINTED"', 'dangerous-consumer'],
+    ['command exec bash -c "$TAINTED"', 'dangerous-consumer'],
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, kind, script);
+  }
+});
+
+test('regression: set inside a function writes the function arguments', () => {
+  for (const script of [
+    'f() { a=("$TAINTED"); set -- "${a[@]}"; "$1"; }; f',
+    'f() { a=("$TAINTED"); set -- "${a[@]}"; eval "$1"; }; f',
+    'f() { a=("$TAINTED"); set -- one "${a[@]}"; "$2"; }; f',
+    'f() { a=("$TAINTED"); set -- "${a[@]}"; "$@"; }; f',
+    'f() { set -- "$TAINTED"; "$@"; }; f',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+  }
+});
+
+test('regression: writes to an array end its exact element model', () => {
+  for (const script of [
+    'declare -a a=(one)\nread -a a <<< "$TAINTED"\neval "${a[0]}"',
+    'declare -a a=(one)\nIFS= read -a a <<< "$TAINTED"\neval "${a[0]}"',
+    'declare -a a=(one)\nmapfile a <<< "$TAINTED"\neval "${a[0]}"',
+    'declare -a a=(one)\nreadarray a <<< "$TAINTED"\neval "${a[0]}"',
+    'declare -a a=(one)\nprintf -v \'a[0]\' %s "$TAINTED"\neval "${a[0]}"',
+    'declare -a a=(one)\na[0]="$TAINTED"\neval "${a[0]}"',
+    'declare -a a=(one)\na+=("$TAINTED")\neval "${a[1]}"',
+    'declare -a a=(one)\nif [ -n "$C" ]; then read -a a <<< "$TAINTED"; fi\neval "${a[0]}"',
+    'declare -a a=(one)\nwhile [ -n "$C" ]; do read -a a <<< "$TAINTED"; done\neval "${a[0]}"',
+    'declare -a a=(one)\ndeclare a="$TAINTED"\neval "${a[0]}"',
+    'declare -a a=(one)\nfor a in "$TAINTED"; do :; done\neval "${a[0]}"',
+    'f() { read -a a <<< "$TAINTED"; }\na=(one)\nf\neval "${a[0]}"',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, 'dangerous-consumer', script);
+  }
+});
+
+test('regression: here-strings on file descriptors feed reads and shells', () => {
+  for (const script of [
+    'exec 3<<< "$TAINTED"\nread -u 3 x\neval "$x"',
+    'exec 4<<< "$TAINTED"\nread -u 4 x\neval "$x"',
+    'exec 3<<< "$TAINTED"\nbash -s <&3',
+    'exec 3<<< "$TAINTED"\nsh <&3',
+    'exec 3<<< "$TAINTED"\n. /dev/fd/3',
+    'while read -u 3 x; do eval "$x"; done 3<<< "$TAINTED"',
+    'exec 3<<< "$TAINTED"\nwhile read -u 3 x; do eval "$x"; done',
+    'exec 3<<< "$TAINTED"\nmapfile -u 3 arr\neval "${arr[0]}"',
+    'exec 3<<< "$TAINTED"\nreadarray -u 3 arr\neval "${arr[0]}"',
+    'exec 3<<< "$TAINTED"\ncat <&3 > out\neval "$(cat out)"',
+    'cat <<< "$TAINTED" > f\nexec 3< f\nbash <&3',
+    'cat <<< "$TAINTED" > f\nbash f',
+    'exec {fd}<<< "$TAINTED"\nbash <&$fd',
+    'exec 3<<< "$TAINTED"\nfd=3\nread -u "$fd" x\neval "$x"',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+  }
+});
+
+test('regression: dynamic read targets and options still carry here-string input', () => {
+  for (const script of [
+    'target=x\nread "$target" <<< "$TAINTED"\neval "$x"',
+    'target=x\nread -r "$target" <<< "$TAINTED"\neval "$x"',
+    'opts=-r\nread $opts x <<< "$TAINTED"\neval "$x"',
+    'arrname=arr\nread -a "$arrname" <<< "$TAINTED"\neval "${arr[0]}"',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+  }
+});
+
+test('regression: untrusted input chooses a select menu word', () => {
+  for (const script of [
+    'select x in "echo ok" "p"; do eval "$x"; done <<< "$TAINTED"',
+    'select x in "echo ok" "bash -c p"; do eval "$x"; done <<< "$TAINTED"',
+    'select x in "echo ok" "p"; do "$x"; done <<< "$TAINTED"',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+  }
+});
+
+
+test('regression: printf -v array writes drop the exact model', () => {
+  const found = events('a=(one two)\nprintf -v a \'%s\' "$TAINTED"\neval "$a"');
+  assert.equal(found.length, 1);
+  assert.equal(found[0].kind, 'dangerous-consumer');
+});
+
+test('regression: scalar assignment followed by array append keeps element zero', () => {
+  for (const script of [
+    'cmd="$TAINTED"\ncmd+=(--flag)\n"${cmd[@]}"',
+    'cmd="$TAINTED"\ncmd[1]=--flag\n"${cmd[@]}"',
+  ]) {
+    const found = events(script);
+    assert.equal(found.length, 1, script);
+    assert.equal(found[0].kind, 'command-word', script);
+  }
+});
+
+test('regression: associative array keys are string data', () => {
+  assert.equal(events('declare -A status=([ok]=0 [fail]=1)\necho "${status[$TAINTED]}"').length, 0);
+  assert.equal(events('a=(zero)\necho "${a[$TAINTED]}"').length, 1);
+});
+
+test('regression: one-line case arms stay conditional', () => {
+  const found = events('a="$TAINTED"\ncase "$MODE" in safe) a=safe ;; esac\neval "$a"');
+  assert.equal(found.length, 1);
+  assert.equal(found[0].kind, 'dangerous-consumer');
+});
+
+test('regression: descriptors behind a name, an exec or an inner shell keep their input', () => {
+  for (const script of [
+    'fd=3\nexec {fd}<<< "$TAINTED"\nread -u "$fd" V\neval "$V"',
+    'exec {fd}<<< "$TAINTED"\nread -u 10 V\neval "$V"',
+    'exec {fd}<<< "$TAINTED"\nbash /dev/fd/$fd',
+    'exec {fd}<<< "$TAINTED"\nsource "/dev/fd/${fd}"',
+    'exec 3<<< "$TAINTED" bash -c \'read -u 3 V; eval "$V"\'',
+    'exec 3<<< "$TAINTED"\nbash -c \'read -u 3 V; eval "$V"\'',
+    'exec 3<<< "$TAINTED"\nsh -c \'. /dev/fd/3\'',
+    'exec 3<<< "$TAINTED"\neval \'read -u 3 V; eval "$V"\'',
+    'exec 3<<< "$TAINTED"\neval "$(cat /dev/fd/3)"',
+    'bash -c \'read V; eval "$V"\' <<< "$TAINTED"',
+  ]) assert.equal(events(script).length, 1, script);
+});
+
+test('regression: input behind any compound command or a function call reaches what is inside', () => {
+  for (const script of [
+    '{ read V; eval "$V"; } <<< "$TAINTED"',
+    '{ read -u 3 V; eval "$V"; } 3<<< "$TAINTED"',
+    '( read V; eval "$V" ) <<< "$TAINTED"',
+    'if true; then read V; eval "$V"; fi <<< "$TAINTED"',
+    'case x in x) read V; eval "$V";; esac <<< "$TAINTED"',
+    'f() { read V; eval "$V"; }\nf <<< "$TAINTED"',
+    'f() { read -u 3 V; eval "$V"; }\nexec 3<<< "$TAINTED"\nf',
+  ]) assert.equal(events(script).length, 1, script);
+});
+
+test('regression: input of a program that can run it is reported', () => {
+  for (const script of [
+    'python3 <<< "$TAINTED"',
+    'python3 - <<< "$TAINTED"',
+    'exec 3<<< "$TAINTED"\npython3 /dev/fd/3',
+    'exec 3<<< "$TAINTED"\nnode <&3',
+    'ssh host <<< "$TAINTED"',
+    'docker exec -i box bash <<< "$TAINTED"',
+    'xargs -I{} sh -c "{}" <<< "$TAINTED"',
+    'some-unknown-tool <<< "$TAINTED"',
+    'awk -f - data.txt <<< "$TAINTED"',
+    'tee run.sh <<< "$TAINTED"\nbash run.sh',
+    'tr a b <<< "$TAINTED" > "$FILE"\nbash "$FILE"',
+    'tee a.sh <<< "$TAINTED"\ncp a.sh b.sh\nbash b.sh',
+    'python3 -c "import sys; eval(sys.stdin.read())" <<< "$TAINTED"',
+    'deno run - <<< "$TAINTED"',
+    'env -S bash <<< "$TAINTED"',
+    'g() { eval "$(cat)"; }\ng <<< "$TAINTED"',
+  ]) assert.equal(events(script).length, 1, script);
+});
+
+test('a here-string that is certain to be data stays quiet', () => {
+  for (const script of [
+    'jq -r .title <<< "$TAINTED"',
+    'if grep -q fix <<< "$TAINTED"; then echo yes; fi',
+    'grep x <<< "$TAINTED" | wc -l',
+    'jq . <<< "$TAINTED" >> "$GITHUB_STEP_SUMMARY"',
+    'gh pr comment 1 --body-file - <<< "$TAINTED"',
+    'read -r V <<< "$TAINTED"\necho "$V"',
+    'while read -r L; do echo "$L"; done <<< "$TAINTED"',
+    'while read -r L; do echo "echo ok" | bash; done <<< "$TAINTED"',
+    'X="$(jq -r .a <<< "$TAINTED")"\necho "$X"',
+    '[[ $(jq -r .a <<< "$TAINTED") == main ]]',
+    'if true; then jq . <<< "$TAINTED"; fi',
+    'for i in 1 2; do grep "$i" <<< "$TAINTED"; done',
+    'echo "id=$(jq -r .a <<< "$TAINTED")" >> "$GITHUB_OUTPUT"',
+  ]) assert.deepEqual(events(script), [], script);
+});
+
+test('a here-string that is not certain to be data is reported', () => {
+  for (const script of [
+    'python3 check.py <<< "$TAINTED"',
+    'jq . <<< "$TAINTED" > out.json',
+    'cat <<< "$TAINTED" | some-unknown-tool',
+    'say() { read -r V; echo "$V"; }\nsay <<< "$TAINTED"',
+    '{ read -r V; echo "$V"; } <<< "$TAINTED"',
+    'exec 3<<< "$TAINTED"',
+    "bash -c 'cat' <<< \"$TAINTED\"",
+    '[[ $(jq -r .a <<< "$TAINTED") -gt 3 ]]',
+    'some-tool "$(cat <<< "$TAINTED")"',
+    'bash script.sh <<< "$TAINTED"',
+    '( cat <<< "$TAINTED" ) | some-tool',
+    '{ cat <<< "$TAINTED"; } | some-tool',
+    'if true; then cat <<< "$TAINTED"; fi > run.sh\nbash run.sh',
+    'for i in 1 2; do X="$(cat <<< "$TAINTED")"; echo "$X"; done | some-tool',
+    'f() { tee "$1"; }\nf run.sh <<< "$TAINTED"\nbash run.sh',
+    'f() { eval "$1"; }\nf "$(cat <<< "$TAINTED")"',
+  ]) assert.equal(events(script).length, 1, script);
+});
+
+test('every reader in front of every program that can run text is reported', () => {
+  const readers = ['cat', 'head -1', "sed 's/a/b/'", "awk '{print}'", 'grep .', 'tr a b', 'sort', 'tac', 'jq -r .', 'tee /dev/null', 'base64 -d', 'cut -c1-9'];
+  const runners = ['bash', 'sh -s', 'sudo bash', 'python3', 'node -', 'perl', 'ruby', 'php', 'xargs -I{} sh -c "{}"', 'ssh host bash -s', 'docker exec -i box sh', 'while read -r L; do eval "$L"; done', 'some-unknown-tool'];
+  for (const reader of readers) {
+    for (const runner of runners) {
+      for (const script of [`${reader} <<< "$TAINTED" | ${runner}`, `${runner.startsWith('while') ? 'cat | ' : ''}${runner} < <(${reader} <<< "$TAINTED")`]) assert.equal(events(script).length, 1, script);
+    }
+    for (const script of [`${reader} <<< "$TAINTED" > run.sh\nbash run.sh`, `eval "$(${reader} <<< "$TAINTED")"`, `X=$(${reader} <<< "$TAINTED")\neval "$X"`]) assert.equal(events(script).length, 1, script);
+  }
+});
+
+test('text in a pipe or a process substitution is followed into what runs it', () => {
+  for (const script of [
+    'cat <<< "$TAINTED" | python3',
+    'echo "$TAINTED" | node',
+    'echo "$TAINTED" | ssh host bash',
+    "printf '%s' \"$TAINTED\" | xargs -I{} sh -c '{}'",
+    'echo "$TAINTED" | while read -r L; do eval "$L"; done',
+    'while read -r L; do eval "$L"; done < <(echo "$TAINTED")',
+    'python3 < <(cat <<< "$TAINTED")',
+    'echo "$TAINTED" | tee run.sh > /dev/null\nbash run.sh',
+    "bash -c 'cat | bash' <<< \"$TAINTED\"",
+  ]) assert.equal(events(script).length, 1, script);
+  for (const script of [
+    'echo "$TAINTED" | jq -R .',
+    'echo "$TAINTED" | python3 check.py',
+    'echo "$TAINTED" | some-unknown-tool',
+    'echo "$TAINTED" | while read -r L; do echo "$L"; done',
+    'while read -r L; do echo "$L"; done < <(echo "$TAINTED")',
+    'echo "$TAINTED" | tee title.txt\nwc -c title.txt',
+    'echo "$TAINTED" | wc -c | python3',
+  ]) assert.deepEqual(events(script), [], script);
+});
+
+test('a here-string whose output goes to a file with &> or >& is reported', () => {
+  for (const script of [
+    'cat <<< "$TAINTED" &> f.sh\nbash f.sh',
+    'cat <<< "$TAINTED" &>> f.sh\nbash f.sh',
+    'cat <<< "$TAINTED" >& f.sh\nbash f.sh',
+    'cat <<< "$TAINTED" >&f.sh\nbash f.sh',
+    'cat <<< "$TAINTED" >&"$FILE"\nbash "$FILE"',
+    'if true; then cat <<< "$TAINTED"; fi &> f.sh\nbash f.sh',
+    'while read -r L; do cat; done <<< "$TAINTED" &> f.sh\nbash f.sh',
+    'echo hi &> "$TAINTED"',
+    'eval "$TAINTED" &> /dev/null',
+    'sleep 1 & eval "$TAINTED"',
+    'bash <<< "$TAINTED" &> log.txt',
+    'echo "$TAINTED" |& bash',
+    '{ echo "$TAINTED"; } 2>&1 | bash',
+  ]) assert.equal(events(script).length, 1, script);
+  for (const script of [
+    'cat <<< "$TAINTED" &> /dev/null',
+    'if grep -q x <<< "$TAINTED" &>/dev/null; then echo yes; fi',
+    'cat <<< "$TAINTED" >&2',
+    'cat <<< "$TAINTED" 2>&1',
+  ]) assert.deepEqual(events(script), [], script);
+});
+
+test('a program that can run or store its input is not a plain reader', () => {
+  for (const script of [
+    ...["w./f.sh", '1w./f.sh', '$w./f.sh', '/x/w./f.sh', 's/a/b/w f.sh', 's/a/b/;w./f.sh', 's|a|b|e', '1!e'].flatMap((program) => [`sed '${program}' <<< "$TAINTED"`, `sed -n -e '${program}' <<< "$TAINTED"`]),
+    "sed --expression='w./f.sh' <<< \"$TAINTED\"",
+    'sort --compress-program=bash <<< "$TAINTED"',
+    'while read -r L; do make -f -; done <<< "$TAINTED"',
+    'while read -r L; do ed notes.txt; done <<< "$TAINTED"',
+    'while read -r L; do psql; done <<< "$TAINTED"',
+    'read -r L <<< "$TAINTED"\ndeclare -n ref=L\neval "$ref"',
+    'read -r CALL <<< "$TAINTED"\nmapfile -C "$CALL" -c 1 -t A <<< x',
+    'ssh host "cat > f && sh f" <<< "$TAINTED"',
+    'ssh host "$COMMAND" <<< "$TAINTED"',
+    'echo "$TAINTED" | ssh -i key -p 22 host',
+    'echo "$TAINTED" | ssh host "sudo bash -s"',
+  ]) assert.equal(events(script).length, 1, script);
+  for (const script of [
+    ...['s/foo/with/', 's/foo/www/g', 's/^/  /; s/e$//', '/error here/p', '1,/^end/p', 'y/abc/wef/', 's#(a|b) w#x e#', '1d;$d'].map((program) => `sed -E '${program}' <<< "$TAINTED"`),
+    'sort -u <<< "$TAINTED"',
+    'echo "$TAINTED" | ssh host cat',
+    'echo "$TAINTED" | ssh host "wc -l"',
+    'while read -r L; do docker pull "$L"; done <<< "$TAINTED"',
+    'while read -r L; do psql -c "select 1"; done <<< "$TAINTED"',
+    'while read -r L; do make build; done <<< "$TAINTED"',
+  ]) assert.deepEqual(events(script), [], script);
 });

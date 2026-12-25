@@ -608,6 +608,7 @@ const tlsRejectUnauthorizedFalse = defineRule({
   fix: 'Remove the override so TLS verification stays enabled. For internal or self-signed certificates, configure the trusted CA certificate via NODE_EXTRA_CA_CERTS or the ca TLS option instead.',
   appliesTo: [...JS_GLOBS, ...MARKUP_GLOBS],
   check(ctx) {
+    if (/\.test-d\.tsx?$/.test(ctx.file.name)) return [];
     const component = ctx.file.ext === '.vue' || ctx.file.ext === '.svelte';
     const noComments = component
       ? maskJsSource(maskHtmlComments(ctx.text))
@@ -1132,6 +1133,103 @@ const pythonHashlibWeakHash = defineRule({
   },
 });
 
+// Import-gated calls of the named functions, using the same masked import/call tokens as other
+// Python rules.
+function importedCalls(masked, moduleName, functions) {
+  const moduleNames = new Set();
+  const functionNames = new Set();
+  const calls = [];
+  for (const match of masked.matchAll(PYTHON_IMPORT_OR_CALL_RE)) {
+    const { module, bracket, names, modules, name, attribute } = match.groups;
+    if (name !== undefined) {
+      if (attribute === undefined || functions.includes(attribute)) {
+        calls.push({ index: match.index, name, attribute });
+      }
+      continue;
+    }
+    if (module !== undefined && module !== moduleName) continue;
+    const entries = (bracket ?? names ?? modules ?? '').replace(/\\\r?\n/g, ' ').split(',');
+    for (const entry of entries) {
+      const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+      if (!imported) continue;
+      const [, original, alias] = imported;
+      if (module === undefined) {
+        if (original === moduleName) moduleNames.add(alias ?? original);
+      } else {
+        moduleNames.add(moduleName);
+        if (original === '*') {
+          for (const name of functions) functionNames.add(name);
+        } else if (functions.includes(original)) {
+          functionNames.add(alias ?? original);
+        }
+      }
+    }
+  }
+  return calls
+    .filter(({ name, attribute }) =>
+      attribute === undefined ? functionNames.has(name) : moduleNames.has(name)
+    )
+    .map(({ index }) => index);
+}
+
+const pythonMarshalLoads = defineRule({
+  id: 'repo/python-marshal-loads',
+  title: 'Python marshal deserialization',
+  category: 'repo',
+  severity: 'error',
+  cwe: 'CWE-502',
+  docsUrl: DOCS + 'repopython-marshal-loads',
+  rationale:
+    'marshal.load and marshal.loads are unsafe for untrusted or maliciously crafted data and can crash the interpreter.',
+  fix: 'Use a data-only format such as JSON for untrusted input; only deserialize marshal data from trusted sources.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    const findings = [];
+    for (const start of importedCalls(maskPythonSource(ctx.text), 'marshal', ['load', 'loads'])) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, start);
+      findings.push({
+        line,
+        column,
+        message: 'marshal.load or marshal.loads deserializes data unsafely when input is untrusted. Use a data-only format such as JSON for untrusted input.',
+      });
+    }
+    return findings;
+  },
+});
+
+const pythonShelveOpen = defineRule({
+  id: 'repo/python-shelve-open',
+  title: 'Python shelve deserialization',
+  category: 'repo',
+  severity: 'warning',
+  cwe: 'CWE-502',
+  docsUrl: DOCS + 'repopython-shelve-open',
+  rationale:
+    'shelve stores its values with pickle. Reading a value from a database file that someone else prepared can run arbitrary code.',
+  fix: 'Use sqlite3 or a JSON file for data that can come from outside; only open shelve files that the program wrote itself.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    const findings = [];
+    for (const start of importedCalls(maskPythonSource(ctx.text), 'shelve', ['open'])) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, start);
+      findings.push({
+        line,
+        column,
+        message: 'shelve.open reads values with pickle, so an untrusted database file can run code. Use sqlite3 or JSON for untrusted data.',
+      });
+    }
+    return findings;
+  },
+});
+
 export const repoRules = Object.freeze([
   hardcodedToken,
   dangerousEval,
@@ -1142,6 +1240,8 @@ export const repoRules = Object.freeze([
   tlsRejectUnauthorizedFalse,
   pythonSubprocessShellTrue,
   pythonTempfileMktemp,
+  pythonMarshalLoads,
+  pythonShelveOpen,
   pythonFlaskDebugTrue,
   pythonHashlibWeakHash,
 ]);

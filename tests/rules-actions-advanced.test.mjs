@@ -292,6 +292,65 @@ test('actions/env-file-injection handles CRLF workflow input', async (t) => {
   assert.equal(byRule(result, 'actions/env-file-injection').length, 1);
 });
 
+const ENV_FILE_FIXED_TEXT = [
+  "${{ inputs.beta && 'beta' || 'latest' }}",
+  "${{ inputs.platform == 'win' }}",
+  "${{ contains(github.event.issue.title, 'x') }}",
+];
+
+const ENV_FILE_UNTRUSTED = [
+  "${{ inputs.beta || 'latest' }}",
+  "${{ 'x' && inputs.beta }}",
+  "${{ format('{0}', inputs.beta) }}",
+  '${{ secrets[inputs.name] }}',
+  '${{ github.event.pull_request.title }}',
+];
+
+for (const expression of ENV_FILE_FIXED_TEXT) {
+  test(`actions/env-file-injection allows fixed text written to GITHUB_ENV: ${expression}`, async (t) => {
+    const result = await scanTree(
+      t,
+      baseWorkflow([`      - run: echo "TAG=${expression}" >> "$GITHUB_ENV"`]),
+    );
+    assert.equal(byRule(result, 'actions/env-file-injection').length, 0);
+  });
+}
+
+for (const expression of ENV_FILE_UNTRUSTED) {
+  test(`actions/env-file-injection flags input that can come out in GITHUB_ENV: ${expression}`, async (t) => {
+    const result = await scanTree(
+      t,
+      baseWorkflow([`      - run: echo "TAG=${expression}" >> "$GITHUB_ENV"`]),
+    );
+    assert.equal(byRule(result, 'actions/env-file-injection').length, 1);
+  });
+}
+
+test('actions/env-file-injection allows fixed text and flags input written to GITHUB_PATH', async (t) => {
+  const quiet = await scanTree(
+    t,
+    baseWorkflow(["      - run: echo \"${{ inputs.beta && 'beta' || 'latest' }}\" >> \"$GITHUB_PATH\""]),
+  );
+  assert.equal(byRule(quiet, 'actions/env-file-injection').length, 0);
+  const loud = await scanTree(
+    t,
+    baseWorkflow(['      - run: echo "${{ inputs.dir }}" >> "$GITHUB_PATH"']),
+  );
+  assert.equal(byRule(loud, 'actions/env-file-injection').length, 1);
+});
+
+test('actions/env-file-injection names the untrusted expression after fixed text in one write', async (t) => {
+  const result = await scanTree(
+    t,
+    baseWorkflow([
+      '      - run: echo "${{ inputs.beta && \'beta\' || \'latest\' }}-${{ github.event.issue.title }}" >> "$GITHUB_ENV"',
+    ]),
+  );
+  const found = byRule(result, 'actions/env-file-injection');
+  assert.equal(found.length, 1);
+  assert.match(found[0].message, /github\.event\.issue\.title/);
+});
+
 test('collectShellUnits keeps heredoc bodies with the opening command', () => {
   const units = collectShellUnits('cat <<EOF >> "$GITHUB_ENV"\nA=1\nEOF\n');
   assert.equal(units.length, 1);
