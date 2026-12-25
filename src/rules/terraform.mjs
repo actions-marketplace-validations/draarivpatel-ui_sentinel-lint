@@ -1,63 +1,125 @@
 import { defineRule } from '../rule-api.mjs';
-import { reportFindingLimit } from './helpers.mjs';
+import { positionAt, reportFindingLimit } from './helpers.mjs';
 
 const DOCS = 'docs/rules.md#';
 
 const MAX_FINDINGS_PER_FILE = 100;
 const ACCESS_BLOCK = 'aws_s3_bucket_public_access_block';
 
+const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
 const PUBLIC_ACL_VALUES = [
   'public-read',
   'public-read-write',
   'website',
 ];
 
-// The parts of a line that matter here, read from left to right. Strings and
-// comments come as one piece, so nothing inside them counts as code.
-const TOKEN_RE = new RegExp([
-  /resource\s+"(?<resource>[^"]*)"\s+"[^"]*"\s*\{/,
-  /(?<![\w.-])(?<name>acl|block_public_acls)\s*=(?!=)\s*(?:"(?<text>[^"]*)"|(?<word>\w+))/,
-  /"(?:\\.|[^"\\])*"?/,
-  /<<-?(?<heredoc>\w+)/,
-  /(?<comment>\/\*)/,
-  /(?:#|\/\/).*/,
-  /(?<brace>[{}])/,
-].map((part) => part.source).join('|'), 'g');
+// The parts of Terraform code that matter here, read from left to right.
+const CODE_RE =
+  /(?<skip>[^\S\n]+|(?:#|\/\/)[^\n]*)|\/\*|<<-?(?<heredoc>[\p{L}_][\p{L}\p{N}_-]*)[^\n]*|(?<word>[\p{L}\p{N}_][\p{L}\p{N}_-]*)|[=!<>]=|=>|[^]/gu;
+// The parts of a string: escapes, the start of an interpolation, its end and the end of the line.
+const STRING_RE = /\\[^\n]|\$\$\{|%%\{|[$%]\{|"|\n/g;
 
-/** The assignments of both settings, each with the resource block around it. */
-function readAssignments(lines) {
+/** Where the line stands that ends a heredoc, the one that holds only its name. Its text starts at `start`. */
+function heredocEnd(text, start, name) {
+  let from = start;
+  while (from < text.length) {
+    const newline = text.indexOf('\n', from);
+    const end = newline === -1 ? text.length : newline;
+    if (text.slice(from, end).trim() === name) return end;
+    from = end + 1;
+  }
+  return text.length;
+}
+
+/**
+ * The assignments `name = value` of a Terraform file for the wanted names, outside
+ * strings, comments and heredocs. Each has its value as `text` for a plain string
+ * or as `word`, and the `block` around it: `{ type, labels, parent }`. An object
+ * and every other pair of braces is a block with the type null.
+ */
+function readAssignments(text, names) {
   const found = [];
-  const blocks = [];
-  let heredoc = null;
-  let inComment = false;
+  // Strings, and the interpolations in them. An interpolation keeps what was read around it.
+  const open = [];
+  let block = null;
+  // The words of this line that can be the head of a block, such as `resource "type" "name"`.
+  let head = [];
+  // The assignment whose value comes next.
+  let pending = null;
+  let afterDot = false;
+  let index = 0;
 
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (heredoc !== null) {
-      if (line.trim() === heredoc) heredoc = null;
+  const readString = (string) => {
+    STRING_RE.lastIndex = index;
+    const match = STRING_RE.exec(text);
+    index = match === null ? text.length : STRING_RE.lastIndex;
+    if (match === null) return;
+    if (match[0] === '${' || match[0] === '%{') {
+      string.plain = false;
+      open.push({ kind: 'interpolation', head, pending, block });
+      head = [];
+      pending = null;
+      block = null;
+    } else if (match[0] === '\n') {
+      // A string ends on its line, so this one is broken.
+      open.pop();
+      head = [];
+      pending = null;
+    } else if (match[0] === '"') {
+      open.pop();
+      const value = string.plain ? text.slice(string.start, match.index) : undefined;
+      if (pending !== null) pending.text = value;
+      else if (head.length > 0) head.push({ value });
+      pending = null;
+    }
+  };
+
+  while (index < text.length) {
+    const top = open.at(-1);
+    if (top?.kind === 'string') {
+      readString(top);
       continue;
     }
-
-    TOKEN_RE.lastIndex = 0;
-    for (;;) {
-      if (inComment) {
-        const end = line.indexOf('*/', TOKEN_RE.lastIndex);
-        if (end === -1) break;
-        inComment = false;
-        TOKEN_RE.lastIndex = end + 2;
-      }
-      const match = TOKEN_RE.exec(line);
-      if (match === null) break;
-      const { resource, name, text, word, brace, comment } = match.groups;
-      if (resource !== undefined) blocks.push(resource);
-      else if (brace === '{') blocks.push(null);
-      else if (brace === '}') blocks.pop();
-      else if (comment !== undefined) inComment = true;
-      else if (match.groups.heredoc !== undefined) heredoc = match.groups.heredoc;
-      else if (name !== undefined) {
-        found.push({ name, text, word, resource: blocks.at(-1), line: index + 1, column: match.index + 1 });
-      }
+    CODE_RE.lastIndex = index;
+    const match = CODE_RE.exec(text);
+    const { word, heredoc, skip } = match.groups;
+    index = CODE_RE.lastIndex;
+    if (skip !== undefined) continue;
+    if (match[0] === '/*') {
+      const end = text.indexOf('*/', index);
+      index = end === -1 ? text.length : end + 2;
+      continue;
     }
+    const dotted = afterDot;
+    afterDot = match[0] === '.';
+    if (match[0] === '"') {
+      open.push({ kind: 'string', start: index, plain: true });
+      continue;
+    }
+    // The value can stand in brackets.
+    if (match[0] === '(' && pending !== null) continue;
+    if (word !== undefined && pending === null && !dotted) {
+      head.push({ value: word, offset: match.index });
+      continue;
+    }
+    if (word !== undefined && pending !== null) pending.word = word;
+    pending = null;
+
+    if (heredoc !== undefined) {
+      index = heredocEnd(text, index + 1, heredoc);
+    } else if (match[0] === '=' && head.length === 1 && open.length === 0 && names.has(head[0].value)) {
+      pending = { name: head[0].value, text: undefined, word: undefined, block, offset: head[0].offset };
+      found.push(pending);
+    } else if (match[0] === '{') {
+      block = { type: head[0]?.value ?? null, labels: head.slice(1).map((label) => label.value), parent: block };
+    } else if (match[0] === '}' && block !== null) {
+      block = block.parent;
+    } else if (match[0] === '}' && top !== undefined) {
+      open.pop();
+      ({ head, pending, block } = top);
+      continue;
+    }
+    head = [];
   }
   return found;
 }
@@ -76,11 +138,11 @@ const publicBucketAcl = defineRule({
   appliesTo: ['**/*.tf'],
   check(ctx) {
     const findings = [];
-    for (const { name, text, word, resource, line, column } of readAssignments(ctx.lines)) {
+    for (const { name, text, word, block, offset } of readAssignments(ctx.text, PUBLIC_ACL_NAMES)) {
       let message;
       if (name === 'acl' && PUBLIC_ACL_VALUES.includes(text)) {
         message = `S3 bucket ACL "${text}" grants public access. Remove the public ACL and keep the bucket private.`;
-      } else if (name === 'block_public_acls' && word === 'false' && resource === ACCESS_BLOCK) {
+      } else if (name === 'block_public_acls' && word === 'false' && block?.type === 'resource' && block.labels[0] === ACCESS_BLOCK) {
         message = 'S3 public access block disables blocking public ACLs. Set block_public_acls to true.';
       } else {
         continue;
@@ -89,7 +151,7 @@ const publicBucketAcl = defineRule({
         reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
         break;
       }
-      findings.push({ line, column, message });
+      findings.push({ ...positionAt(ctx.text, offset), message });
     }
     return findings;
   },

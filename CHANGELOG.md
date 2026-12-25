@@ -12,6 +12,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 - The Compose rules (`container/compose-pid-ipc-host`, `container/compose-apparmor-unconfined`, `container/compose-cap-add-dangerous` and `container/compose-user-root`) read services merged in with `<<` directly below `services:`, also from a list and through a merged mapping's own `<<`. A service written below `services:` still replaces a merged one, and the first mapping in a list wins. Contributed by [@Siddardha-CH](https://github.com/Siddardha-CH) in [#157](https://github.com/draarivpatel-ui/sentinel-lint/pull/157).
 - The Compose rules no longer take very long, or fail with `rule-error`, on a file where many `services` keys use the same mapping, many mappings merge the same long list, or many services use a mapping with a repeated key. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#158](https://github.com/draarivpatel-ui/sentinel-lint/pull/158).
+- `terraform/public-bucket-acl` missed a public setting when the labels of a resource had no quotes, when a comment stood in front of its brace, and in the whole rest of a file behind a string such as `"${file("${path.module}/*.sh")}"`. Terraform files are read token by token now, also over several lines. Reported by [@thecodeworm](https://github.com/thecodeworm).
 
 ## [0.11.0] - 2026-12-25
 
