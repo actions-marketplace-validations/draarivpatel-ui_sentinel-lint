@@ -230,6 +230,33 @@ test('repo/dangerous-html-sink still flags a variable among joined fixed strings
   assert.deepEqual(findings.map(({ line }) => line), [1, 2, 3, 4, 5, 6]);
 });
 
+test('repo/dangerous-html-sink keeps the finding when brackets or pieces are not fixed', async (t) => {
+  for (const value of [
+    '("a", b)', '"a" + (b)', '("a").concat(b)', '"a" + "b" + f()', '"a" + ("b", c)', '("a") ? b : c',
+    '(null) || b', '(null) + b', '"a" +\n  b', '("a"\n  + b)', '"a" + "b".concat(c)', '("a" + "b")[c]', '"a" + (', '"a" +',
+  ]) {
+    const result = await scanTree(t, { 'src/app.js': `node.innerHTML = ${value};\n` });
+    assert.equal(byRule(result, 'repo/dangerous-html-sink').length, 1, value);
+  }
+  const quiet = 'node.innerHTML += "a" + "b";\nnode.innerHTML = "a" /* one */ + /* two */ "b";\nnode.innerHTML = "a" + // one\n  "b";\n';
+  assert.deepEqual(byRule(await scanTree(t, { 'src/app.js': quiet }), 'repo/dangerous-html-sink'), []);
+});
+
+test('repo/dangerous-html-sink stays fast on long joined and deeply bracketed values', async (t) => {
+  for (const [value, count] of [
+    [`"a"${' + "a"'.repeat(150000)}`, 0],
+    [`${'('.repeat(300000)}"a"${')'.repeat(300000)}`, 0],
+    ['('.repeat(600000), 1],
+    [`"a"${' + ("a"'.repeat(80000)}`, 1],
+    [`"a";${'n.innerHTML = "a" + ("b") + '.repeat(30000)}c`, 30000],
+  ]) {
+    const start = performance.now();
+    const result = await scanTree(t, { 'src/app.js': `node.innerHTML = ${value};\n` });
+    assert.equal(byRule(result, 'repo/dangerous-html-sink').length > 0, count > 0, value.slice(0, 40));
+    assert.ok(performance.now() - start < 5000, value.slice(0, 40));
+  }
+});
+
 test('repo/dangerous-html-sink still flags literals within larger expressions', async (t) => {
   const result = await scanTree(t, {
     'src/app.js': [
