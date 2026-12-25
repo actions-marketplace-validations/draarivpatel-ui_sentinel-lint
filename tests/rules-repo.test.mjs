@@ -338,6 +338,34 @@ test('repo/child-process-injection allows an execFile argument array', async (t)
   assert.equal(byRule(result, 'repo/child-process-injection').length, 0);
 });
 
+test('repo/child-process-injection ignores a file that only mentions child_process in a comment', async (t) => {
+  const call = 'db.exec(`DELETE FROM ${TABLE} WHERE id = 1`);\n';
+  const result = await scanTree(t, {
+    'line.js': `// This runs SQL, not child_process.\n${call}`,
+    'block.ts': `/*\n * This runs SQL, not \`child_process\`.\n */\n${call}`,
+    'trailing.js': `const TABLE = 'jobs'; // not child_process\n${call}`,
+  });
+  assert.deepEqual(byRule(result, 'repo/child-process-injection'), []);
+});
+
+test('repo/child-process-injection keeps a load next to a comment that mentions child_process', async (t) => {
+  const note = '// Uses child_process.\n';
+  const files = {
+    'require.js': `${note}const cp = require('child_process');\ncp.exec(cmd + x);\n`,
+    'node.js': `${note}const cp = require("node:child_process");\ncp.exec(cmd + x);\n`,
+    'import.mjs': `${note}import { exec } from 'node:child_process';\nexec(cmd + x);\n`,
+    'dynamic.mjs': `${note}const cp = await import('node:child_process');\ncp.exec(cmd + x);\n`,
+    'equals.ts': `${note}import cp = require('child_process');\ncp.exec(cmd + x);\n`,
+    'placeholder.js': `${note}const s = \`\${require(\`child_process\`).execSync(cmd + x)}\`;\n`,
+    'url.js': `const u = 'http://x', g = '/*'; const cp = require('child_process');\ncp.exec(cmd + x);\n`,
+    'jsx.jsx': `const a = <p>src/*</p>;\nconst cp = require('child_process');\n/* end */\ncp.exec(cmd + x);\n`,
+    'global.js': `child_process.exec(cmd + x); ${note}`,
+  };
+  const result = await scanTree(t, files);
+  const found = new Set(byRule(result, 'repo/child-process-injection').map((finding) => finding.file));
+  assert.deepEqual([...found].sort(), Object.keys(files).sort());
+});
+
 test('repo/child-process-injection ignores exec on a regex literal', async (t) => {
   const result = await scanTree(t, {
     'src/hash.js': [
