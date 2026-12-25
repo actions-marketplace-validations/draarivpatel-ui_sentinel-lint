@@ -1082,6 +1082,68 @@ test('repo/python-tempfile-mktemp stays fast on broken files', async (t) => {
   assert.ok(performance.now() - start < 5000);
 });
 
+const SSL_RULE = 'repo/python-ssl-unverified-context';
+
+test('repo/python-ssl-unverified-context flags calls and default context assignments', async (t) => {
+  const result = await scanTree(t, {
+    'module.py': [
+      'import ssl',
+      'ctx = ssl._create_unverified_context()',
+      'other = ssl . _create_unverified_context()',
+    ].join('\n') + '\n',
+    'alias.py': 'import os, ssl as tls\nctx = tls._create_unverified_context()\n',
+    'direct.py': 'from ssl import _create_unverified_context\nctx = _create_unverified_context()\n',
+    'renamed.py': 'from ssl import (\n    _create_unverified_context as unverified,\n)\nctx = unverified()\n',
+    'star.py': 'from ssl import *\nctx = _create_unverified_context()\n',
+    'assign.py': 'import ssl\nssl._create_default_https_context = ssl._create_unverified_context\n',
+    'assign-direct.py': 'from ssl import _create_unverified_context\nssl._create_default_https_context = _create_unverified_context\n',
+    'assign-alias.py': 'import ssl as tls\ntls._create_default_https_context = tls._create_unverified_context\n',
+  });
+  const findings = byRule(result, SSL_RULE);
+  assert.deepEqual(findings.map((f) => [f.file, f.line, f.column]), [
+    ['alias.py', 2, 7],
+    ['assign-alias.py', 2, 1],
+    ['assign-direct.py', 2, 1],
+    ['assign.py', 2, 1],
+    ['direct.py', 2, 7],
+    ['module.py', 2, 7],
+    ['module.py', 3, 9],
+    ['renamed.py', 4, 7],
+    ['star.py', 2, 7],
+  ]);
+  assert.equal(findings[0].severity, 'error');
+  assert.equal(findings[0].cwe, 'CWE-295');
+  assert.match(findings[0].message, /certificate verification/);
+});
+
+test('repo/python-ssl-unverified-context ignores clean inputs and near misses', async (t) => {
+  const result = await scanTree(t, {
+    'safe.py': [
+      'import ssl',
+      'context = ssl.create_default_context()',
+      'ssl._create_default_https_context = ssl.create_default_context',
+      'ssl._create_default_https_context == ssl._create_unverified_context',
+      'ssl._create_default_https_context = helper',
+      'ssl._create_default_https_context += ssl._create_unverified_context',
+    ].join('\n') + '\n',
+    'text.py': [
+      'import ssl',
+      '# ssl._create_unverified_context()',
+      'DOC = """from ssl import _create_unverified_context"""',
+      "MSG = 'ssl._create_unverified_context()'",
+      'ssl._create_default_https_context = None',
+    ].join('\n') + '\n',
+    'other.py': 'import other\nother._create_unverified_context()\n',
+    'unimported.py': 'ssl._create_unverified_context()\nssl._create_default_https_context = ssl._create_unverified_context\n',
+    'imported-other.py': 'from helpers import _create_unverified_context\n_create_unverified_context()\n',
+    'relative.py': 'from .ssl import _create_unverified_context\n_create_unverified_context()\n',
+    'wrong-alias.py': 'import ssl as tls\nssl._create_unverified_context()\nssl._create_default_https_context = ssl._create_unverified_context\n',
+    'defined.py': 'from ssl import _create_unverified_context\n\nclass Contexts:\n    def _create_unverified_context(self):\n        pass\n',
+    'other.txt': 'import ssl\nssl._create_unverified_context()\n',
+  });
+  assert.deepEqual(byRule(result, SSL_RULE), []);
+});
+
 const FLASK_RULE = 'repo/python-flask-debug-true';
 
 test('repo/python-flask-debug-true flags run on an app made with Flask', async (t) => {
