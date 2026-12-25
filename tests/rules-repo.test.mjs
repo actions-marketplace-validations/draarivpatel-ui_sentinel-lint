@@ -105,6 +105,40 @@ test('repo/hardcoded-token leaves MCP manifests to the mcp rules', async (t) => 
   assert.equal(byRule(result, 'mcp/plaintext-secret').length, 1);
 });
 
+// Built from parts so that this file holds no whole header for the self-scan.
+const PEM_HEADER = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+const PEM_BODY = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKjMzEfYyjiWA4R4M2bS1GB4t7NXp98C3SC6';
+
+test('repo/hardcoded-token leaves a private key header that no key can follow clean', async (t) => {
+  const result = await scanTree(t, {
+    'docs/keys.md': `The file must start with \`${PEM_HEADER}\`.\n`,
+    'src/check.js': `export const isPem = (text) => /^${PEM_HEADER}/.test(text);\n`,
+  });
+  assert.deepEqual(byRule(result, 'repo/hardcoded-token'), []);
+});
+
+test('repo/hardcoded-token still reports a private key header that a key can follow', async (t) => {
+  const cases = {
+    'joined.js': `const key = "${PEM_HEADER}" +\n  "\\n${PEM_BODY}";\n`,
+    'template.js': `const key = \`${PEM_HEADER}\` + \`\\n${PEM_BODY}\`;\n`,
+    'lines.js': `const lines = [\n  "${PEM_HEADER}",\n  "${PEM_BODY}",\n];\n`,
+    'escaped.js': `const key = "${PEM_HEADER}\\n${PEM_BODY}";\n`,
+    'single.js': `const key = '${PEM_HEADER}\\n${PEM_BODY}';\n`,
+    'block.yaml': `key: |\n  ${PEM_HEADER}\n  ${PEM_BODY}\n`,
+    'encrypted.pem': `${['-----BEGIN', 'RSA', 'PRIVATE KEY-----'].join(' ')}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n\n${PEM_BODY}\n`,
+    'pieces.js': `const parts = ["${PEM_HEADER}", "MI", "IE", "vQ", "IB", "AD", "AN", "Bg", "kq", "hk", "iG", "9w", "0B"];\n`,
+    'later.js': `const doc = "${PEM_HEADER}";\nconst body = "${PEM_BODY}";\n`,
+    'end.js': `const pem = '${PEM_HEADER}';\nconst end = '-----END PRIVATE KEY-----';\n`,
+    'ellipsis.md': `${PEM_HEADER}...${PEM_BODY}\n`,
+  };
+  for (const [name, text] of Object.entries(cases)) {
+    const result = await scanTree(t, { [name]: text });
+    const findings = byRule(result, 'repo/hardcoded-token');
+    assert.equal(findings.length, 1, name);
+    assert.match(findings[0].message, /private key block/, name);
+  }
+});
+
 test('repo/dangerous-eval flags eval', async (t) => {
   const result = await scanTree(t, { 'src/app.js': 'const value = eval(input);\n' });
   const findings = byRule(result, 'repo/dangerous-eval');
