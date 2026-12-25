@@ -4,6 +4,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Added
+
+- The text report names the config file that was used, below the scan root. Contributed by [@musaaak](https://github.com/musaaak) in [#176](https://github.com/draarivpatel-ui/sentinel-lint/pull/176).
+
 ### Fixed
 
 - `scan --output` with a path that cannot be written, such as a folder that does not exist, prints one line and exits with code 2 instead of an internal error with a stack trace. Contributed by [@vivekaashyap](https://github.com/vivekaashyap) in [#174](https://github.com/draarivpatel-ui/sentinel-lint/pull/174).

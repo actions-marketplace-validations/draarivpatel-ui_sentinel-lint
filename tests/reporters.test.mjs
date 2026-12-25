@@ -177,6 +177,19 @@ test('the terminal reporter names the config file below scan root when one is us
   assert.equal(lines[rootIndex + 1], 'config /repo/.sentinelrc.json');
 });
 
+test('the terminal reporter cleans the config path and leaves it out when quiet', () => {
+  const text = formatTerminal(makeResult(), { configPath: '/re\u001b[2Jpo/a\nb.json' });
+  assert.equal(text.includes('\u001b'), false);
+  assert.equal(text.split('\n').filter((line) => line.startsWith('config ')).length, 1);
+  assert.equal(formatTerminal(makeResult(), { configPath: '/repo/a.json', quiet: true }).includes('config '), false);
+});
+
+test('JSON and SARIF reports do not change with a config path', () => {
+  for (const format of ['json', 'sarif']) {
+    assert.equal(formatReport(format, makeResult(), { configPath: '/repo/a.json' }), formatReport(format, makeResult()), format);
+  }
+});
+
 test('the terminal reporter omits the config line when no config is used', () => {
   const text = formatTerminal(makeResult());
   assert.equal(text.includes('config '), false);

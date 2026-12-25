@@ -72,6 +72,7 @@ export function supportsColor(stream = process.stdout, env = process.env) {
  * @param {string} [options.version] Tool version string.
  * @param {number} [options.maxFindings] Cap the number of printed findings.
  * @param {boolean} [options.quiet] Print only the summary line.
+ * @param {string} [options.configPath] The config file that was used, printed below the scan root.
  * @returns {string}
  */
 export function formatTerminal(result, options = {}) {
