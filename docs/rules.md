@@ -1975,6 +1975,32 @@ Terraform reads it as `false`. Comments, strings and heredoc text are skipped.
 Only direct attributes of the resource are checked, and variables are not
 resolved. Findings are capped at 100 per file.
 
+## terraform/rds-publicly-accessible
+
+Severity: `critical` | CWE: CWE-284 | Applies to: `**/*.tf`
+
+Flags `aws_db_instance` resources that explicitly set
+`publicly_accessible = true`. A public database endpoint can be reached from
+outside its VPC and increases exposure to brute force and unauthorized access.
+
+```hcl
+# finding
+resource "aws_db_instance" "example" {
+  publicly_accessible = true
+}
+
+# safe
+resource "aws_db_instance" "example" {
+  publicly_accessible = false
+}
+```
+
+Set `publicly_accessible = false` and place the database in private subnets.
+The string `"true"` counts too, because Terraform reads it as `true`. Comments,
+strings and heredoc text are skipped. Only direct attributes of the
+`aws_db_instance` resource are checked, and variables are not resolved.
+Findings are capped at 100 per file.
+
 ## terraform/open-security-group-ingress
 
 Severity: `critical` | CWE: CWE-284 | Applies to: `**/*.tf`

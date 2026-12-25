@@ -10,6 +10,7 @@ const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
 const EBS_NAMES = new Set(['encrypted']);
 const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
 const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
+const RDS_PUBLICLY_ACCESSIBLE_NAMES = new Set(['publicly_accessible']);
 const PUBLIC_ACL_VALUES = [
   'public-read',
   'public-read-write',
@@ -261,6 +262,38 @@ const unencryptedRdsInstance = defineRule({
   },
 });
 
+const rdsPubliclyAccessible = defineRule({
+  id: 'terraform/rds-publicly-accessible',
+  title: 'RDS instance is publicly accessible',
+  category: 'terraform',
+  severity: 'critical',
+  cwe: 'CWE-284',
+  docsUrl: DOCS + 'terraformrds-publicly-accessible',
+  rationale:
+    'An RDS instance with publicly_accessible enabled can be reached from outside its VPC. Public database endpoints increase exposure to brute force, vulnerability scanning and unauthorized access.',
+  fix:
+    'Set publicly_accessible = false and place the database in private subnets. Expose access only through controlled application or bastion paths.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of readAssignments(ctx.text, RDS_PUBLICLY_ACCESSIBLE_NAMES)) {
+      // Terraform reads the string "true" as the value true.
+      if ((word ?? text) !== 'true' || block?.type !== 'resource' || block.labels[0] !== 'aws_db_instance') {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'RDS instance sets publicly_accessible = true, exposing the database to the public internet. Set publicly_accessible to false.',
+      });
+    }
+    return findings;
+  },
+});
+
 const SECURITY_GROUP_NAMES = new Set([
   'type',
   'from_port',
@@ -386,5 +419,6 @@ export const terraformRules = Object.freeze([
   publicBucketAcl,
   unencryptedEbsVolume,
   unencryptedRdsInstance,
+  rdsPubliclyAccessible,
   openSecurityGroupIngress,
 ]);
