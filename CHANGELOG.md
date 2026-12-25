@@ -6,6 +6,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
+- Added `terraform/open-security-group-ingress`, which reports AWS security group rules that open SSH, RDP or all ports to the whole internet. Contributed by [@musaaak](https://github.com/musaaak) in [#181](https://github.com/draarivpatel-ui/sentinel-lint/pull/181).
 - Added `terraform/unencrypted-rds-instance`, which reports an RDS instance or cluster that sets `storage_encrypted = false`. Contributed by [@musaaak](https://github.com/musaaak) in [#177](https://github.com/draarivpatel-ui/sentinel-lint/pull/177).
 - Added `terraform/unencrypted-ebs-volume`, which reports an EBS volume that sets `encrypted = false`. Contributed by [@atirupati7](https://github.com/atirupati7) in [#142](https://github.com/draarivpatel-ui/sentinel-lint/pull/142).
 - The text report names the config file that was used, below the scan root. Contributed by [@musaaak](https://github.com/musaaak) in [#176](https://github.com/draarivpatel-ui/sentinel-lint/pull/176).
