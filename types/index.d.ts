@@ -8,7 +8,7 @@
 
 export type Severity = 'info' | 'warning' | 'error' | 'critical';
 export type FailThreshold = Severity | 'off' | 'none';
-export type ReporterName = 'terminal' | 'json' | 'sarif';
+export type ReporterName = 'terminal' | 'json' | 'sarif' | 'agent';
 export type RuleScope = 'file' | 'repo';
 
 export declare const VERSION: string;
@@ -230,6 +230,10 @@ export interface ScanSummary {
   complete: boolean;
   bySeverity: Record<Severity, number>;
   durationMs: number;
+  /** Present only with --changed: findings left out because their files did not change. */
+  omittedUnchanged?: number;
+  /** How many of those are about the whole repository, not about one file. */
+  omittedRepository?: number;
 }
 
 export interface ScanResult {
@@ -253,6 +257,8 @@ export interface ScanOptions {
   root?: string;
   config?: Partial<SentinelConfig>;
   rules?: readonly Rule[];
+  /** The root is a checked real path. It is refused when a link leads elsewhere by now. */
+  pinned?: boolean;
 }
 
 export interface FixedFinding {
@@ -477,11 +483,55 @@ export declare function walkJson(node: JsonNode | null, visit: (node: JsonNode) 
 export declare function formatReport(
   name: ReporterName,
   result: ScanResult,
-  options?: TerminalOptions | JsonOptions | SarifOptions,
+  options?: TerminalOptions | JsonOptions | SarifOptions | AgentOptions,
 ): string;
 export declare function formatTerminal(result: ScanResult, options?: TerminalOptions): string;
 export declare function formatJson(result: ScanResult, options?: JsonOptions): string;
 export declare function formatSarif(result: ScanResult, options?: SarifOptions): string;
+
+export interface RecheckSpec {
+  target?: string;
+  changed?: string;
+  failOn?: string;
+  include?: string[];
+  exclude?: string[];
+  config?: string;
+  baseline?: string;
+  plugins?: string[];
+}
+
+export interface AgentOptions {
+  version?: string;
+  failOn?: string;
+  /** Normalized scan options for the closing command, or false to omit the block. */
+  recheck?: RecheckSpec | false;
+}
+
+export declare function formatAgent(result: ScanResult, options?: AgentOptions): string;
+export declare function recheckCommand(spec: RecheckSpec): string;
+
+export declare class ChangedError extends Error {
+  name: 'ChangedError';
+}
+
+export declare function changedFiles(target: string, ref?: string): Promise<Set<string>>;
+export declare function filterChanged(result: ScanResult, paths: Set<string>): ScanResult;
+
+export declare class ExplainError extends Error {
+  name: 'ExplainError';
+  suggestions: string[];
+}
+
+export declare function explainRule(id: string): Promise<string>;
+export declare function closestRuleIds(id: string, known: string[], count?: number): string[];
+
+export interface McpServeOptions {
+  root: string;
+  input: NodeJS.ReadableStream;
+  output: NodeJS.WritableStream;
+}
+
+export declare function serveMcp(options: McpServeOptions): Promise<void>;
 export declare function toJson(result: ScanResult, options?: JsonOptions): Record<string, unknown>;
 export declare function toSarif(result: ScanResult, options?: SarifOptions): SarifLog;
 export declare function supportsColor(
@@ -492,11 +542,12 @@ export declare function supportsColor(
 export interface CliIo {
   stdout?: NodeJS.WritableStream;
   stderr?: NodeJS.WritableStream;
+  stdin?: NodeJS.ReadableStream;
   cwd?: string;
 }
 
 export interface CliOptions {
-  command: 'scan' | 'rules' | 'init' | 'help' | 'version';
+  command: 'scan' | 'rules' | 'explain' | 'init' | 'mcp' | 'help' | 'version';
   target: string | null;
   format: ReporterName | null;
   output: string | null;
@@ -510,6 +561,7 @@ export interface CliOptions {
   plugins: string[];
   baseline: string | null;
   writeBaseline: string | null;
+  changed: string | null;
   force: boolean;
   fix: boolean;
   fixDryRun: boolean;

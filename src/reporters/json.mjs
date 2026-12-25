@@ -30,6 +30,7 @@ export function toJson(result, options = {}) {
       diagnostics: result.summary.diagnostics,
       complete: (result.incomplete ?? []).length === 0,
       bySeverity: { ...result.summary.bySeverity },
+      ...(result.summary.omittedUnchanged === undefined ? {} : { omittedUnchanged: result.summary.omittedUnchanged }),
     },
     ...(result.baseline === undefined
       ? {}

@@ -133,6 +133,12 @@ async function reportRoot(location, isDirectory) {
   return segments.slice(0, index).join(path.sep) || path.sep;
 }
 
+/** The folder that the paths in a report on this target are relative to. */
+export async function reportFolder(target) {
+  const location = await fs.realpath(path.resolve(target));
+  return reportRoot(location, (await fs.stat(location)).isDirectory());
+}
+
 /**
  * Walk a repository and return readable text files.
  *
@@ -144,11 +150,15 @@ async function reportRoot(location, isDirectory) {
  * @param {string[]} [options.include] Whitelist globs, empty means everything.
  * @param {string[]} [options.exclude] Extra ignore globs.
  * @param {string[]} [options.skipDirs] Extra directory names to skip.
+ * @param {boolean} [options.pinned] Refuse the root and every file that a link leads elsewhere.
  * @returns {Promise<{root: string, files: object[], diagnostics: object[], stats: object}>}
  */
 export async function walkRepository(root, options = {}) {
   const requested = path.resolve(root);
   const resolvedTarget = await fs.realpath(requested);
+  // The caller has checked where this path leads, so it may not lead elsewhere now.
+  const pinned = options.pinned === true;
+  if (pinned && resolvedTarget !== requested) throw new Error('the scan path changed while it was checked');
   const targetStat = await fs.stat(resolvedTarget);
   if (!targetStat.isDirectory() && !targetStat.isFile()) {
     throw new Error(`scan root is not a file or directory: ${root}`);
@@ -213,7 +223,12 @@ export async function walkRepository(root, options = {}) {
         }
         return false;
       }
-      const text = decodeText(await fs.readFile(contentPath), surface !== null);
+      const bytes = await fs.readFile(contentPath);
+      if (pinned && (await fs.realpath(contentPath)) !== contentPath) {
+        notRead('path-outside-root', `refused ${relative}: it became a link during the scan`);
+        return false;
+      }
+      const text = decodeText(bytes, surface !== null);
       if (text === null) {
         stats.binarySkipped += 1;
         return false;
