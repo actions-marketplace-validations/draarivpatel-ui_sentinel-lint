@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { EXIT_CODES, UsageError, parseArgv, run } from '../src/cli.mjs';
 import { RULE_COUNT } from '../src/rules/index.mjs';
@@ -116,6 +116,42 @@ test('--output writes the report to a file', async (t) => {
   const written = JSON.parse(await readFile(path.join(root, 'report.sarif'), 'utf8'));
   assert.equal(written.version, '2.1.0');
   assert.equal(result.stdout, '');
+});
+
+test('--output to a missing directory is a usage error, not an internal error', async (t) => {
+  const root = await makeTree(t, DIRTY_TREE);
+  const result = await runCli(['scan', '.', '--output', 'no/such/dir/report.txt'], root);
+  assert.equal(result.code, EXIT_CODES.usage);
+  assert.equal(result.stderr, 'sentinel-lint: could not write report file no/such/dir/report.txt: ENOENT\n');
+  assert.equal(result.stdout, '');
+  await assert.rejects(readFile(path.join(root, 'no/such/dir/report.txt'), 'utf8'));
+});
+
+test('--output to a directory is a usage error, not an internal error', async (t) => {
+  const root = await makeTree(t, DIRTY_TREE);
+  const result = await runCli(['scan', '.', '--output', '.'], root);
+  assert.equal(result.code, EXIT_CODES.usage);
+  assert.match(result.stderr, /could not write report file \.: EISDIR/);
+  assert.equal(result.stdout, '');
+});
+
+test('--output through a link that leaves the folder keeps its usage error', async (t) => {
+  const base = await makeTree(t, { 'repo/a.txt': 'a\n', 'victim.txt': 'keep\n' });
+  const root = path.join(base, 'repo');
+  try {
+    await symlink('../victim.txt', path.join(root, 'report.txt'));
+  } catch (error) {
+    if (process.platform === 'win32' && (error.code === 'EPERM' || error.code === 'EACCES')) {
+      t.skip('this Windows account may not create links');
+      return;
+    }
+    throw error;
+  }
+  const result = await runCli(['scan', '.', '--output', 'report.txt'], root);
+  assert.equal(result.code, EXIT_CODES.usage);
+  assert.match(result.stderr, /goes through a link that leaves/);
+  assert.equal(result.stdout, '');
+  assert.equal(await readFile(path.join(base, 'victim.txt'), 'utf8'), 'keep\n');
 });
 
 test('--output - writes the report to stdout', async (t) => {
