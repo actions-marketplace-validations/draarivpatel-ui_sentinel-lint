@@ -446,6 +446,11 @@ test('a repository that points git at another working tree is refused', async (t
   const result = await runCli(['scan', root, '--changed'], root);
   assert.equal(result.code, EXIT_CODES.usage);
   assert.match(result.stderr, /another working tree/);
+  // The folder around it holds the scanned folder, but not its .git.
+  await git(root, ['config', 'core.worktree', '../..']);
+  assert.match((await runCli(['scan', root, '--changed'], root)).stderr, /another working tree/);
+  await git(root, ['config', 'core.worktree', '..']);
+  assert.ok((await changedFiles(root)).has('src/other.js'));
 });
 
 test('files that git was told not to compare count as changed', async (t) => {
@@ -462,8 +467,16 @@ test('a folder that is a repository of its own counts as changed', async (t) => 
   await mkdir(path.join(root, 'tool', 'src'), { recursive: true });
   await writeFile(path.join(root, 'tool', 'src', 'run.js'), 'eval(more);\n');
   await git(path.join(root, 'tool'), ['init', '-q', '.']);
-  const result = await runCli(['scan', '.', '--format', 'json', '--changed'], root);
-  assert.deepEqual(JSON.parse(result.stdout).findings.map((finding) => finding.file), ['tool/src/run.js']);
+  const scan = async () => JSON.parse((await runCli(['scan', '.', '--format', 'json', '--changed'], root)).stdout).findings.map((finding) => finding.file);
+  assert.deepEqual(await scan(), ['tool/src/run.js']);
+  // Still after it was added as a submodule.
+  const inner = path.join(root, 'tool');
+  await git(inner, ['add', '-A']);
+  await git(inner, ['-c', 'user.name=test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'tool']);
+  await git(root, ['add', 'tool']);
+  assert.deepEqual(await scan(), ['tool/src/run.js']);
+  await git(root, ['commit', '-qm', 'add tool']);
+  assert.deepEqual(await scan(), ['tool/src/run.js']);
 });
 
 test('a repository of another owner is read only when the user trusts it', async (t) => {
@@ -485,6 +498,30 @@ test('a repository of another owner is read only when the user trusts it', async
   await assert.rejects(changedFiles(root), /dubious ownership/);
   await writeFile(file, '[safe]\n\tdirectory = *\n');
   assert.ok((await changedFiles(root)).has('src/other.js'));
+});
+
+test('a new spelling of a file name still counts as changed', async (t) => {
+  const root = await makeRepo(t);
+  await appendFile(path.join(root, 'src', 'app.js'), 'eval(again);\n');
+  const files = await changedFiles(root);
+  const finding = (file) => ({ ruleId: file === 'README.md' ? 'repo/missing-security-policy' : 'repo/dangerous-eval', severity: 'error', file, line: 1, column: 1, message: 'x' });
+  const result = { findings: ['src/App.js', 'src/caf\u0065\u0301.js', 'src/b.js', 'README.md'].map(finding), summary: { findings: 4, bySeverity: { error: 4 } } };
+  const filtered = filterChanged(result, new Set([...files, 'src/caf\u00e9.js']));
+  assert.deepEqual(filtered.findings.map((entry) => entry.file), ['src/App.js', 'src/caf\u0065\u0301.js']);
+  assert.equal(filtered.summary.omittedUnchanged, 2);
+  assert.equal(filtered.summary.omittedRepository, 1);
+});
+
+test('a removed security policy is reported, and one that was never there is counted', async (t) => {
+  const root = await makeRepo(t);
+  await git(root, ['rm', '-q', 'SECURITY.md']);
+  const removed = await runCli(['scan', '.', '--format', 'agent', '--changed'], root);
+  assert.equal(removed.code, EXIT_CODES.findings);
+  assert.match(removed.stdout, /repo\/missing-security-policy/);
+  await git(root, ['commit', '-qm', 'no policy']);
+  const later = await runCli(['scan', '.', '--format', 'agent', '--changed'], root);
+  assert.equal(later.code, 0);
+  assert.match(later.stdout, /1 of them is about the whole repository/);
 });
 
 // ----- filterChanged -----

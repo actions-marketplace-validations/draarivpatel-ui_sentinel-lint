@@ -295,11 +295,12 @@ an unchanged file still counts when one of its related locations is in a
 changed file. Every report format says how many findings in unchanged files
 were left out: the terminal summary counts them, JSON carries
 `summary.omittedUnchanged` and SARIF carries
-`runs[0].properties.omittedUnchanged`. Findings about the whole repository, such
-as a missing file, are among them. The agent format prints a command to check
-again that names the commit id, because `HEAD` moves with the next commit. When the scan path is not inside a git
-repository, git is missing or the revision does not name a commit, the command
-exits 2. A revision that starts with `-` is refused. Write the revision in the
+`runs[0].properties.omittedUnchanged`. A missing `SECURITY.md` is among them,
+unless the change removed the file. The agent format prints a command to check
+again that names the commit id, because `HEAD` moves with the next commit.
+When the scan path is not inside a git repository, git is missing or the
+revision does not name a commit, the command exits 2. A revision that starts
+with `-` is refused. Write the revision in the
 `--changed=ref` form when anything else follows the flag on the command line.
 
 The repository's own git configuration is not trusted: the diff runs with the
@@ -307,7 +308,8 @@ file system monitor and hooks pinned off, never through a shell and never with
 the repository as its working folder. A repository that configures a `clean` or
 `process` filter command is refused, because running git there would execute
 it, and so is one whose configuration names another working tree. Files marked
-`assume-unchanged` or `skip-worktree` count as changed. Files that git ignores
+`assume-unchanged` or `skip-worktree` count as changed, and so does everything
+in a submodule. Leave one out with `--exclude`. Files that git ignores
 count as unchanged. The global git configuration is not read either, except for
 the folders in `safe.directory`.
 

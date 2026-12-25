@@ -7,6 +7,7 @@
  */
 
 import { execFile } from 'node:child_process';
+import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { reportFolder } from './walk.mjs';
@@ -18,6 +19,10 @@ const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 // Git for Windows reads this name as its null device, but fails on the device
 // path that os.devNull gives there.
 const NO_FILE = '/dev/null';
+// The one rule about a file that is missing. It is reported at the README, so
+// the changed list is searched for the places the file could have been.
+const MISSING_FILE_RULE = 'repo/missing-security-policy';
+const MISSING_FILE_PATHS = ['security.md', '.github/security.md', 'docs/security.md'];
 const HEX_OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** Arguments pinned before every git command, so a hostile config cannot win. */
@@ -106,6 +111,18 @@ async function trustedFolders() {
     for (const value of (output ?? '').split('\0').slice(0, -1)) pinned.push('-c', `safe.directory=${value}`);
   }
   return pinned;
+}
+
+/** The nearest folder at or above `cwd` that holds a .git entry, or null. */
+async function repositoryFolder(cwd) {
+  for (let folder = path.resolve(cwd); ; folder = path.dirname(folder)) {
+    try {
+      await lstat(path.join(folder, '.git'));
+      return folder;
+    } catch {
+      if (path.dirname(folder) === folder) return null;
+    }
+  }
 }
 
 function parseNullSeparated(output) {
@@ -202,17 +219,21 @@ export async function changedSince(target, ref = 'HEAD') {
   let staged;
   let untracked;
   let tracked;
+  let staging;
   try {
     insideTree = (await git(cwd, [...pinned, 'rev-parse', '--is-inside-work-tree'])).trim();
     // core.worktree and core.bare in the repository config can point git at
     // other files than the ones that are scanned.
-    if (insideTree !== 'true') {
-      throw new ChangedError('refusing to diff in this repository: its git config names another working tree than the scanned folder');
+    const up = (await git(cwd, [...pinned, 'rev-parse', '--show-cdup'])).trim();
+    const holder = await repositoryFolder(cwd);
+    if (insideTree !== 'true' || (holder !== null && path.resolve(cwd, up) !== holder)) {
+      throw new ChangedError('refusing to diff in this repository: its git config names another working tree than the folder that holds .git');
     }
     unstaged = await git(cwd, [...pinned, 'diff', ...common, '--name-only', '-z', oid, '--', '.']);
     staged = await git(cwd, [...pinned, 'diff', '--cached', ...common, '--name-only', '-z', oid, '--', '.']);
     untracked = await git(cwd, [...pinned, 'ls-files', '--others', '--exclude-standard', '-z', '--', '.']);
     tracked = await git(cwd, [...pinned, 'ls-files', '-v', '-z', '--', '.']);
+    staging = await git(cwd, [...pinned, 'ls-files', '-s', '-z', '--', '.']);
   } catch (error) {
     if (error instanceof ChangedError) throw error;
     throw gitFailure(error, ref);
@@ -227,6 +248,11 @@ export async function changedSince(target, ref = 'HEAD') {
   for (const entry of parseNullSeparated(tracked)) {
     if (/^[a-zS] /.test(entry)) files.add(entry.slice(2));
   }
+  // Git would have to run with the config of a submodule to compare it, so the
+  // whole folder counts as changed.
+  for (const entry of parseNullSeparated(staging)) {
+    if (entry.startsWith('160000 ')) files.add(`${entry.slice(entry.indexOf('\t') + 1)}/`);
+  }
   return { commit: oid, files };
 }
 
@@ -240,17 +266,23 @@ export async function changedSince(target, ref = 'HEAD') {
  * @returns {object}
  */
 export function filterChanged(result, paths) {
-  const folders = [...paths].filter((entry) => entry.endsWith('/'));
-  const hits = (file) => typeof file === 'string' && (paths.has(file) || folders.some((folder) => file.startsWith(folder)));
+  // Git and the file system can disagree on the case of a name, and macOS also
+  // on how an accent is stored. At worst this reports a file too many.
+  const plain = (name) => name.normalize('NFC').toLowerCase();
+  const names = new Set([...paths].map(plain));
+  const folders = [...names].filter((entry) => entry.endsWith('/'));
+  const hits = (file) => typeof file === 'string' && (names.has(plain(file)) || folders.some((folder) => plain(file).startsWith(folder)));
+  const removed = MISSING_FILE_PATHS.some((file) => names.has(file));
   const kept = [];
   let omitted = 0;
   let omittedRepository = 0;
   for (const finding of result.findings) {
-    const inChanged = hits(finding.file) || (finding.related ?? []).some((entry) => hits(entry.file));
+    const wide = finding.ruleId === MISSING_FILE_RULE;
+    const inChanged = (wide && removed) || hits(finding.file) || (finding.related ?? []).some((entry) => hits(entry.file));
     if (inChanged) kept.push(finding);
     else {
       omitted += 1;
-      if (typeof finding.file !== 'string') omittedRepository += 1;
+      if (wide || typeof finding.file !== 'string') omittedRepository += 1;
     }
   }
 
