@@ -1623,3 +1623,41 @@ test('container/curl-pipe-shell stays fast on many quoted downloads and variable
     assert.ok(performance.now() - start < 5000, text.slice(0, 60));
   }
 });
+
+test('Compose reports only active privilege, network and socket settings', async (t) => {
+  const lines = [
+    'x-defaults: &defaults',
+    '  privileged: true',
+    '  network_mode: host',
+    '  volumes: ["/run/docker.sock:/sock"]',
+    'services:',
+    '  app:',
+    '    image: alpine:3.20',
+    '    <<: *defaults',
+    '    privileged: false',
+    '    network_mode: bridge',
+    '    volumes: []',
+    '    environment: {PRIVILEGED: "true", NETWORK_MODE: host}',
+  ];
+  const safe = await composeScan(t, lines.join('\r\n'));
+  const shared = await composeScan(t, [...lines, '  worker: *defaults', '  other: *defaults'].join('\r\n'));
+  for (const [rule, line] of [['privileged-mode', 2], ['host-network', 3], ['docker-socket-mount', 4]]) {
+    assert.deepEqual(byRule(safe, 'container/' + rule), []);
+    assert.deepEqual(byRule(shared, 'container/' + rule).map((f) => f.line), [line]);
+  }
+});
+
+test('Compose still checks privileged builds, lifecycle commands and legacy services', async (t) => {
+  const result = await composeScan(t, [
+    'services:',
+    '  app:',
+    '    build: {context: ., privileged: true}',
+    '    post_start:',
+    '      - {command: setup, privileged: true}',
+    '---',
+    'legacy:',
+    '  image: alpine:3.20',
+    '  privileged: true',
+  ].join('\n'));
+  assert.deepEqual(byRule(result, 'container/privileged-mode').map((f) => f.line), [3, 5, 9]);
+});

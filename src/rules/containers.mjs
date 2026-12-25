@@ -17,7 +17,7 @@ import { DANGEROUS_CAPABILITIES, isZero } from './kubernetes.mjs';
 import { maskShellQuotes, remoteShellMatches } from './remote-shell.mjs';
 import { unclearRemoteShell } from './shell-safety.mjs';
 import { YAML_TRUE_WORDS, readYamlFile } from './yaml-file.mjs';
-import { firstAtLeast, lowerText, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
+import { firstAtLeast, lowerText, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset } from './yaml-reader.mjs';
 
 export { isDockerfile };
 
@@ -673,15 +673,31 @@ function composeValue(node) {
   return scalar.compose;
 }
 
-/** Entries named `name` whose value passes the test, at the position of the key. */
+/** Resolve shared defaults once, including settings inherited by multiple services. */
+function effectiveEntries(nodes, name) {
+  return [...new Set(nodes.map(createServiceKeyResolver(name)))].flat();
+}
+
 function composeSettings(ctx, name, accepts) {
   const yaml = readYamlFile(ctx);
-  const found = [];
-  visitEntries(yaml, (entry) => {
-    if (lowerText(scalarNode(entry.key)) !== name || !accepts(composeValue(entry.value))) return;
-    found.push(yaml.position(entry.key.start));
-  });
-  return found;
+  const services = composeServices(yaml);
+  const scopes = [...services];
+  if (name === 'privileged') {
+    // Builds and lifecycle commands can request privileges independently.
+    for (const entry of effectiveEntries(services, 'build')) scopes.push(entry.value);
+    const seen = new Set();
+    for (const key of ['post_start', 'pre_stop']) {
+      for (const entry of effectiveEntries(services, key)) {
+        const list = resolveNode(entry.value);
+        if (list?.kind !== 'seq' || seen.has(list)) continue;
+        seen.add(list);
+        for (const item of list.items) scopes.push(item);
+      }
+    }
+  }
+  return effectiveEntries(scopes, name)
+    .filter((entry) => accepts(composeValue(entry.value)))
+    .map((entry) => yaml.position(entry.key.start));
 }
 
 const privilegedMode = defineRule({
@@ -783,10 +799,9 @@ const dockerSocketMount = defineRule({
     // An aliased list, entry or source is one place in the file.
     const read = new Set();
     const seen = new Set();
-    visitEntries(yaml, (entry) => {
-      if (lowerText(scalarNode(entry.key)) !== 'volumes') return;
+    for (const entry of effectiveEntries(composeServices(yaml), 'volumes')) {
       const volumes = resolveNode(entry.value);
-      if (volumes === null || volumes.kind !== 'seq' || read.has(volumes)) return;
+      if (volumes === null || volumes.kind !== 'seq' || read.has(volumes)) continue;
       read.add(volumes);
       for (const item of volumes.items) {
         const volume = resolveNode(item);
@@ -801,7 +816,7 @@ const dockerSocketMount = defineRule({
             'This service mounts /var/run/docker.sock, which grants control of the host Docker daemon. Remove the mount or use a least privilege proxy.',
         });
       }
-    });
+    }
     return findings;
   },
 });
@@ -814,9 +829,13 @@ const MAX_CAP_ADD_FINDINGS = 100;
 function composeServices(yaml) {
   // Shared by the whole file, so that many `services` keys with one mapping stay cheap. Documents share no mappings.
   const read = new Set();
-  const services = yaml.documents
-    .flatMap((root) => mapEntries(root, 'services'))
-    .flatMap((entry) => servicesIn(entry.value, read));
+  const resolveServices = createServiceKeyResolver('services');
+  const services = yaml.documents.flatMap((root) => {
+    const entries = resolveServices(root);
+    // Legacy Compose files put services directly at the document root.
+    if (entries.length === 0) return servicesIn(root, read);
+    return entries.flatMap((entry) => servicesIn(entry.value, read));
+  });
   return [...services, ...yaml.strays];
 }
 
