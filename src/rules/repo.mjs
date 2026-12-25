@@ -1523,17 +1523,19 @@ const pythonXmlEtreeUnsafe = defineRule({
 
 // Default HTTPS context assignments whose value is the unverified context helper.
 const SSL_UNVERIFIED_ASSIGN_RE =
-  /(?<![\w.])(?<module>[A-Za-z_]\w*)\s*\.\s*_create_default_https_context\s*=(?!=)\s*(?:(?<rhsModule>[A-Za-z_]\w*)\s*\.\s*)?(?<function>[A-Za-z_]\w*)\b(?!\s*\()/g;
+  /(?<![\w.])(?<module>[A-Za-z_]\w*)\s*\.\s*_create_default_https_context\s*=(?!=)\s*(?:\(\s*)?(?:(?<rhsModule>[A-Za-z_]\w*)\s*\.\s*)?(?<function>[A-Za-z_]\w*)\b(?!\s*\()/g;
 // The helper kept under another name, as in `unverified = ssl._create_unverified_context`.
 const SSL_UNVERIFIED_NAME_RE =
-  /(?<![\w.])(?<name>[A-Za-z_]\w*)\s*=(?!=)\s*(?<module>[A-Za-z_]\w*)\s*\.\s*_create_unverified_context\b(?!\s*\()/g;
+  /(?<![\w.])(?<name>[A-Za-z_]\w*)\s*=(?!=)\s*(?:\(\s*)?(?<module>[A-Za-z_]\w*)\s*\.\s*_create_unverified_context\b(?!\s*\()/g;
 
 /**
  * Where ssl._create_unverified_context is called, or where the unverified
  * context helper is assigned to ssl._create_default_https_context, through the
  * module or an imported name, read from masked text.
  */
-function sslUnverifiedContexts(masked) {
+function sslUnverifiedContexts(source) {
+  // A backslash at the end of a line joins it with the next one.
+  const masked = source.replace(/\\\r?\n/g, (joined) => ' '.repeat(joined.length));
   const moduleNames = new Set();
   const functionNames = new Set();
   const calls = [];

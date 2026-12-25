@@ -1725,7 +1725,7 @@ Recognizes module aliases such as `import ssl as tls`, direct
 parenthesized imports), whitespace around dots, and the function kept under
 another name first, as in `unverified = ssl._create_unverified_context`. Comments,
 strings and docstrings are masked. `ssl.create_default_context()`, another
-module's `_create_unverified_context` and an unimported bare name are ignored.
+module's `_create_unverified_context` and a file that does not import `ssl` are ignored.
 
 This is a static source check: imports apply across the file, without Python
 scope or reassignment tracking. Dynamic imports and indirect calls are not
