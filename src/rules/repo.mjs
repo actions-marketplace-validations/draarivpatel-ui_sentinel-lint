@@ -495,6 +495,109 @@ export function readCallArgument(text, openParenIndex, onRead = () => {}) {
 // Calls can be nested, so reading every argument in full is quadratic.
 const MAX_ARGUMENT_CHARACTERS = 20_000_000;
 
+// `const NAME = /.../flags` or `const NAME = new RegExp(`. In masked code the contents
+// of a regular expression are blank, so two slashes with only spaces between are one.
+const REGEX_CONST_RE =
+  /\bconst\s+(?<name>[A-Za-z_$][\w$]*)\s*(?::[^=;\n]{1,100})?=\s*(?:\/ +\/[a-z]*|(?:new\s+)?RegExp\s*(?<call>\())/g;
+const NAME_RE = /[\p{ID_Start}$_][\p{ID_Continue}$\u200c\u200d]*/gu;
+const MAX_REGEXP_CALL_LENGTH = 1000;
+
+/** The offset of the last character at or before `at` that is not a blank, or -1. */
+function skipBlanksBack(code, at) {
+  while (at >= 0 && /\s/.test(code[at])) at -= 1;
+  return at;
+}
+
+/** True when the statement or this declaration ends at `index`. */
+function valueEndsAt(code, index) {
+  let lineBreak = false;
+  while (index < code.length && /\s/.test(code[index])) {
+    if (/[\r\n\u2028\u2029]/.test(code[index])) lineBreak = true;
+    index += 1;
+  }
+  if (index >= code.length || ';,}'.includes(code[index])) return true;
+  if (!lineBreak) return false;
+  EXPRESSION_CONTINUATION.lastIndex = index;
+  return !EXPRESSION_CONTINUATION.test(code);
+}
+
+/** The offset after the ")" that closes the "(" at `open`, or -1. */
+function closingBracket(code, open) {
+  const limit = Math.min(code.length, open + MAX_REGEXP_CALL_LENGTH);
+  let depth = 0;
+  for (let index = open; index < limit; index += 1) {
+    if (code[index] === '(') depth += 1;
+    else if (code[index] === ')') {
+      depth -= 1;
+      if (depth === 0) return index + 1;
+    }
+  }
+  return -1;
+}
+
+/** True when the name at `start` only reads a value: `NAME.x` or `text.match(NAME)`. */
+function onlyReadsName(code, start, end) {
+  let next = end;
+  while (next < code.length && /\s/.test(code[next])) next += 1;
+  if (code[next] === '.' || (code[next] === '?' && code[next + 1] === '.')) return true;
+  if (code[next] !== ',' && code[next] !== ')') return false;
+  let at = skipBlanksBack(code, start - 1);
+  if (code[at] !== '(') return false;
+  at = skipBlanksBack(code, at - 1);
+  const last = at;
+  while (at >= 0 && /[\w$]/.test(code[at])) at -= 1;
+  return at < last && code[skipBlanksBack(code, at)] === '.';
+}
+
+/**
+ * Names that are a regular expression everywhere in the file, read from code with
+ * blank strings. The same name can be a parameter, an import or another variable
+ * elsewhere, so a name counts only when every other use of it just reads it.
+ */
+function regexConstantNames(code) {
+  const names = new Set();
+  const declared = new Set();
+  for (const match of code.matchAll(REGEX_CONST_RE)) {
+    const { name, call } = match.groups;
+    const end = match.index + match[0].length;
+    const valueEnd = call === undefined ? end : closingBracket(code, end - 1);
+    if (valueEnd === -1 || !valueEndsAt(code, valueEnd)) continue;
+    names.add(name);
+    declared.add(code.indexOf(name, match.index + 'const'.length));
+  }
+  if (names.size === 0) return names;
+
+  for (const { 0: name, index } of code.matchAll(NAME_RE)) {
+    if (!names.has(name) || declared.has(index) || code[index - 1] === '#') continue;
+    const before = skipBlanksBack(code, index - 1);
+    // A property such as `tool.NAME`, but not the rest parameter `...NAME`.
+    if (code[before] === '.' && code[before - 1] !== '.') continue;
+    if (!onlyReadsName(code, index, index + name.length)) names.delete(name);
+  }
+  return names;
+}
+
+/** True when the exec call at `callStart` is a method of a regular expression, not a shell command. */
+function isRegexExec(code, regexNames, callStart) {
+  let at = skipBlanksBack(code, callStart - 1);
+  if (code[at] !== '.') return false;
+  at -= 1;
+  if (code[at] === '?') at -= 1;
+  at = skipBlanksBack(code, at);
+
+  const end = at + 1;
+  while (at >= 0 && /[\p{ID_Continue}$]/u.test(code[at])) at -= 1;
+  const name = code.slice(at + 1, end);
+  if (code[at] === '/' && /^[a-z]*$/.test(name)) {
+    // A literal: only blanks up to the other slash.
+    let open = at - 1;
+    while (code[open] === ' ') open -= 1;
+    return open < at - 1 && code[open] === '/';
+  }
+  if (!regexNames.has(name) || code[at] === '#') return false;
+  return code[skipBlanksBack(code, at)] !== '.';
+}
+
 const childProcessInjection = defineRule({
   id: 'repo/child-process-injection',
   title: 'Shell command is built from an interpolated value',
@@ -509,12 +612,18 @@ const childProcessInjection = defineRule({
   match: (file) => file.text.includes('child_process'),
   check(ctx) {
     const masked = maskJsSource(ctx.text);
+    const code = maskJsSource(ctx.text, { strings: true });
+    const regexNames = regexConstantNames(code);
     const findings = [];
-    const regex = /\b(?:exec|execSync)\s*\(/g;
+    const regex = /\b(exec|execSync)\s*\(/g;
     let match = regex.exec(masked);
 
     let scanned = 0;
     while (match !== null) {
+      if (match[1] === 'exec' && isRegexExec(code, regexNames, match.index)) {
+        match = regex.exec(masked);
+        continue;
+      }
       const openParen = regex.lastIndex - 1;
       if (scanned > MAX_ARGUMENT_CHARACTERS) {
         ctx.diagnostic?.('call-scan-work-limit', `${ctx.path}: too many nested exec calls; later calls were not checked`);
