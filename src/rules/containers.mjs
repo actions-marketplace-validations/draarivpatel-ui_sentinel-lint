@@ -863,30 +863,21 @@ function servicesIn(node, read) {
 /**
  * Memoized resolver returning the entries that `name` really has in a mapping:
  * its own, or else those of the first merged mapping that has one. Walks each
- * mapping at most once per file.
+ * mapping and each merge list at most once per file.
  */
 function createServiceKeyResolver(name) {
   const cache = new Map();
   const active = new Set();
 
-  function mergeTargets(map) {
-    const targets = [];
-    const seen = new Set();
-    const push = (node) => {
-      const target = resolveNode(node);
-      if (target === null || target.kind !== 'map' || seen.has(target)) return;
-      seen.add(target);
-      targets.push(target);
-    };
-    for (const merge of mapEntries(map, '<<')) {
-      const value = resolveNode(merge.value);
-      if (value === null) continue;
-      if (value.kind === 'map') push(value);
-      else if (value.kind === 'seq') {
-        for (const item of value.items) push(item);
-      }
+  /** What a mapping merges, or the items of a merge list. A list is a step of its own, so that one shared by many mappings is read once. */
+  function mergeTargets(node) {
+    const targets = new Set();
+    const nodes = node.kind === 'seq' ? node.items : mapEntries(node, '<<').map((merge) => merge.value);
+    for (const item of nodes) {
+      const target = resolveNode(item);
+      if (target?.kind === 'map' || (target?.kind === 'seq' && node.kind === 'map')) targets.add(target);
     }
-    return targets;
+    return [...targets];
   }
 
   return function resolve(node) {
@@ -899,7 +890,7 @@ function createServiceKeyResolver(name) {
     while (stack.length > 0) {
       const frame = stack[stack.length - 1];
       if (frame.targets === null) {
-        const own = mapEntries(frame.map, name);
+        const own = frame.map.kind === 'map' ? mapEntries(frame.map, name) : [];
         if (own.length > 0) {
           cache.set(frame.map, own);
           active.delete(frame.map);

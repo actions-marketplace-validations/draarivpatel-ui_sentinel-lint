@@ -1442,3 +1442,24 @@ test('compose rules read each document on its own', async (t) => {
   const result = await composeScan(t, [...document(['  app:', '    image: alpine:3.20']), '---', ...document([])].join('\n'));
   for (const rule of MERGED_SERVICE_RULES) assert.equal(byRule(result, rule).length, 1, rule);
 });
+
+test('compose rules stay fast when many mappings merge the same long list', async (t) => {
+  const lines = (last) => [
+    'x-other: &other',
+    '  image: postgres:17',
+    'x-base: &base',
+    '  user: root',
+    `x-list: &list [${'*other,'.repeat(50_000)}${last}]`,
+    'services:',
+    '  app:',
+    '    image: alpine:3.20',
+    `    <<: [${'{<<: *list},'.repeat(20_000)}*other]`,
+  ];
+  for (const [last, count] of [['*base', 1], ['*other', 0]]) {
+    const start = performance.now();
+    const result = await composeScan(t, lines(last).join('\n'));
+    assert.deepEqual(result.diagnostics, [], last);
+    assert.equal(byRule(result, 'container/compose-user-root').length, count, last);
+    assert.ok(performance.now() - start < 5000, last);
+  }
+});
