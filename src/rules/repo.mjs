@@ -1411,6 +1411,116 @@ const pythonShelveOpen = defineRule({
   },
 });
 
+// The standard library calls that read XML. True: the first argument is the XML text itself.
+const XML_READERS = new Map([
+  ...['xml.etree.ElementTree', 'xml.etree.cElementTree'].flatMap((module) => [
+    [`${module}.parse`, false],
+    [`${module}.iterparse`, false],
+    [`${module}.fromstring`, true],
+    [`${module}.fromstringlist`, false],
+    [`${module}.XML`, true],
+    [`${module}.XMLID`, true],
+  ]),
+  ['xml.dom.minidom.parse', false],
+  ['xml.dom.minidom.parseString', true],
+  ['xml.dom.pulldom.parse', false],
+  ['xml.dom.pulldom.parseString', true],
+  ['xml.sax.parse', false],
+  ['xml.sax.parseString', true],
+  ['xml.sax.make_parser', false],
+  ['xml.parsers.expat.ParserCreate', false],
+]);
+const PYTHON_IMPORT_OR_DOTTED_CALL_RE =
+  /(?<![\w.])(?:from\s+(?<module>[\w.]+)\s+import\s+(?:\((?<bracket>[^()]*)\)|(?<names>(?:[^\n;\\]|\\(?:\r?\n|.))*))|import\s+(?<modules>(?:[^\n;\\]|\\(?:\r?\n|.))*)|(?:def|class)\s+\w+|(?<call>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*){0,6})\s*\()/g;
+// One whole string without placeholders as the first argument, read from masked source.
+const PYTHON_FIXED_ARGUMENT_RE =
+  /\s*(?:[rR][bB]?|[bB][rR]?|[uU])?(?:"{3}[^"]*"{3}|'{3}[^']*'{3}|"[^"\n]*"|'[^'\n]*')\s*[,)]/y;
+
+/** The calls of standard library XML readers: where each one starts and its full name. */
+function xmlReaderCalls(masked) {
+  // What a name of this file stands for, such as ET for xml.etree.ElementTree.
+  const imported = new Map();
+  const calls = [];
+  const bind = (name, target) => {
+    // `defusedxml` with the standard library as the fallback is a safe choice.
+    if (!imported.get(name)?.startsWith('defusedxml.')) imported.set(name, target);
+  };
+
+  for (const match of masked.matchAll(PYTHON_IMPORT_OR_DOTTED_CALL_RE)) {
+    const { module, bracket, names, modules, call } = match.groups;
+    if (call !== undefined) {
+      calls.push({ index: match.index, call: call.replace(/\s+/g, ''), end: match.index + match[0].length });
+      continue;
+    }
+    const entries = (bracket ?? names ?? modules ?? '').replace(/\\\r?\n/g, ' ').split(',');
+    for (const entry of entries) {
+      if (module === undefined) {
+        const found = PYTHON_MODULE_NAME_RE.exec(entry.trim());
+        if (!found) continue;
+        const target = found[1].replace(/\s+/g, '');
+        // `import a.b` makes the name a, and calls are written with the full path.
+        const first = target.split('.', 1)[0];
+        bind(found[2] ?? first, found[2] === undefined ? first : target);
+        continue;
+      }
+      const found = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+      if (!found) continue;
+      if (found[1] !== '*') {
+        bind(found[2] ?? found[1], `${module}.${found[1]}`);
+        continue;
+      }
+      for (const reader of XML_READERS.keys()) {
+        const dot = reader.lastIndexOf('.');
+        if (reader.slice(0, dot) === module) bind(reader.slice(dot + 1), reader);
+      }
+    }
+  }
+
+  const found = [];
+  for (const { index, call, end } of calls) {
+    const first = call.split('.', 1)[0];
+    if (!imported.has(first)) continue;
+    const reader = imported.get(first) + call.slice(first.length);
+    if (!XML_READERS.has(reader)) continue;
+    PYTHON_FIXED_ARGUMENT_RE.lastIndex = end;
+    if (XML_READERS.get(reader) && PYTHON_FIXED_ARGUMENT_RE.test(masked)) continue;
+    found.push({ index, reader });
+  }
+  return found;
+}
+
+const pythonXmlEtreeUnsafe = defineRule({
+  id: 'repo/python-xml-etree-unsafe',
+  title: 'Python standard library XML parser',
+  category: 'repo',
+  severity: 'warning',
+  cwe: 'CWE-776',
+  docsUrl: DOCS + 'repopython-xml-etree-unsafe',
+  rationale:
+    'The XML parsers of the Python standard library expand entities. With an older version of the expat library, a small XML file from someone else can grow until it uses up memory or processor time.',
+  fix: 'Read XML that can come from outside with defusedxml, which has the same functions, such as defusedxml.ElementTree.parse.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    const masked = maskPythonSource(ctx.text);
+    // This call makes the standard library parsers safe for the whole program.
+    if (/\bdefuse_stdlib\s*\(/.test(masked)) return [];
+    const findings = [];
+    for (const { index, reader } of xmlReaderCalls(masked)) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, index);
+      findings.push({
+        line,
+        column,
+        message: `${reader} expands entities, so XML from outside can use up memory or processor time. Use defusedxml for untrusted XML.`,
+      });
+    }
+    return findings;
+  },
+});
+
 export const repoRules = Object.freeze([
   hardcodedToken,
   dangerousEval,
@@ -1423,6 +1533,7 @@ export const repoRules = Object.freeze([
   pythonTempfileMktemp,
   pythonMarshalLoads,
   pythonShelveOpen,
+  pythonXmlEtreeUnsafe,
   pythonFlaskDebugTrue,
   pythonHashlibWeakHash,
 ]);
