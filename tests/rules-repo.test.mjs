@@ -194,6 +194,42 @@ test('repo/dangerous-html-sink ignores complete string and null HTML assignments
   assert.deepEqual(byRule(result, 'repo/dangerous-html-sink'), []);
 });
 
+test('repo/dangerous-html-sink ignores joined fixed strings and bracketed fixed values', async (t) => {
+  const result = await scanTree(t, {
+    'src/app.js': [
+      'el.innerHTML = "a" + "b";',
+      'el.outerHTML = (null);',
+      'node.innerHTML = ("<b>Ready</b>");',
+      "node.innerHTML = (\"a\" + 'b' + `c`);",
+      'node.innerHTML = "a" + ("b");',
+      'node.innerHTML = "a" +',
+      '  "b";',
+      'node.innerHTML = "a"',
+      '  + "b";',
+      'node.innerHTML = ((null));',
+      'node.innerHTML = "a" + "b"',
+      'done();',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/dangerous-html-sink'), []);
+});
+
+test('repo/dangerous-html-sink still flags a variable among joined fixed strings', async (t) => {
+  const result = await scanTree(t, {
+    'src/app.js': [
+      'node.innerHTML = "<b>" + name + "</b>";',
+      'node.innerHTML = "a" + name;',
+      'node.innerHTML = (name);',
+      'node.innerHTML = ("a" + name);',
+      'node.innerHTML = "a" + `hi ${name}`;',
+      'node.innerHTML = "a" + "b"',
+      '  + name;',
+    ].join('\n'),
+  });
+  const findings = byRule(result, 'repo/dangerous-html-sink');
+  assert.deepEqual(findings.map(({ line }) => line), [1, 2, 3, 4, 5, 6]);
+});
+
 test('repo/dangerous-html-sink still flags literals within larger expressions', async (t) => {
   const result = await scanTree(t, {
     'src/app.js': [

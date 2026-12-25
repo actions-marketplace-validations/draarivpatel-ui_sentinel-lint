@@ -1381,9 +1381,10 @@ and column values still match the source.
 Flags `dangerouslySetInnerHTML`, `.innerHTML =` / `.outerHTML =` and
 `document.write`. The assignment can also be `+=`, `??=`, `||=` or `&&=`, and a
 comparison is not one. Assignments to `innerHTML` or `outerHTML` are ignored when
-the entire value is a single string literal, a template literal without
-interpolation, or `null`. Concatenation and interpolated templates are still
-reported. Use `textContent`, an escaping
+the entire value is fixed: a single string literal, a template literal without
+interpolation, fixed strings joined with `+`, or `null`, with brackets around
+the value or a joined piece allowed. One variable among the joined pieces and
+interpolated templates are still reported. Use `textContent`, an escaping
 template engine or a maintained sanitizer.
 
 ## repo/child-process-injection
