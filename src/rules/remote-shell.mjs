@@ -22,7 +22,7 @@ const ANY_DOWNLOAD_SUBSTITUTION = /(?:\$\(|`)\s*(?:sudo\s+)?(?:curl|wget)\b/gi;
 const DOWNLOAD_ASSIGNMENT = /(?<![^\s;&|(){}])([A-Za-z_]\w*)=("?)(?:\$\(|`)\s*(?:sudo\s+)?(?:curl|wget)\b/gi;
 const VARIABLE = /\$\{?([A-Za-z_]\w*)/g;
 const LEADING_VARIABLE = /^["\s]*\$\{?([A-Za-z_]\w*)/;
-const STANDARD_INPUT = /^(["']?)\/(?:dev\/stdin|dev\/fd\/0|proc\/self\/fd\/0)\1(?=[\s;&|<>)]|$)/;
+const STANDARD_INPUT = /^["']?\/(?:dev\/stdin|dev\/fd\/0|proc\/self\/fd\/0)(?![\w./-])/;
 const SHELL_OPTIONS = new Set(['pipefail', 'errexit', 'nounset', 'xtrace', 'verbose', 'noglob', 'nocasematch']);
 const MAX_WORDS = 12;
 const MAX_NESTED_SHELLS = 8;
@@ -248,7 +248,7 @@ function downloadVariables(text, masked) {
  */
 function quotedPipes(text, masked, variables) {
   const candidates = Array.from(text.matchAll(ANY_DOWNLOAD_SUBSTITUTION), (found) => found.index).filter((index) => masked[index] !== text[index]);
-  if (variables.size > 0) {
+  if (Array.from(variables.values()).some((variable) => variable.quoted)) {
     for (const found of text.matchAll(VARIABLE)) {
       const variable = variables.get(found[1]);
       if (variable?.quoted && variable.index < found.index) candidates.push(found.index);
