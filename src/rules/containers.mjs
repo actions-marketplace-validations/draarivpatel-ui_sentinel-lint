@@ -832,13 +832,15 @@ function composeServices(yaml) {
   const read = new Set();
   const resolveServices = createServiceKeyResolver('services');
   const resolveJobs = createServiceKeyResolver('jobs');
-  const container = ['image', 'build'].map(createServiceKeyResolver);
+  // A job can have the name `image` or `build` too, but then it has an image or build of its own.
+  const resolvers = ['image', 'build'].map(createServiceKeyResolver);
+  const settings = (node) => resolvers.flatMap((resolve) => resolve(node));
   const services = yaml.documents.flatMap((root) => {
     const entries = resolveServices(root);
     const jobs = resolveJobs(root);
     if (entries.length > 0) return [...entries, ...jobs].flatMap((entry) => servicesIn(entry.value, read));
     // Legacy Compose files put services directly at the document root, where one can be named `jobs`.
-    const groups = jobs.filter((entry) => container.every((resolve) => resolve(entry.value).length === 0));
+    const groups = jobs.filter((entry) => !settings(entry.value).some((setting) => settings(setting.value).length === 0));
     return [...groups.flatMap((entry) => servicesIn(entry.value, read)), ...servicesIn(root, read)];
   });
   services.push(...yaml.strays);

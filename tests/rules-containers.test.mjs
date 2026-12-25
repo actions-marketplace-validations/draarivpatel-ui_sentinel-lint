@@ -1671,8 +1671,13 @@ test('a legacy Compose service named jobs does not hide the others', async (t) =
   assert.deepEqual(byRule(variable, 'container/privileged-mode'), []);
   assert.deepEqual(byRule(variable, 'container/host-network'), []);
 
-  const jobs = await composeScan(t, 'jobs:\n  setup: {image: "b:1", privileged: true}\n');
-  assert.deepEqual(byRule(jobs, 'container/privileged-mode').map((f) => f.line), [2]);
+  for (const name of ['setup', 'image', 'build']) {
+    const jobs = await composeScan(t, `jobs:\n  ${name}: {image: "b:1", privileged: true}\n  other: {build: {context: .}, privileged: true}\n`);
+    assert.deepEqual(byRule(jobs, 'container/privileged-mode').map((f) => f.line), [2, 3], name);
+  }
+
+  const built = await composeScan(t, 'jobs:\n  build: {context: .}\n  environment: {PRIVILEGED: "true"}\n');
+  assert.deepEqual(byRule(built, 'container/privileged-mode'), []);
 });
 
 test('Compose checks jobs, containers before the start and watch commands', async (t) => {
