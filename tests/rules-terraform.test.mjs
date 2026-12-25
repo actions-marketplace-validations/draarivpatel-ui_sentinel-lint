@@ -199,6 +199,7 @@ module "m" { acl = "public-read" }
 test('stays fast on broken Terraform files', async (t) => {
   const pieces = [
     '{', '}', '"${', '"', '/*', '/* x', '<<A\n', '<<A', 'resource "a" ', 'a ', 'acl=', 'acl=(', '{acl=x\n', '"${{', '%{', '\\', '<<-A\nB\n', 'acl="${x}"\n',
+    'acl=[', 'acl=["a",', 'acl=["a"]\n', 'acl=[[', 'acl=[<<A\n', 'acl=-', 'ingress{cidr_blocks=["::/0"]\n',
   ];
   const start = performance.now();
   const result = await scanTree(t, Object.fromEntries(
@@ -450,4 +451,85 @@ resource "aws_security_group" "private" {
     'example.txt': 'resource "aws_security_group_rule" "ignored" { type = "ingress" }',
   });
   assert.deepEqual(byRule(result, OPEN_SECURITY_GROUP_RULE_ID), []);
+});
+
+const group = (settings, head = 'ingress') => `resource "aws_security_group" "a" {
+  ${head} {
+    ${settings.join('\n    ')}
+  }
+}
+`;
+const SSH = ['from_port = 22', 'to_port = 22', 'protocol = "tcp"'];
+const OPEN = 'cidr_blocks = ["0.0.0.0/0"]';
+
+test('reads every way to write an open ingress', async (t) => {
+  const cases = {
+    'lines.tf': group([...SSH, 'cidr_blocks = [ # all\n      "10.0.0.0/8",\n      "0.0.0.0/0",\n    ]']),
+    'second.tf': group([...SSH, 'cidr_blocks = [var.office, "${var.ip}/32", "0.0.0.0/0"]']),
+    'after-heredoc.tf': group([...SSH, 'cidr_blocks = [<<A\n]\nA\n, "0.0.0.0/0"]']),
+    'after-call.tf': group([...SSH, 'cidr_blocks = [f("a", ["b"]), "0.0.0.0/0"]']),
+    'brackets.tf': group([...SSH, 'cidr_blocks = (["0.0.0.0/0"])']),
+    'quoted.tf': group(['from_port = "20"', 'to_port = "25"', 'protocol = "6"', OPEN]),
+    'number.tf': group(['from_port = 0', 'to_port = 0', 'protocol = -1', OPEN]),
+    'all.tf': group(['from_port = 0', 'to_port = 0', 'protocol = "all"', OPEN]),
+    'capitals.tf': group(['from_port = 22', 'to_port = 22', 'protocol = "TCP"', OPEN]),
+    'udp-all.tf': group(['from_port = 0', 'to_port = 65535', 'protocol = "udp"', OPEN]),
+    'dynamic.tf': `resource "aws_security_group" "a" {
+  dynamic "ingress" {
+    for_each = var.names
+    content {
+      ${[...SSH, OPEN].join('\n      ')}
+    }
+  }
+}
+`,
+  };
+  const found = byRule(await scanTree(t, cases), OPEN_SECURITY_GROUP_RULE_ID);
+  assert.deepEqual(found.map((finding) => finding.file).sort(), Object.keys(cases).sort());
+  assert.match(found.find((finding) => finding.file === 'all.tf').message, /exposes all ports to 0\.0\.0\.0\/0\./);
+});
+
+test('keeps an ingress clean that is not open, or not known to be open', async (t) => {
+  const result = await scanTree(t, {
+    'udp.tf': group(['from_port = 22', 'to_port = 22', 'protocol = "udp"', OPEN]),
+    'variable-port.tf': group(['from_port = var.port', 'to_port = var.port', 'protocol = "tcp"', OPEN]),
+    'variable-address.tf': group([...SSH, 'cidr_blocks = var.addresses']),
+    'filter.tf': group([...SSH, 'cidr_blocks = [for x in var.all : x if x != "0.0.0.0/0"]']),
+    'argument.tf': group([...SSH, 'cidr_blocks = [lookup(var.a, "0.0.0.0/0"), "10.0.0.0/8"]']),
+    'comment.tf': group([...SSH, 'cidr_blocks = ["10.0.0.0/8" /* "0.0.0.0/0" */]']),
+    'dynamic-egress.tf': `resource "aws_security_group" "a" {
+  dynamic "egress" {
+    content {
+      ${[...SSH, OPEN].join('\n      ')}
+    }
+  }
+}
+`,
+    'two.tf': `resource "aws_security_group" "a" {
+  ingress {
+    ${[...SSH, 'cidr_blocks = ["10.0.0.0/8"]'].join('\n    ')}
+  }
+  ingress {
+    from_port = 443
+    to_port = 443
+    protocol = "tcp"
+    ${OPEN}
+  }
+}
+`,
+  });
+  assert.deepEqual(byRule(result, OPEN_SECURITY_GROUP_RULE_ID), []);
+});
+
+test('reads the blocks after a list', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `${group([...SSH, 'cidr_blocks = ["10.0.0.0/8"]'])}${group([...SSH, OPEN])}`,
+  });
+  assert.deepEqual(byRule(result, OPEN_SECURITY_GROUP_RULE_ID).map((finding) => finding.line), [10]);
+});
+
+test('stops after 100 open ingress rules in one file', async (t) => {
+  const result = await scanTree(t, { 'main.tf': group([...SSH, OPEN]).repeat(101) });
+  assert.equal(byRule(result, OPEN_SECURITY_GROUP_RULE_ID).length, 100);
+  assert.ok(result.diagnostics.some((entry) => entry.code === 'finding-limit'));
 });

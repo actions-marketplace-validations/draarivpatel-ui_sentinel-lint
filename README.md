@@ -94,11 +94,11 @@ To see findings in the Security tab of your repository, follow the
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
 | Source hygiene | 13 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification, Python `shell=True` |
 | Supply chain | 6 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url`, `trusted-host` or a plain `http://` index |
-| Terraform | 3 | S3 buckets with a public ACL or without public ACL blocking, EBS volumes and RDS databases without encryption |
+| Terraform | 4 | S3 buckets with a public ACL or without public ACL blocking, EBS volumes and RDS databases without encryption |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 75 rules</b></summary>
+<summary><b>See all 76 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |

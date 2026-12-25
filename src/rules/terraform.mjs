@@ -36,9 +36,10 @@ function heredocEnd(text, start, name) {
 
 /**
  * The assignments `name = value` of a Terraform file for the wanted names, outside
- * strings, comments and heredocs. Each has its value as `text` for a plain string
- * or as `word`, and the `block` around it: `{ type, labels, parent }`. An object
- * and every other pair of braces is a block with the type null.
+ * strings, comments and heredocs. Each has its value as `text` for a plain string,
+ * as `word`, or as `list` with the plain strings that are whole items of a list. The
+ * `block` around it is `{ type, labels, parent, offset }`. An object and every other
+ * pair of braces is a block with the type null.
  */
 function readAssignments(text, names) {
   const found = [];
@@ -49,7 +50,8 @@ function readAssignments(text, names) {
   let head = [];
   // The assignment whose value comes next.
   let pending = null;
-  // A bracket list whose strings belong to the assignment that started it.
+  // The list that is the value of an assignment: its plain strings as `items`, the string
+  // that is an item when a comma or the end follows, and whether an item can start here.
   let list = null;
   let afterDot = false;
   let index = 0;
@@ -74,7 +76,8 @@ function readAssignments(text, names) {
       open.pop();
       const value = string.plain ? text.slice(string.start, match.index) : undefined;
       if (list !== null && open.length === 0) {
-        if (value !== undefined) list.assignment.list.push(value);
+        list.item = list.fresh ? value : undefined;
+        list.fresh = false;
       } else if (pending !== null) pending.text = value;
       else if (head.length > 0) head.push({ value });
       pending = null;
@@ -107,27 +110,38 @@ function readAssignments(text, names) {
     if (match[0] === '(' && pending !== null) continue;
     if (match[0] === '[' && pending !== null) {
       pending.list = [];
-      list = { assignment: pending, depth: 1 };
+      list = { items: pending.list, item: undefined, fresh: true, depth: 1 };
       pending = null;
-      head = [];
       continue;
     }
-    if (match[0] === '[' && list !== null) {
-      list.depth += 1;
-      head = [];
+    if (list !== null && top === undefined) {
+      if (match[0] === '\n') continue;
+      if (list.depth === 1 && (match[0] === ',' || match[0] === ']')) {
+        if (list.item !== undefined) list.items.push(list.item);
+        list.fresh = true;
+      } else {
+        list.fresh = false;
+      }
+      list.item = undefined;
+      if (heredoc !== undefined) index = heredocEnd(text, index + 1, heredoc);
+      else if ('[({'.includes(match[0])) list.depth += 1;
+      else if ('])}'.includes(match[0])) list.depth -= 1;
+      if (list.depth === 0) {
+        list = null;
+        head = [];
+      }
       continue;
     }
-    if (match[0] === ']' && list !== null) {
-      list.depth -= 1;
-      if (list.depth === 0) list = null;
-      head = [];
+    // A negative number, such as the protocol -1.
+    if (match[0] === '-' && pending !== null) {
+      pending.word = '-';
       continue;
     }
     if (word !== undefined && pending === null && !dotted) {
       head.push({ value: word, offset: match.index });
       continue;
     }
-    if (word !== undefined && pending !== null) pending.word = word;
+    if (word !== undefined && pending !== null) pending.word = (pending.word ?? '') + word;
     pending = null;
 
     if (heredoc !== undefined) {
@@ -259,6 +273,8 @@ const SECURITY_GROUP_NAMES = new Set([
   'cidr_ipv6',
 ]);
 const PUBLIC_CIDRS = new Set(['0.0.0.0/0', '::/0']);
+// The protocols that carry neither SSH nor RDP, by name and by number.
+const OTHER_PROTOCOLS = new Set(['udp', '17', 'icmp', '1', 'icmpv6', '58']);
 const CIDR_NAMES = ['cidr_blocks', 'ipv6_cidr_blocks', 'cidr_ipv4', 'cidr_ipv6'];
 
 function assignmentValue(assignment) {
@@ -294,13 +310,10 @@ function publicCidrs(attrs) {
 }
 
 function ingressRuleKind(block) {
-  if (
-    block.type === 'ingress' &&
-    block.parent?.type === 'resource' &&
-    block.parent.labels[0] === 'aws_security_group'
-  ) {
-    return 'inline';
-  }
+  // The settings of `dynamic "ingress"` stand in its `content` block.
+  const dynamic = block.type === 'content' && block.parent?.type === 'dynamic' && block.parent.labels[0] === 'ingress';
+  const owner = dynamic ? block.parent.parent : block.type === 'ingress' ? block.parent : null;
+  if (owner?.type === 'resource' && owner.labels[0] === 'aws_security_group') return 'inline';
   if (block.type !== 'resource') return null;
   if (block.labels[0] === 'aws_vpc_security_group_ingress_rule') return 'ingress-rule';
   if (block.labels[0] === 'aws_security_group_rule') return 'security-group-rule';
@@ -342,10 +355,11 @@ const openSecurityGroupIngress = defineRule({
 
       const from = portNumber(values.get('from_port'));
       const to = portNumber(values.get('to_port'));
-      const protocol = values.get('protocol') ?? values.get('ip_protocol');
-      const allPorts = (from === 0 && to === 65535) || (protocol !== undefined && assignmentValue(protocol) === '-1');
-      const ssh = portExposed(from, to, 22);
-      const rdp = portExposed(from, to, 3389);
+      const setting = values.get('protocol') ?? values.get('ip_protocol');
+      const protocol = (setting === undefined ? undefined : assignmentValue(setting))?.toLowerCase();
+      const allPorts = (from === 0 && to === 65535) || protocol === '-1' || protocol === 'all';
+      const ssh = !allPorts && !OTHER_PROTOCOLS.has(protocol) && portExposed(from, to, 22);
+      const rdp = !allPorts && !OTHER_PROTOCOLS.has(protocol) && portExposed(from, to, 3389);
       if (!allPorts && !ssh && !rdp) continue;
 
       const cidrs = publicCidrs(values);

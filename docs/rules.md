@@ -1918,11 +1918,11 @@ Severity: `critical` | CWE: CWE-284 | Applies to: `**/*.tf`
 
 Flags AWS security group ingress rules that expose SSH (port 22), RDP (port
 3389) or all ports to `0.0.0.0/0` or `::/0`. The rule covers inline `ingress`
-blocks in `aws_security_group`, `aws_security_group_rule` resources with
+blocks in `aws_security_group`, also written as `dynamic "ingress"`, `aws_security_group_rule` resources with
 `type = "ingress"`, and `aws_vpc_security_group_ingress_rule` resources. Public
 addresses are read from `cidr_blocks`, `ipv6_cidr_blocks`, `cidr_ipv4` and
 `cidr_ipv6`. All ports are exposed when `from_port = 0` and `to_port = 65535`,
-or when `protocol` or `ip_protocol` is `"-1"`.
+or when `protocol` or `ip_protocol` is `"-1"` or `"all"`.
 
 ```hcl
 # finding
@@ -1948,7 +1948,9 @@ resource "aws_security_group" "ssh" {
 
 Restrict CIDR blocks to trusted networks and narrow the port range. Egress
 blocks and `type = "egress"` rules, private CIDRs and ports such as 443 are not
-reported. Comments, strings and heredocs are skipped, and findings are capped
+reported, and neither is port 22 or 3389 for UDP or ICMP only. Variables and
+the results of functions are not resolved, and `ingress = [...]` as an attribute
+is not read. Comments, strings and heredocs are skipped, and findings are capped
 at 100 per file.
 
 ## Adding a rule
