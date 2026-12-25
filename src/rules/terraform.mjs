@@ -10,6 +10,8 @@ const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
 const EBS_NAMES = new Set(['encrypted']);
 const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
 const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
+// The names of the rules that look at one setting at a time. A new rule of that kind adds its names.
+const SETTING_NAMES = new Set([...PUBLIC_ACL_NAMES, ...EBS_NAMES, ...RDS_ENCRYPTION_NAMES]);
 const PUBLIC_ACL_VALUES = [
   'public-read',
   'public-read-write',
@@ -40,8 +42,9 @@ function heredocEnd(text, start, name) {
  * as `word`, or as `list` with the plain strings that are whole items of a list. The
  * `block` around it is `{ type, labels, parent, offset }`. An object and every other
  * pair of braces is a block with the type null.
+ * Only the names in `listNames` get a `list`; an object in another list is read like the rest.
  */
-function readAssignments(text, names) {
+function readAssignments(text, names, listNames = names) {
   const found = [];
   // Strings, and the interpolations in them. An interpolation keeps what was read around it.
   const open = [];
@@ -108,7 +111,7 @@ function readAssignments(text, names) {
     }
     // The value can stand in brackets.
     if (match[0] === '(' && pending !== null) continue;
-    if (match[0] === '[' && pending !== null) {
+    if (match[0] === '[' && pending !== null && listNames.has(pending.name)) {
       pending.list = [];
       list = { items: pending.list, item: undefined, fresh: true, depth: 1 };
       pending = null;
@@ -168,6 +171,19 @@ function readAssignments(text, names) {
   return found;
 }
 
+// Every rule for one setting needs the same reading, so each file is read once for all of them.
+const settings = new WeakMap();
+
+/** The assignments of the wanted names in the file of `ctx`. The names must be in SETTING_NAMES. */
+function settingsOf(ctx, names) {
+  let found = settings.get(ctx.file);
+  if (found === undefined) {
+    found = readAssignments(ctx.text, SETTING_NAMES, PUBLIC_ACL_NAMES);
+    settings.set(ctx.file, found);
+  }
+  return found.filter((assignment) => names.has(assignment.name));
+}
+
 const publicBucketAcl = defineRule({
   id: 'terraform/public-bucket-acl',
   title: 'S3 bucket allows a public ACL',
@@ -182,7 +198,7 @@ const publicBucketAcl = defineRule({
   appliesTo: ['**/*.tf'],
   check(ctx) {
     const findings = [];
-    for (const { name, text, word, block, offset } of readAssignments(ctx.text, PUBLIC_ACL_NAMES)) {
+    for (const { name, text, word, block, offset } of settingsOf(ctx, PUBLIC_ACL_NAMES)) {
       let message;
       if (name === 'acl' && PUBLIC_ACL_VALUES.includes(text)) {
         message = `S3 bucket ACL "${text}" grants public access. Remove the public ACL and keep the bucket private.`;
@@ -213,7 +229,7 @@ const unencryptedEbsVolume = defineRule({
   appliesTo: ['**/*.tf'],
   check(ctx) {
     const findings = [];
-    for (const { text, word, block, offset } of readAssignments(ctx.text, EBS_NAMES)) {
+    for (const { text, word, block, offset } of settingsOf(ctx, EBS_NAMES)) {
       // Terraform reads the string "false" as the value false.
       if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_ebs_volume') continue;
       if (findings.length === MAX_FINDINGS_PER_FILE) {
@@ -243,7 +259,7 @@ const unencryptedRdsInstance = defineRule({
   appliesTo: ['**/*.tf'],
   check(ctx) {
     const findings = [];
-    for (const { text, word, block, offset } of readAssignments(ctx.text, RDS_ENCRYPTION_NAMES)) {
+    for (const { text, word, block, offset } of settingsOf(ctx, RDS_ENCRYPTION_NAMES)) {
       // Terraform reads the string "false" as the value false.
       if ((word ?? text) !== 'false' || block?.type !== 'resource' || !RDS_RESOURCE_TYPES.has(block.labels[0])) {
         continue;
