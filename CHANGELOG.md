@@ -4,6 +4,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Fixed
+
+- `container/curl-pipe-shell` no longer reports a download that no shell gets only because another command on the same line uses a quoted variable, such as `echo "$HOME"`, or because `echo`, `mkdir` or a similar command appears twice. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#160](https://github.com/draarivpatel-ui/sentinel-lint/pull/160).
+
 ## [0.12.0] - 2026-12-25
 
 ### Added
