@@ -307,11 +307,12 @@ The repository's own git configuration is not trusted: the diff runs with the
 file system monitor and hooks pinned off, never through a shell and never with
 the repository as its working folder. A repository that configures a `clean` or
 `process` filter command is refused, because running git there would execute
-it, and so is one whose configuration names another working tree. Files marked
-`assume-unchanged` or `skip-worktree` count as changed, and so does everything
-in a submodule. Leave one out with `--exclude`. Files that git ignores
-count as unchanged. The global git configuration is not read either, except for
-the folders in `safe.directory` and how line endings are stored.
+it, and so is one whose configuration names another working tree. The files
+themselves are compared with the commit, so no flag in the repository can hide a
+change. Only a difference between Windows and Unix line endings does not count.
+Everything in a submodule counts as changed. Leave one out with `--exclude`.
+Files that git ignores count as unchanged. The global git configuration is not
+read either, except for the folders in `safe.directory`.
 
 A baseline is applied to the full scan before the changed filter, so a known
 finding in a changed file stays known. `--write-baseline` still records every

@@ -333,8 +333,8 @@ export async function callTool(root, name, args) {
   } catch (error) {
     if (error instanceof ToolArgumentsError) throw error;
     // Tool execution failures are content, never a stack trace.
-    const detail = singleLine(error && error.message ? error.message : error).replaceAll(root, '<server root>').slice(0, 500);
+    const detail = singleLine(error && error.message ? error.message : error).replaceAll(root, '<server root>');
     const closest = (error?.suggestions ?? []).length > 0 ? `; closest known ids: ${error.suggestions.join(', ')}` : '';
-    return text(`error: ${detail}${closest}`, true);
+    return text(`error: ${showHidden(detail).slice(0, 500)}${closest}`, true);
   }
 }

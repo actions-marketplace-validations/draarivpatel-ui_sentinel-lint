@@ -7,7 +7,9 @@
  */
 
 import { execFile } from 'node:child_process';
-import { lstat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { lstat, readFile, readlink } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { reportFolder } from './walk.mjs';
@@ -16,6 +18,8 @@ const execFileAsync = promisify(execFile);
 
 const GIT_TIMEOUT_MS = 30000;
 const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
+const MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
+const PARALLEL_READS = 16;
 // Git for Windows reads this name as its null device, but fails on the device
 // path that os.devNull gives there.
 const NO_FILE = '/dev/null';
@@ -118,23 +122,33 @@ async function trustedFolders() {
   return pinned;
 }
 
+/** The id that git gives to a file with this content. */
+function blobId(algorithm, bytes) {
+  return createHash(algorithm).update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+}
+
 /**
- * How the user has git store line endings. Git for Windows sets this for the
- * whole machine, and without it a file with Windows line endings would always
- * count as changed.
+ * True when a file has the content of the blob `id`. Line endings that git
+ * converted when the file was written, as it does on Windows, do not matter.
  */
-async function lineEndings(cwd) {
-  const values = new Map();
+async function isCommitted(file, id) {
+  const algorithm = id.length === 64 ? 'sha256' : 'sha1';
   try {
-    const output = await git(cwd, ['config', '-z', '--get-regexp', '^core[.](autocrlf|eol)$'], { allowExitOne: true, userConfig: true });
-    for (const entry of parseNullSeparated(output ?? '')) {
-      const [name, value] = entry.split('\n');
-      if (/^(?:true|false|input|lf|crlf|native)$/i.test(value ?? '')) values.set(name, value);
+    const stat = await lstat(file);
+    if (stat.isSymbolicLink()) return blobId(algorithm, Buffer.from(await readlink(file))) === id;
+    if (!stat.isFile()) return false;
+    if (stat.size > MAX_BUFFERED_BYTES) {
+      const hash = createHash(algorithm).update(`blob ${stat.size}\0`);
+      for await (const chunk of createReadStream(file)) hash.update(chunk);
+      return hash.digest('hex') === id;
     }
+    const bytes = await readFile(file);
+    if (blobId(algorithm, bytes) === id) return true;
+    return bytes.includes('\r\n') && blobId(algorithm, Buffer.from(bytes.toString('latin1').replaceAll('\r\n', '\n'), 'latin1')) === id;
   } catch {
-    // The scan goes on with git's own default.
+    // Deleted, or not readable. Either way it is not what was committed.
+    return false;
   }
-  return [...values].flatMap(([name, value]) => ['-c', `${name}=${value}`]);
 }
 
 /** The nearest folder at or above `cwd` that holds a .git entry, or null. */
@@ -218,8 +232,6 @@ export async function changedSince(target, ref = 'HEAD') {
     throw new ChangedError(`revision "${ref}" did not resolve to a commit id`);
   }
 
-  pinned = [...pinned, ...(await lineEndings(cwd))];
-
   // A clean or process filter is a command from the repository config that git
   // runs on file contents. The scan only reads files, so no scan may ever
   // execute one; refuse instead of hoping no code path reaches it.
@@ -239,15 +251,12 @@ export async function changedSince(target, ref = 'HEAD') {
     );
   }
 
-  const common = ['--relative', '--no-ext-diff', '--no-textconv', '--no-renames', '--ignore-submodules=all'];
-  let insideTree;
-  let unstaged;
   let staged;
   let untracked;
-  let tracked;
-  let staging;
+  let index;
+  let tree;
   try {
-    insideTree = (await git(cwd, [...pinned, 'rev-parse', '--is-inside-work-tree'])).trim();
+    const insideTree = (await git(cwd, [...pinned, 'rev-parse', '--is-inside-work-tree'])).trim();
     // core.worktree and core.bare in the repository config can point git at
     // other files than the ones that are scanned.
     const up = (await git(cwd, [...pinned, 'rev-parse', '--show-cdup'])).trim();
@@ -255,30 +264,41 @@ export async function changedSince(target, ref = 'HEAD') {
     if (insideTree !== 'true' || (holder !== null && path.resolve(cwd, up) !== holder)) {
       throw new ChangedError('refusing to diff in this repository: its git config names another working tree than the folder that holds .git');
     }
-    unstaged = await git(cwd, [...pinned, 'diff', ...common, '--name-only', '-z', oid, '--', '.']);
-    staged = await git(cwd, [...pinned, 'diff', '--cached', ...common, '--name-only', '-z', oid, '--', '.']);
+    const cached = ['diff', '--cached', '--relative', '--no-ext-diff', '--no-textconv', '--no-renames', '--ignore-submodules=all'];
+    staged = await git(cwd, [...pinned, ...cached, '--name-only', '-z', oid, '--', '.']);
     untracked = await git(cwd, [...pinned, 'ls-files', '--others', '--exclude-standard', '-z', '--', '.']);
-    tracked = await git(cwd, [...pinned, 'ls-files', '-v', '-z', '--', '.']);
-    staging = await git(cwd, [...pinned, 'ls-files', '-s', '-z', '--', '.']);
+    index = await git(cwd, [...pinned, 'ls-files', '-s', '-z', '--', '.']);
+    tree = await git(cwd, [...pinned, 'ls-tree', '-r', '-z', oid]);
   } catch (error) {
     if (error instanceof ChangedError) throw error;
     throw gitFailure(error, ref);
   }
 
-  const files = new Set();
-  for (const output of [unstaged, staged, untracked]) {
-    for (const file of parseNullSeparated(output)) files.add(file);
+  const files = new Set([...parseNullSeparated(staged), ...parseNullSeparated(untracked)]);
+  const committed = new Map();
+  for (const entry of parseNullSeparated(tree)) {
+    const [mode, , id] = entry.split(/[ \t]/, 3);
+    committed.set(entry.slice(entry.indexOf('\t') + 1), { mode, id });
   }
-  // Files marked assume-unchanged (a lowercase tag) or skip-worktree (S) are
-  // never compared by git, so they count as changed.
-  for (const entry of parseNullSeparated(tracked)) {
-    if (/^[a-zS] /.test(entry)) files.add(entry.slice(2));
+  for (const entry of parseNullSeparated(index)) {
+    const file = entry.slice(entry.indexOf('\t') + 1);
+    // Git would have to run with the config of a submodule to compare it, so
+    // the whole folder counts as changed.
+    if (entry.startsWith('160000 ')) files.add(`${file}/`);
+    else if (!committed.has(file)) files.add(file);
   }
-  // Git would have to run with the config of a submodule to compare it, so the
-  // whole folder counts as changed.
-  for (const entry of parseNullSeparated(staging)) {
-    if (entry.startsWith('160000 ')) files.add(`${entry.slice(entry.indexOf('\t') + 1)}/`);
-  }
+  // Git's own answer can be steered from inside the repository: by flags and
+  // copied file times in the index, or by attributes. So the files themselves
+  // are compared with the commit.
+  const queue = [...committed].filter(([file]) => !files.has(file));
+  const worker = async () => {
+    for (let next = queue.pop(); next !== undefined; next = queue.pop()) {
+      const [file, { mode, id }] = next;
+      if (mode === '160000') files.add(`${file}/`);
+      else if (!(await isCommitted(path.join(cwd, file), id))) files.add(file);
+    }
+  };
+  await Promise.all(Array.from({ length: PARALLEL_READS }, worker));
   return { commit: oid, files };
 }
 

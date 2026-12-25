@@ -6,7 +6,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { appendFile, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { appendFile, copyFile, mkdir, readFile, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { changedFiles, filterChanged } from '../src/changed.mjs';
@@ -28,14 +29,14 @@ async function runCli(argv, cwd) {
 }
 
 async function git(cwd, args) {
-  await execFileAsync('git', args, { cwd });
+  return execFileAsync('git', args, { cwd });
 }
 
 /**
  * A git repository whose committed files trigger findings: one workflow with
  * script injection and one eval. Returns the root.
  */
-async function makeRepo(t) {
+async function makeRepo(t, extra = {}) {
   const root = await makeTree(t, {
     ...CLEAN_TREE,
     '.github/workflows/ci.yml': [
@@ -52,6 +53,7 @@ async function makeRepo(t) {
       '',
     ].join('\n'),
     'src/app.js': 'eval(input);\n',
+    ...extra,
   });
   await git(root, ['init', '-q', '.']);
   await git(root, ['config', 'user.email', 'test@example.com']);
@@ -468,30 +470,42 @@ test('a scan of a subfolder works in a hook of a linked worktree', async (t) => 
   assert.deepEqual([...(await changedFiles(path.join(linked, 'src')))], ['other.js']);
 });
 
-test('line endings that git converts for the user are not a change', async (t) => {
+test('line endings that git converts are not a change', async (t) => {
   const root = await makeRepo(t);
   await writeFile(path.join(root, 'src', 'app.js'), 'eval(input);\r\n');
-  const home = await makeTree(t, { gitconfig: '[core]\n\tautocrlf = true\n', system: '' });
-  const saved = { ...process.env };
-  t.after(() => {
-    for (const name of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM']) {
-      if (saved[name] === undefined) delete process.env[name];
-      else process.env[name] = saved[name];
-    }
-  });
-  process.env.GIT_CONFIG_SYSTEM = path.join(home, 'system');
-  process.env.GIT_CONFIG_GLOBAL = path.join(home, 'gitconfig');
   assert.deepEqual([...(await changedFiles(root))], []);
-  await writeFile(path.join(home, 'gitconfig'), '[core]\n\tautocrlf = false\n');
+  await writeFile(path.join(root, 'src', 'app.js'), 'eval(input );\r\n');
   assert.deepEqual([...(await changedFiles(root))], ['src/app.js']);
 });
 
-test('files that git was told not to compare count as changed', async (t) => {
-  for (const flag of ['--assume-unchanged', '--skip-worktree']) {
-    const root = await makeRepo(t);
-    await git(root, ['update-index', flag, 'src/app.js']);
-    const files = await changedFiles(root);
-    assert.deepEqual([...files], ['src/app.js'], flag);
+test('a repository cannot make git hide a changed file', async (t) => {
+  const hide = {
+    'a flag in the index': (root) => git(root, ['update-index', '--assume-unchanged', 'src/app.js']),
+    'another flag': (root) => git(root, ['update-index', '--skip-worktree', 'src/app.js']),
+    // The entry gets the times and the size of the new file, but keeps the old content.
+    'copied file times': async (root) => {
+      const id = (await git(root, ['rev-parse', 'HEAD:src/app.js'])).stdout.trim();
+      const file = path.join(root, '.git', 'index');
+      const past = new Date(Date.now() - 60000);
+      await utimes(path.join(root, 'src', 'app.js'), past, past);
+      await git(root, ['add', 'src/app.js']);
+      const index = await readFile(file);
+      const at = index.indexOf(Buffer.from('src/app.js')) - 22;
+      Buffer.from(id, 'hex').copy(index, at);
+      createHash('sha1').update(index.subarray(0, -20)).digest().copy(index, index.length - 20);
+      await writeFile(file, index);
+      assert.equal((await git(root, ['status', '--short'])).stdout, '', 'git itself is fooled');
+    },
+    'an attribute': async (root) => {
+      await writeFile(path.join(root, 'src', 'app.js'), '$Id: eval(input);$\n');
+      await writeFile(path.join(root, '.git', 'info', 'attributes'), '* ident\n');
+    },
+  };
+  for (const [name, trick] of Object.entries(hide)) {
+    const root = await makeRepo(t, name === 'an attribute' ? { 'src/app.js': '$Id$\n' } : { 'src/app.js': 'eval();\n' });
+    await writeFile(path.join(root, 'src', 'app.js'), 'eval(input);\n');
+    await trick(root);
+    assert.deepEqual([...(await changedFiles(root))], ['src/app.js'], name);
   }
 });
 

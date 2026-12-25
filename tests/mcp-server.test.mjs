@@ -473,6 +473,15 @@ test('the preview writes out characters that a person cannot see', async (t) => 
   assert.doesNotMatch(text, /[\u200b\u{e0001}]/u);
 });
 
+test('an error writes out characters that a person cannot see', async (t) => {
+  const root = await makeTree(t, { ...CLEAN_TREE, '.sentinelrc.json': JSON.stringify({ trustedActions: ['bad\u200bvalue\u{e0001} text'] }) });
+  const session = await mcpSession(root, [modernCall(1, 'scan')]);
+  const { isError, content } = session.messages[0].result;
+  assert.equal(isError, true);
+  assert.match(content[0].text, /bad\\u\{200b\}value\\u\{e0001\} text/);
+  assert.doesNotMatch(content[0].text, /[\u200b\u{e0001}]/u);
+});
+
 test('a file over the size limit is counted in the answer', async (t) => {
   const root = await makeTree(t, { ...CLEAN_TREE, 'src/large.js': `eval(input);\n${' '.repeat(1100000)}` });
   const session = await mcpSession(root, [modernCall(1, 'scan')]);
