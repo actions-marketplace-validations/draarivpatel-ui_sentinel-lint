@@ -1701,6 +1701,36 @@ string is not reported, and neither is a name that is also imported from
 objects, such as `ElementTree().parse(...)`, are not covered, and the rule does
 not determine whether the XML is trusted.
 
+## repo/python-ssl-unverified-context
+
+Severity: `error` | CWE: CWE-295 | Applies to: `**/*.py`
+
+Flags `ssl._create_unverified_context(...)` in Python files and
+`_create_unverified_context` imported from `ssl` when it is called or assigned to
+`ssl._create_default_https_context`. This disables TLS certificate verification,
+exposing traffic to man-in-the-middle interception.
+
+```python
+# finding
+import ssl
+context = ssl._create_unverified_context()
+ssl._create_default_https_context = ssl._create_unverified_context
+
+# safe
+context = ssl.create_default_context()
+```
+
+Recognizes module aliases such as `import ssl as tls`, direct
+`from ssl import _create_unverified_context` imports (including aliases and
+parenthesized imports), whitespace around dots, and the function kept under
+another name first, as in `unverified = ssl._create_unverified_context`. Comments,
+strings and docstrings are masked. `ssl.create_default_context()`, another
+module's `_create_unverified_context` and a file that does not import `ssl` are ignored.
+
+This is a static source check: imports apply across the file, without Python
+scope or reassignment tracking. Dynamic imports and indirect calls are not
+resolved.
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`
