@@ -164,6 +164,31 @@ test('a rule that throws keeps the scan from passing', async (t) => {
   assert.equal(result.incomplete[0].code, 'rule-error');
 });
 
+test('an unsafe Dockerfile in a build folder is reported', async (t) => {
+  const unsafe = 'FROM node:22\nRUN curl -fsSL https://example.com/install.sh | bash\nUSER node\n';
+  const result = await scanTree(t, { 'build/Dockerfile': unsafe, 'build/package/Dockerfile': unsafe, 'dist/Dockerfile': unsafe });
+  const files = result.findings.filter((finding) => finding.ruleId === 'container/curl-pipe-shell').map((finding) => finding.file);
+  assert.deepEqual(files, ['build/Dockerfile', 'build/package/Dockerfile']);
+});
+
+test('a build folder that is too deep does not make a scan incomplete', async (t) => {
+  const root = await makeTree(t, { 'build/Dockerfile': 'FROM a\n', 'build/a/b/out.txt': 'a\n' });
+  const walked = await walkRepository(root, { maxDepth: 1 });
+  assert.deepEqual(walked.diagnostics, []);
+  assert.deepEqual(walked.files.map((file) => file.path), ['build/Dockerfile']);
+  assert.equal(walked.stats.ignoredSkipped, 1);
+});
+
+test('an unreadable folder in a build folder does not make a scan incomplete', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async (t) => {
+  const root = await makeTree(t, { 'build/Dockerfile': 'FROM a\n', 'build/cache/out.txt': 'a\n' });
+  await chmod(path.join(root, 'build/cache'), 0o000);
+  const walked = await walkRepository(root);
+  await chmod(path.join(root, 'build/cache'), 0o755);
+  assert.deepEqual(walked.diagnostics, []);
+  assert.deepEqual(walked.files.map((file) => file.path), ['build/Dockerfile']);
+  assert.equal(walked.stats.ignoredSkipped, 1);
+});
+
 test('folders named build or dist below .github are read', async (t) => {
   const step = 'runs:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo "${{ github.event.issue.title }}"\n';
   const result = await scanTree(t, { '.github/actions/build/action.yml': step, '.github/actions/x/dist/action.yml': step, 'dist/action.yml': step });

@@ -44,6 +44,38 @@ test('node_modules and other build directories are skipped', async (t) => {
   );
 });
 
+test('only Dockerfiles are read in a build folder', async (t) => {
+  const root = await makeTree(t, {
+    'build/Dockerfile': 'FROM a\n',
+    'build/package/api.dockerfile': 'FROM a\n',
+    'build/build/Dockerfile.prod': 'FROM a\n',
+    'services/api/build/Dockerfile': 'FROM a\n',
+    'build/bundle.js': 'var a = 1;\n',
+    'build/package.json': '{}\n',
+    'build/dockerfile.py': 'a = 1\n',
+    'build/node_modules/pkg/Dockerfile': 'FROM a\n',
+    'build/dist/Dockerfile': 'FROM a\n',
+    'dist/Dockerfile': 'FROM a\n',
+    'builder/app.js': 'var a = 1;\n',
+  });
+  const read = async (options) => (await walkRepository(root, options)).files.map((file) => file.path);
+  assert.deepEqual(await read(), [
+    'build/Dockerfile',
+    'build/build/Dockerfile.prod',
+    'build/package/api.dockerfile',
+    'builder/app.js',
+    'services/api/build/Dockerfile',
+  ]);
+  assert.deepEqual(await read({ exclude: ['build/**'] }), ['builder/app.js', 'services/api/build/Dockerfile']);
+  assert.deepEqual(await read({ skipDirs: ['build'] }), ['builder/app.js']);
+});
+
+test('a scan that starts in a build folder reads all of it', async (t) => {
+  const root = await makeTree(t, { 'build/Dockerfile': 'FROM a\n', 'build/app.js': 'var a = 1;\n' });
+  const walked = await walkRepository(path.join(root, 'build'));
+  assert.deepEqual(walked.files.map((file) => file.path), ['Dockerfile', 'app.js']);
+});
+
 test('symbolic links are never followed', async (t) => {
   const root = await makeTree(t, { 'real.txt': 'real\n' });
   try {
