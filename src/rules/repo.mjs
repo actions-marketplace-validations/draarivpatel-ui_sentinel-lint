@@ -349,7 +349,7 @@ const dangerousHtmlSink = defineRule({
       masked = maskJsSource(source, { strings: true });
     }
 
-    const assignment = { name: 'innerHTML or outerHTML assignment', regex: /\.(?:inner|outer)HTML\s*=/g };
+    const assignment = { name: 'innerHTML or outerHTML assignment', regex: /\.(?:inner|outer)HTML\s*(?:\+|\?\?|\|\||&&)?=(?!=)/g };
     const sinks = [
       { name: 'dangerouslySetInnerHTML', regex: /\bdangerouslySetInnerHTML\b/g },
       assignment,
@@ -523,8 +523,8 @@ function isDotenvPlaceholder(rawValue) {
   if (/^\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$/.test(value)) {
     return true;
   }
-  // A masked value is only asterisks or only lower case x, as in "*****" or "xxxxxxxx".
-  if (/^(?:\*+|x+)$/.test(value)) return true;
+  // A masked value is only asterisks or only the letter x, as in "*****" or "xxxxxxxx".
+  if (/^(?:\*+|x+)$/i.test(value)) return true;
   // A known key prefix followed by "..." is an example cut short, as in "sk-..." or "sb_publishable_...".
   if (/^(?:sk-|sb_publishable_)\.\.\.$/.test(value)) return true;
   if (isObviousNonSecret(value)) return true;

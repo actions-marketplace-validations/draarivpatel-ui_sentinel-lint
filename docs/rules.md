@@ -1362,7 +1362,8 @@ and column values still match the source.
 - Files: the same JavaScript and markup globs
 
 Flags `dangerouslySetInnerHTML`, `.innerHTML =` / `.outerHTML =` and
-`document.write`. Assignments to `innerHTML` or `outerHTML` are ignored when
+`document.write`. The assignment can also be `+=`, `??=`, `||=` or `&&=`, and a
+comparison is not one. Assignments to `innerHTML` or `outerHTML` are ignored when
 the entire value is a single string literal, a template literal without
 interpolation, or `null`. Concatenation and interpolated templates are still
 reported. Use `textContent`, an escaping
@@ -1410,7 +1411,7 @@ credentials, so the rule reports a warning.
 Example and sample files are also scanned. Empty values, `true` and `false`,
 obvious placeholders, local addresses such as `http://localhost:8080/api`,
 standalone environment variable references, and masked values are ignored. A
-masked value is only asterisks or only lower case `x`, such as `*****` or
+masked value is only asterisks or only the letter `x`, such as `*****` or
 `xxxxxxxx`. A key prefix `sk-` or `sb_publishable_` followed by `...`, such as
 `sk-...`, is ignored too. A placeholder word or a local host next to the shape
 of a token, a random looking value, a password or a query string is not. Only
