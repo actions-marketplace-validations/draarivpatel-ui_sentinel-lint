@@ -1417,3 +1417,96 @@ test('repo/committed-dotenv reads lines that end with a lone carriage return', a
     [['a/.env', 1, 12], ['b/.env', 2, 2]],
   );
 });
+
+const XML_RULE = 'repo/python-xml-etree-unsafe';
+
+test('repo/python-xml-etree-unsafe flags calls that read XML', async (t) => {
+  const result = await scanTree(t, {
+    'et.py': [
+      'import xml.etree.ElementTree',
+      'import xml.etree.ElementTree as ET',
+      'from xml.etree import ElementTree, ElementTree as tree',
+      'from xml.etree.ElementTree import (',
+      '    parse,',
+      '    fromstring as read,',
+      ')',
+      'a = xml.etree.ElementTree.parse(path)',
+      'b = ET.iterparse(path)',
+      'c = ElementTree.XML(body)',
+      'd = tree . fromstringlist(parts)',
+      'e = parse("upload.xml")',
+      'f = read(body)',
+      'g = ET.fromstring(f"<a>{name}</a>")',
+      'h = ET.fromstring("<a>" + name + "</a>")',
+    ].join('\n') + '\n',
+    'dom.py': 'from xml.dom import minidom as md, pulldom\nmd.parseString(body)\npulldom.parse(path)\n',
+    'sax.py': 'import xml.sax, os\nxml.sax.parse(path, handler)\nreader = xml.sax.make_parser()\n',
+    'expat.py': 'from xml.parsers.expat import *\np = ParserCreate()\n',
+    'late.py': 'def load(body):\n    from xml import etree\n    return etree.ElementTree.fromstring(body)\n',
+  });
+
+  const findings = byRule(result, XML_RULE);
+  assert.deepEqual(
+    findings.map((f) => [f.file, f.line, f.column]),
+    [
+      ['dom.py', 2, 1], ['dom.py', 3, 1],
+      ['et.py', 8, 5], ['et.py', 9, 5], ['et.py', 10, 5], ['et.py', 11, 5],
+      ['et.py', 12, 5], ['et.py', 13, 5], ['et.py', 14, 5], ['et.py', 15, 5],
+      ['expat.py', 2, 5],
+      ['late.py', 3, 12],
+      ['sax.py', 2, 1], ['sax.py', 3, 10],
+    ],
+  );
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-776');
+  assert.match(findings[0].message, /^xml\.dom\.minidom\.parseString .*defusedxml/);
+});
+
+test('repo/python-xml-etree-unsafe keeps safe uses of the same modules clean', async (t) => {
+  const result = await scanTree(t, {
+    'write.py': 'import xml.etree.ElementTree as ET\nroot = ET.Element("a")\nET.tostring(root)\nET.ElementTree(root).write("a.xml")\n',
+    'fixed.py': [
+      'import xml.etree.ElementTree as ET',
+      'ET.fromstring("<a/>")',
+      'ET.fromstring(',
+      "    b'<a/>',",
+      ')',
+      'ET.XML(r"" "" "<a>\n</a>" "" "")'.replaceAll('" "', '"'),
+    ].join('\n') + '\n',
+    'fallback.py': 'try:\n    import defusedxml.ElementTree as ET\nexcept ImportError:\n    import xml.etree.ElementTree as ET\nET.parse(path)\n',
+    'defused.py': 'import defusedxml\nimport xml.etree.ElementTree as ET\ndefusedxml.defuse_stdlib()\nET.parse(path)\n',
+    'other.py': 'import xml.etree.ElementTree\nfrom lxml import etree as ET\nET.parse(path)\nself.xml.etree.ElementTree.parse(path)\nparse(path)\n',
+    'relative.py': 'from .xml.etree import ElementTree\nElementTree.parse(path)\n',
+  });
+  assert.deepEqual(byRule(result, XML_RULE), []);
+});
+
+test('repo/python-xml-etree-unsafe ignores defusedxml and non-code mentions', async (t) => {
+  const result = await scanTree(t, {
+    'safe.py': [
+      'import defusedxml.ElementTree as ET',
+      'from defusedxml import minidom',
+      'from defusedxml import pulldom',
+      'from defusedxml.sax import make_parser',
+      'from defusedxml.expatreader import create_parser',
+      'import xml.etree.ElementPath',
+      'from xml.dom import Node',
+      'from xml.parsers import expat_errors',
+      'ET.parse(path)',
+      'minidom.parseString(body)',
+      'pulldom.parse(path)',
+      'make_parser()',
+    ].join('\n') + '\n',
+    'text.py': [
+      'import xml.etree.ElementTree as ET',
+      '# ET.parse(path)',
+      'DOC = """',
+      'ET.parse(path)',
+      '"""',
+      "MSG = 'ET.parse(path)'",
+    ].join('\n') + '\n',
+    'other.txt': 'from xml.sax import parse\nparse(path)\n',
+  });
+
+  assert.equal(byRule(result, XML_RULE).length, 0);
+});

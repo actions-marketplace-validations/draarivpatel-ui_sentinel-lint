@@ -1672,6 +1672,35 @@ scope or reassignment tracking. Direct use of `shelve.Shelf` and
 `shelve.DbfilenameShelf` is not covered, and the rule does not determine whether
 the file is trusted.
 
+## repo/python-xml-etree-unsafe
+
+Severity: `warning` | CWE: CWE-776 | Applies to: `**/*.py`
+
+Flags calls that read XML with the Python standard library: `parse`,
+`iterparse`, `fromstring`, `fromstringlist`, `XML` and `XMLID` of
+`xml.etree.ElementTree`, `parse` and `parseString` of `xml.dom.minidom`,
+`xml.dom.pulldom` and `xml.sax`, `xml.sax.make_parser` and
+`xml.parsers.expat.ParserCreate`. These parsers expand entities, so with older
+versions of the expat library a small XML file can use up memory or processor
+time.
+
+```python
+# finding
+import xml.etree.ElementTree as ET
+tree = ET.parse(upload)
+
+# safe
+import defusedxml.ElementTree as ET
+tree = ET.parse(upload)
+```
+
+The import alone is not reported, because writing XML is safe. Imports with
+another name and `from ... import ...` are followed. XML text that is one fixed
+string is not reported, and neither is a name that is also imported from
+`defusedxml`, or a file that calls `defusedxml.defuse_stdlib()`. Methods of
+objects, such as `ElementTree().parse(...)`, are not covered, and the rule does
+not determine whether the XML is trusted.
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`
