@@ -49,6 +49,11 @@ function lineEndAfter(text, start, lineEnd) {
   return lineEnd.exec(text)?.index ?? text.length;
 }
 
+// In both JavaScript and Python a backslash continues across the whole CRLF.
+function afterStringEscape(text, index) {
+  return index + (text.startsWith('\r\n', index + 1) ? 3 : 2);
+}
+
 /**
  * Find where the regular expression literals of a text end. The returned
  * function takes the offset of a "/" and gives the offset after the closing
@@ -159,7 +164,9 @@ export function maskJsSource(text, options = {}) {
     } else if ((char === '"' || char === "'") && index >= openUntil[char]) {
       const start = index + 1;
       index = start;
-      while (index < text.length && text[index] !== char && text[index] !== '\n' && text[index] !== '\r') index += text[index] === '\\' ? 2 : 1;
+      while (index < text.length && text[index] !== char && text[index] !== '\n' && text[index] !== '\r') {
+        index = text[index] === '\\' ? afterStringEscape(text, index) : index + 1;
+      }
       if (text[index] !== char) {
         // No string stays open at the end of a line, so this is an apostrophe in JSX text.
         openUntil[char] = index;
@@ -897,7 +904,7 @@ function maskPythonSource(text) {
       index = start;
       while (index < text.length) {
         if (text[index] === '\\') {
-          index += 2;
+          index = afterStringEscape(text, index);
           continue;
         }
         if (triple) {
