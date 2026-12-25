@@ -1639,3 +1639,14 @@ test('continued strings in CRLF files keep examples out of executable code', asy
     python: lines('repo/python-subprocess-shell-true'),
   }, { js: [3], python: [3] });
 });
+
+test('a regex returned by an arrow function is not a call', async (t) => {
+  const result = await scanTree(t, {
+    'checks.js': [
+      'const isEval = word => /^eval(?:uate)?$/i.test(word);',
+      'const evaluate = input => eval(input);',
+      'const ratio = total / eval(input) / count;',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/dangerous-eval').map((hit) => hit.line), [2, 3]);
+});

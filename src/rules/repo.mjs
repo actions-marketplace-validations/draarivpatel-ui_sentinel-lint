@@ -34,6 +34,7 @@ function mayStartRegex(text, start) {
   let previous = start - 1;
   while (previous >= 0 && (text[previous] === ' ' || text[previous] === '\t')) previous -= 1;
   const lineStart = previous < 0 || text[previous] === '\n';
+  if (text[previous] === '>' && text[previous - 1] === '=') return true;
   // "a++ / 2" and "a-- / 2" are divisions.
   if ((text[previous] === '+' || text[previous] === '-') && text[previous - 1] === text[previous]) return false;
   return lineStart || REGEX_BEFORE.has(text[previous]) || REGEX_KEYWORD.test(text.slice(Math.max(0, previous - 11), previous + 1));
