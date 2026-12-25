@@ -363,6 +363,74 @@ resource "aws_db_instance" "nested" {
   assert.deepEqual(byRule(result, RDS_RULE_ID), []);
 });
 
+const RDS_PUBLICLY_ACCESSIBLE_RULE_ID = 'terraform/rds-publicly-accessible';
+
+test('detects RDS instances that are publicly accessible', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_db_instance" "primary" {
+  publicly_accessible = true
+}
+resource aws_db_instance text { publicly_accessible = "true" }
+resource "aws_rds_cluster_instance" "aurora" {
+  publicly_accessible = true
+}
+`,
+  });
+
+  const findings = byRule(result, RDS_PUBLICLY_ACCESSIBLE_RULE_ID);
+
+  assert.equal(findings.length, 3);
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [[2, 3], [4, 33], [6, 3]]);
+  assert.equal(findings[0].severity, 'error');
+  assert.equal(findings[0].cwe, 'CWE-284');
+  assert.match(findings[0].message, /publicly_accessible/);
+});
+
+test('does not flag RDS instances with public access disabled', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_db_instance" "primary" {
+  publicly_accessible = false
+}
+resource "aws_db_instance" "defaulted" {
+  instance_class = "db.t3.micro"
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, RDS_PUBLICLY_ACCESSIBLE_RULE_ID), []);
+});
+
+test('ignores publicly_accessible in comments, strings, heredocs and unrelated resources', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_db_instance" "primary" {
+  # publicly_accessible = true
+  /* publicly_accessible = true */
+  description = "publicly_accessible = true"
+  policy = <<-EOT
+    publicly_accessible = true
+  EOT
+}
+resource "aws_ebs_volume" "volume" {
+  publicly_accessible = true
+}
+resource "aws_rds_cluster" "cluster" {
+  publicly_accessible = true
+}
+module "rds" {
+  publicly_accessible = true
+}
+data "aws_db_instance" "read" { publicly_accessible = true }
+resource "aws_db_instance" "variable" { publicly_accessible = var.public }
+resource "aws_db_instance" "nested" {
+  tags = { publicly_accessible = true }
+  x_publicly_accessible = true
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, RDS_PUBLICLY_ACCESSIBLE_RULE_ID), []);
+});
+
 const OPEN_SECURITY_GROUP_RULE_ID = 'terraform/open-security-group-ingress';
 
 test('flags public SSH, RDP, all-port and VPC ingress rules', async (t) => {

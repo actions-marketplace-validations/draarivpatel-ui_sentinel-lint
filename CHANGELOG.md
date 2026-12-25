@@ -6,6 +6,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
+- Added `terraform/rds-publicly-accessible`, which reports an RDS instance that sets `publicly_accessible = true`. Contributed by [@musaaak](https://github.com/musaaak) in [#186](https://github.com/draarivpatel-ui/sentinel-lint/pull/186).
 - Added `repo/python-ssl-unverified-context`, which reports Python code that turns off certificate checks with `ssl._create_unverified_context`. Contributed by [@musaaak](https://github.com/musaaak) in [#183](https://github.com/draarivpatel-ui/sentinel-lint/pull/183).
 - Added `repo/python-xml-etree-unsafe`, which reports Python code that reads XML with the standard library instead of `defusedxml`. Contributed by [@musaaak](https://github.com/musaaak) in [#182](https://github.com/draarivpatel-ui/sentinel-lint/pull/182).
 - Added `terraform/open-security-group-ingress`, which reports AWS security group rules that open SSH, RDP or all ports to the whole internet. Contributed by [@musaaak](https://github.com/musaaak) in [#181](https://github.com/draarivpatel-ui/sentinel-lint/pull/181).
