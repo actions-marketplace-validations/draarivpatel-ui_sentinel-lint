@@ -54,7 +54,9 @@ const SKIP_FILES = new Set(['.DS_Store', 'Thumbs.db']);
 // Names such as build or dist are ordinary folders below .github/actions.
 const GITHUB_SKIP_DIRS = new Set(['.git', 'node_modules']);
 // A build folder is often source that holds Dockerfiles, and often output. Only
-// its Dockerfiles are read, so bundles and copied manifests stay out.
+// its Dockerfiles are read, so bundles and copied manifests stay out. Folders in
+// it that are too deep or cannot be listed are left out without a diagnostic, or
+// ordinary output would make a scan incomplete.
 const DOCKERFILE_ONLY_DIR = 'build';
 // Read early as well, or a file limit would report a policy that exists as missing.
 const POLICY_FILE = /^(?:\.github\/|docs\/)?security\.md$/i;
@@ -253,6 +255,10 @@ export async function walkRepository(root, options = {}) {
     const { directory, depth, dockerfilesOnly } = stack.pop();
     const relativeDirectory = toPosix(path.relative(resolvedRoot, directory));
     if (depth > maxDepth) {
+      if (dockerfilesOnly) {
+        stats.ignoredSkipped += 1;
+        continue;
+      }
       notRead('depth-limit', `skipped deep directory ${relativeDirectory}`);
       continue;
     }
@@ -263,6 +269,10 @@ export async function walkRepository(root, options = {}) {
     try {
       entries = await fs.readdir(directory, { withFileTypes: true });
     } catch (error) {
+      if (dockerfilesOnly) {
+        stats.ignoredSkipped += 1;
+        continue;
+      }
       if (depth > 0 && vanished(error, relativeDirectory)) continue;
       notRead('unreadable-directory', `could not read directory ${relativeDirectory || '.'}: ${error.code ?? error.message}`);
       continue;
@@ -271,6 +281,11 @@ export async function walkRepository(root, options = {}) {
     entries.sort((left, right) => compareStrings(left.name, right.name));
     entryCount += entries.length;
     if (entryCount > MAX_ENTRIES) {
+      if (dockerfilesOnly) {
+        // Only build folders are left, because they come last.
+        stats.ignoredSkipped += 1 + stack.length;
+        break;
+      }
       stats.limitReached = true;
       notRead('entry-limit', `stopped listing after ${MAX_ENTRIES} directory entries`);
       break;
