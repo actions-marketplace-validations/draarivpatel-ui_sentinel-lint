@@ -19,7 +19,7 @@ import { isUtf8 } from 'node:buffer';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { matchesAnyGlob } from './globs.mjs';
-import { securitySurface } from './surfaces.mjs';
+import { isDockerfile, securitySurface } from './surfaces.mjs';
 
 export const DEFAULT_SKIP_DIRS = Object.freeze([
   '.git',
@@ -53,6 +53,11 @@ const SKIP_FILES = new Set(['.DS_Store', 'Thumbs.db']);
 
 // Names such as build or dist are ordinary folders below .github/actions.
 const GITHUB_SKIP_DIRS = new Set(['.git', 'node_modules']);
+// A build folder is often source that holds Dockerfiles, and often output. Only
+// its Dockerfiles are read, so bundles and copied manifests stay out. Folders in
+// it that are too deep or cannot be listed are left out without a diagnostic, or
+// ordinary output would make a scan incomplete.
+const DOCKERFILE_ONLY_DIR = 'build';
 // Read early as well, or a file limit would report a policy that exists as missing.
 const POLICY_FILE = /^(?:\.github\/|docs\/)?security\.md$/i;
 const MAX_ENTRIES = 1_000_000;
@@ -243,13 +248,17 @@ export async function walkRepository(root, options = {}) {
   if (resolvedRoot !== resolvedTarget) targetPrefix = `${toPosix(path.relative(resolvedRoot, resolvedTarget))}/`;
   const candidates = [];
   const links = [];
-  const stack = [{ directory: resolvedTarget, depth: 0 }];
+  const stack = [{ directory: resolvedTarget, depth: 0, dockerfilesOnly: false }];
   let entryCount = 0;
 
   while (stack.length > 0) {
-    const { directory, depth } = stack.pop();
+    const { directory, depth, dockerfilesOnly } = stack.pop();
     const relativeDirectory = toPosix(path.relative(resolvedRoot, directory));
     if (depth > maxDepth) {
+      if (dockerfilesOnly) {
+        stats.ignoredSkipped += 1;
+        continue;
+      }
       notRead('depth-limit', `skipped deep directory ${relativeDirectory}`);
       continue;
     }
@@ -260,6 +269,10 @@ export async function walkRepository(root, options = {}) {
     try {
       entries = await fs.readdir(directory, { withFileTypes: true });
     } catch (error) {
+      if (dockerfilesOnly) {
+        stats.ignoredSkipped += 1;
+        continue;
+      }
       if (depth > 0 && vanished(error, relativeDirectory)) continue;
       notRead('unreadable-directory', `could not read directory ${relativeDirectory || '.'}: ${error.code ?? error.message}`);
       continue;
@@ -268,6 +281,11 @@ export async function walkRepository(root, options = {}) {
     entries.sort((left, right) => compareStrings(left.name, right.name));
     entryCount += entries.length;
     if (entryCount > MAX_ENTRIES) {
+      if (dockerfilesOnly) {
+        // Only build folders are left, because they come last.
+        stats.ignoredSkipped += 1 + stack.length;
+        break;
+      }
       stats.limitReached = true;
       notRead('entry-limit', `stopped listing after ${MAX_ENTRIES} directory entries`);
       break;
@@ -283,6 +301,11 @@ export async function walkRepository(root, options = {}) {
         continue;
       }
 
+      if (dockerfilesOnly && !entry.isDirectory() && !isDockerfile(entry)) {
+        stats.ignoredSkipped += 1;
+        continue;
+      }
+
       if (entry.isSymbolicLink()) {
         stats.symlinkSkipped += 1;
         if (securitySurface(relative) !== null && isIncluded(relative)) links.push({ relative, absolute });
@@ -290,12 +313,16 @@ export async function walkRepository(root, options = {}) {
       }
 
       if (entry.isDirectory()) {
-        const skipped = belowGithub ? GITHUB_SKIP_DIRS.has(entry.name) || extraSkipDirs.has(entry.name) : skipDirs.has(entry.name);
+        const limited = !belowGithub && entry.name === DOCKERFILE_ONLY_DIR && !extraSkipDirs.has(entry.name);
+        const skipped = belowGithub ? GITHUB_SKIP_DIRS.has(entry.name) || extraSkipDirs.has(entry.name) : skipDirs.has(entry.name) && !limited;
         if (skipped || matches(relative, exclude) || matches(`${relative}/__probe__`, excludeBelow)) {
           stats.ignoredSkipped += 1;
           continue;
         }
-        stack.push({ directory: absolute, depth: depth + 1 });
+        const next = { directory: absolute, depth: depth + 1, dockerfilesOnly: dockerfilesOnly || limited };
+        // Build folders come last, so large output cannot use up the entry limit first.
+        if (limited && !dockerfilesOnly) stack.unshift(next);
+        else stack.push(next);
         continue;
       }
 
