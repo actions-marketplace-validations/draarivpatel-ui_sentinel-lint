@@ -1340,13 +1340,16 @@ database passwords (also inside a connection string) and PEM private key
 headers. A match with a word such as `example`, `placeholder` or `your_` within
 120 characters on the same line is skipped.
 
-A PEM private key header is skipped only when no key can follow it. That needs
-a closing quote, backtick, regular expression slash or ellipsis right after the
-header, no key-like text after it, and no `-----END` marker in the whole file.
-Key-like text is a run of at least 16 base64 characters that holds a digit or a
-plus sign. Runs are read across string quotes, backslash escapes and line
-breaks, so a key joined from strings or written as an array of lines is still
-reported.
+A PEM private key header is skipped only when nothing in the file looks like
+its key. All of this has to be true:
+
+- a closing quote, a backtick, a slash that ends a regular expression or `...`
+  comes right after the header
+- no key-like text comes after it, which is 16 or more base64 characters with a
+  digit or a plus sign among them, also when they are split over several
+  strings or lines
+- the file has no `-----END` marker and no run of 40 or more such characters,
+  before or after the header
 
 The patterns match synthetic formats only. No real credential is embedded in
 this repository or its tests.

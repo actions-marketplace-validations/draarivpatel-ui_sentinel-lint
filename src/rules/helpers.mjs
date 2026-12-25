@@ -348,6 +348,8 @@ const KEY_JOIN_GAP_RE = /^[ \t\r\n"'`,\\]+$/;
 const KEY_JOIN_MARK_RE = /["'`\\\n]/;
 const KEY_JOIN_MAX_GAP = 40;
 const KEY_MIN_LENGTH = 16;
+// One run this long can be a whole key body, also when it stands above the header.
+const KEY_BODY_LENGTH = 40;
 
 function isJoinGap(gap) {
   return KEY_JOIN_GAP_RE.test(gap) && KEY_JOIN_MARK_RE.test(gap);
@@ -358,11 +360,13 @@ function isKeyStream(length, keyLike) {
 }
 
 /**
- * Whether a text has an END marker, and the start offset of its last key-like
- * text, or -1. A stream is the key runs joined across join gaps, and counts
- * when it is at least 16 characters long and holds a digit or a plus sign.
+ * Whether a text has an END marker or a run as long as a key body, and the
+ * start offset of its last key-like text, or -1. A stream is the key runs
+ * joined across join gaps, and counts when it is at least 16 characters long
+ * and holds a digit or a plus sign.
  */
 function keyTailOf(text) {
+  let hasKeyPart = text.includes('-----END');
   let lastKey = -1;
   let start = -1;
   let end = -1;
@@ -379,22 +383,25 @@ function keyTailOf(text) {
       keyLike = false;
     }
     length += run.length;
-    keyLike ||= /[0-9]/.test(run) || (run.length > 1 && run.includes('+'));
+    const runIsKeyLike = /[0-9]/.test(run) || (run.length > 1 && run.includes('+'));
+    keyLike ||= runIsKeyLike;
+    hasKeyPart ||= runIsKeyLike && run.length >= KEY_BODY_LENGTH;
     end = runStart + run.length;
   }
   if (start !== -1 && isKeyStream(length, keyLike)) lastKey = start;
-  return { hasEnd: text.includes('-----END'), lastKey };
+  return { hasKeyPart, lastKey };
 }
 
 /**
  * A private key header that no key can follow. A closing quote, backtick,
  * regular expression slash or ellipsis comes right after it, no key-like text
- * comes after it, and the text has no END marker at all. Anything else, such as
- * a key joined from strings, stays a finding.
+ * comes after it, and the text has no END marker and no run as long as a key
+ * body anywhere. Anything else, such as a key joined from strings, stays a
+ * finding.
  */
 function isBareKeyHeader(text, end, tail) {
   const closed = HEADER_CLOSERS.has(text.charAt(end)) || text.startsWith('...', end);
-  return closed && !tail.hasEnd && tail.lastKey < end;
+  return closed && !tail.hasKeyPart && tail.lastKey < end;
 }
 
 /**
