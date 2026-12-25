@@ -325,12 +325,16 @@ const rdsPubliclyAccessible = defineRule({
 
 /** Only symmetric encryption keys outside a custom key store can rotate. A variable may be any of the others. */
 function kmsKeyCannotRotate(values) {
-  const spec = values.get('customer_master_key_spec');
-  if (spec !== undefined && spec.text !== 'SYMMETRIC_DEFAULT') return true;
-  const usage = values.get('key_usage');
-  if (usage !== undefined && usage.text !== 'ENCRYPT_DECRYPT') return true;
-  if (values.has('custom_key_store_id')) return true;
-  return false;
+  // Terraform reads null as a setting that is not there.
+  const isOther = (name, usual) => {
+    const setting = values.get(name);
+    return setting !== undefined && setting.word !== 'null' && setting.text !== usual;
+  };
+  return (
+    isOther('customer_master_key_spec', 'SYMMETRIC_DEFAULT') ||
+    isOther('key_usage', 'ENCRYPT_DECRYPT') ||
+    isOther('custom_key_store_id', '')
+  );
 }
 
 const kmsKeyRotationDisabled = defineRule({

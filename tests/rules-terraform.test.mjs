@@ -547,6 +547,24 @@ resource "aws_kms_key" "store_from_var" {
   assert.deepEqual(byRule(result, KMS_ROTATION_RULE_ID), []);
 });
 
+test('reads null as a KMS setting that is not there', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_kms_key" "plain" {
+  customer_master_key_spec = null
+  key_usage                = null
+  custom_key_store_id      = null
+  enable_key_rotation      = false
+}
+resource "aws_kms_key" "empty" {
+  custom_key_store_id = ""
+  enable_key_rotation = false
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, KMS_ROTATION_RULE_ID).map((finding) => finding.line), [5, 9]);
+});
+
 test('still flags symmetric ENCRYPT_DECRYPT KMS key with rotation disabled', async (t) => {
   const result = await scanTree(t, {
     'main.tf': `resource "aws_kms_key" "primary" {
