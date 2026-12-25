@@ -812,9 +812,11 @@ const MAX_CAP_ADD_FINDINGS = 100;
  * The mapping of every Compose service. Behind a YAML mistake, a loose mapping may be the rest of a service.
  */
 function composeServices(yaml) {
+  // Shared by the whole file, so that many `services` keys with one mapping stay cheap. Documents share no mappings.
+  const read = new Set();
   const services = yaml.documents
     .flatMap((root) => mapEntries(root, 'services'))
-    .flatMap((entry) => servicesIn(entry.value));
+    .flatMap((entry) => servicesIn(entry.value, read));
   return [...services, ...yaml.strays];
 }
 
@@ -822,12 +824,11 @@ function composeServices(yaml) {
  * The services of one `services:` mapping, with those it merges in through `<<`, also from a
  * list and from a merged mapping's own `<<`. As in Compose, a service written directly below
  * `services:` replaces a merged one of the same name, and the first mapping in a list wins.
- * Each mapping and list is read once, so one merged twice or into itself is not read again.
+ * `read` holds the mappings and lists that were read already, so one merged twice or into itself is not read again.
  */
-function servicesIn(node) {
+function servicesIn(node, read) {
   const services = [];
   const names = new Set();
-  const read = new Set();
   const root = resolveNode(node);
   const stack = root?.kind === 'map' ? [root] : [];
   while (stack.length > 0) {
@@ -862,30 +863,21 @@ function servicesIn(node) {
 /**
  * Memoized resolver returning the entries that `name` really has in a mapping:
  * its own, or else those of the first merged mapping that has one. Walks each
- * mapping at most once per file.
+ * mapping and each merge list at most once per file.
  */
 function createServiceKeyResolver(name) {
   const cache = new Map();
   const active = new Set();
 
-  function mergeTargets(map) {
-    const targets = [];
-    const seen = new Set();
-    const push = (node) => {
-      const target = resolveNode(node);
-      if (target === null || target.kind !== 'map' || seen.has(target)) return;
-      seen.add(target);
-      targets.push(target);
-    };
-    for (const merge of mapEntries(map, '<<')) {
-      const value = resolveNode(merge.value);
-      if (value === null) continue;
-      if (value.kind === 'map') push(value);
-      else if (value.kind === 'seq') {
-        for (const item of value.items) push(item);
-      }
+  /** What a mapping merges, or the items of a merge list. A list is a step of its own, so that one shared by many mappings is read once. */
+  function mergeTargets(node) {
+    const targets = new Set();
+    const nodes = node.kind === 'seq' ? node.items : mapEntries(node, '<<').map((merge) => merge.value);
+    for (const item of nodes) {
+      const target = resolveNode(item);
+      if (target?.kind === 'map' || (target?.kind === 'seq' && node.kind === 'map')) targets.add(target);
     }
-    return targets;
+    return [...targets];
   }
 
   return function resolve(node) {
@@ -898,7 +890,7 @@ function createServiceKeyResolver(name) {
     while (stack.length > 0) {
       const frame = stack[stack.length - 1];
       if (frame.targets === null) {
-        const own = mapEntries(frame.map, name);
+        const own = frame.map.kind === 'map' ? mapEntries(frame.map, name) : [];
         if (own.length > 0) {
           cache.set(frame.map, own);
           active.delete(frame.map);
@@ -955,8 +947,8 @@ const composeCapAddDangerous = defineRule({
     const seenLists = new Set();
     const seenItems = new Set();
 
-    for (const service of composeServices(yaml)) {
-      for (const entry of resolveCapAdd(service)) {
+    for (const entries of new Set(composeServices(yaml).map(resolveCapAdd))) {
+      for (const entry of entries) {
         const list = resolveNode(entry.value);
         if (list === null || list.kind !== 'seq' || seenLists.has(list)) continue;
         seenLists.add(list);
@@ -1007,8 +999,8 @@ const composePidIpcHost = defineRule({
     const found = new Map();
     for (const [key, message] of HOST_NAMESPACES) {
       const resolve = createServiceKeyResolver(key);
-      for (const service of services) {
-        for (const entry of resolve(service)) {
+      for (const entries of new Set(services.map(resolve))) {
+        for (const entry of entries) {
           const value = composeValue(entry.value);
           if (value.length < 10 && value.toLowerCase() === 'host') found.set(entry, message);
         }
@@ -1047,8 +1039,8 @@ const composeApparmorUnconfined = defineRule({
     const seenLists = new Set();
     const seenItems = new Set();
 
-    for (const service of composeServices(yaml)) {
-      for (const entry of resolveSecurityOpt(service)) {
+    for (const entries of new Set(composeServices(yaml).map(resolveSecurityOpt))) {
+      for (const entry of entries) {
         const value = resolveNode(entry.value);
         if (value === null || seenLists.has(value)) continue;
         seenLists.add(value);
@@ -1094,8 +1086,8 @@ const composeUserRoot = defineRule({
     const yaml = readYamlFile(ctx);
     const resolveUser = createServiceKeyResolver('user');
     const found = new Map();
-    for (const service of composeServices(yaml)) {
-      for (const entry of resolveUser(service)) {
+    for (const entries of new Set(composeServices(yaml).map(resolveUser))) {
+      for (const entry of entries) {
         const value = composeValue(entry.value);
         if (!isRootUserValue(value) && !isZero(scalarNode(entry.value))) continue;
         const shown = value.length > 40 ? `${value.slice(0, 40)}...` : value;
