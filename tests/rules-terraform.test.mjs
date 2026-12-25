@@ -768,3 +768,23 @@ test('stops after 100 open ingress rules in one file', async (t) => {
   assert.equal(byRule(result, OPEN_SECURITY_GROUP_RULE_ID).length, 100);
   assert.ok(result.diagnostics.some((entry) => entry.code === 'finding-limit'));
 });
+
+test('a literal at the start of an expression is not the assigned value', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': [
+      'resource "aws_s3_bucket" "logs" {',
+      '  acl = "public-read" /* compare */ == var.acl ? "private" : var.acl',
+      '}',
+      'resource "aws_db_instance" "db" {',
+      '  publicly_accessible = (true && var.expose)',
+      '  storage_encrypted = (false) == var.disable_encryption',
+      '}',
+      'resource "aws_db_instance" "other" {',
+      '  publicly_accessible = (true) # literal',
+      '}',
+    ].join('\r\n'),
+  });
+  assert.deepEqual(byRule(result, RULE_ID), []);
+  assert.deepEqual(byRule(result, 'terraform/unencrypted-rds-instance'), []);
+  assert.deepEqual(byRule(result, 'terraform/rds-publicly-accessible').map((f) => f.line), [9]);
+});

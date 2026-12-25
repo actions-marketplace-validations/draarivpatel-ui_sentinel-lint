@@ -67,6 +67,8 @@ function readAssignments(text, names, listNames = names) {
   let head = [];
   // The assignment whose value comes next.
   let pending = null;
+  let literal = null;
+  let parentheses = 0;
   // The list that is the value of an assignment: its plain strings as `items`, the string
   // that is an item when a comma or the end follows, and whether an item can start here.
   let list = null;
@@ -95,8 +97,10 @@ function readAssignments(text, names, listNames = names) {
       if (list !== null && open.length === 0) {
         list.item = list.fresh ? value : undefined;
         list.fresh = false;
-      } else if (pending !== null) pending.text = value;
-      else if (head.length > 0) head.push({ value });
+      } else if (pending !== null) {
+        pending.text = value;
+        literal = pending;
+      } else if (head.length > 0) head.push({ value });
       pending = null;
     }
   };
@@ -117,6 +121,20 @@ function readAssignments(text, names, listNames = names) {
       index = end === -1 ? text.length : end + 2;
       continue;
     }
+    // A literal can be the left operand of a comparison or calculation.
+    // Look past comments and closing parentheses before accepting it.
+    if (literal !== null) {
+      if (match[0] === ')' && parentheses > 0) {
+        parentheses -= 1;
+        continue;
+      }
+      if (match[0] === '\n' && parentheses > 0) continue;
+      if ('=!?<>+-*/%&|.['.includes(match[0][0])) {
+        literal.word = undefined;
+        literal.text = undefined;
+      }
+      literal = null;
+    }
     const dotted = afterDot;
     afterDot = match[0] === '.';
     if (match[0] === '"') {
@@ -124,7 +142,10 @@ function readAssignments(text, names, listNames = names) {
       continue;
     }
     // The value can stand in brackets.
-    if (match[0] === '(' && pending !== null) continue;
+    if (match[0] === '(' && pending !== null) {
+      parentheses += 1;
+      continue;
+    }
     if (match[0] === '[' && pending !== null && listNames.has(pending.name)) {
       pending.list = [];
       list = { items: pending.list, item: undefined, fresh: true, depth: 1 };
@@ -158,13 +179,17 @@ function readAssignments(text, names, listNames = names) {
       head.push({ value: word, offset: match.index });
       continue;
     }
-    if (word !== undefined && pending !== null) pending.word = (pending.word ?? '') + word;
+    if (word !== undefined && pending !== null) {
+      pending.word = (pending.word ?? '') + word;
+      literal = pending;
+    }
     pending = null;
 
     if (heredoc !== undefined) {
       index = heredocEnd(text, index + 1, heredoc);
     } else if (match[0] === '=' && head.length === 1 && open.length === 0 && names.has(head[0].value)) {
       pending = { name: head[0].value, text: undefined, word: undefined, list: undefined, block, offset: head[0].offset };
+      parentheses = 0;
       found.push(pending);
     } else if (match[0] === '{') {
       block = {
