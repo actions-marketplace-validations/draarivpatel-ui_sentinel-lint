@@ -1193,3 +1193,399 @@ test('container/compose-apparmor-unconfined reads the default of a Compose varia
   );
   assert.deepEqual(byRule(result, 'container/compose-apparmor-unconfined').map((entry) => entry.line), [5]);
 });
+
+test('container/compose-user-root flags explicit root and uid 0 forms', async (t) => {
+  for (const raw of ['root', 'ROOT', '0', '"0"', "'0:0'", '"0:1000"', 'root:root', 'root:1000']) {
+    const result = await composeScan(t, composeService([`    user: ${raw}`]), 'docker-compose.yaml');
+    const found = byRule(result, 'container/compose-user-root');
+    assert.equal(found.length, 1, raw);
+    assert.equal(found[0].line, 4, raw);
+    assert.equal(found[0].severity, 'error', raw);
+    assert.equal(found[0].cwe, 'CWE-250', raw);
+    assert.equal(found[0].docsUrl, 'docs/rules.md#containercompose-user-root', raw);
+    assert.match(found[0].message, /running the container process as root/, raw);
+  }
+});
+
+test('container/compose-user-root flags Compose variable defaults resolving to root', async (t) => {
+  for (const raw of ['${APP_USER:-root}', '"${APP_USER:-0:1000}"']) {
+    const result = await composeScan(t, composeService([`    user: ${raw}`]), 'compose.yml');
+    const found = byRule(result, 'container/compose-user-root');
+    assert.equal(found.length, 1, raw);
+    assert.equal(found[0].line, 4, raw);
+  }
+  for (const raw of ['${APP_USER:-1000}', '${APP_USER}']) {
+    const result = await composeScan(t, composeService([`    user: ${raw}`]), 'compose.yml');
+    assert.equal(byRule(result, 'container/compose-user-root').length, 0, raw);
+  }
+});
+
+test('container/compose-user-root ignores non-root users, root group only, comments and non-service blocks', async (t) => {
+  const result = await composeScan(
+    t,
+    [
+      'x-note:',
+      '  user: root',
+      'services:',
+      '  app:',
+      '    image: example/app:1.0.0',
+      '    # user: root',
+      '    user: "1000:1000"',
+      '    environment:',
+      '      user: root',
+      '  grp:',
+      '    image: example/app:1.0.0',
+      '    user: "1000:0"',
+      '  grpname:',
+      '    image: example/app:1.0.0',
+      '    user: "1000:root"',
+      '  named:',
+      '    image: example/app:1.0.0',
+      '    user: appuser',
+      '  rootless:',
+      '    image: example/app:1.0.0',
+      '    user: rootless',
+      '  uid01:',
+      '    image: example/app:1.0.0',
+      '    user: "01"',
+    ].join('\n'),
+  );
+  assert.equal(byRule(result, 'container/compose-user-root').length, 0);
+
+  const nonCompose = await scanTree(t, {
+    'config.yml': 'services:\n  app:\n    user: root\n',
+  });
+  assert.equal(byRule(nonCompose, 'container/compose-user-root').length, 0);
+});
+
+test('container/compose-user-root follows merge keys and aliases and deduplicates shared anchors', async (t) => {
+  const merged = await composeScan(
+    t,
+    [
+      'x-base: &base',
+      '  user: root',
+      'services:',
+      '  web:',
+      '    image: example/web:1.0.0',
+      '    <<: *base',
+      '  worker:',
+      '    image: example/worker:1.0.0',
+      '    <<: *base',
+    ].join('\n'),
+  );
+  const mergedFindings = byRule(merged, 'container/compose-user-root');
+  assert.equal(mergedFindings.length, 1);
+  assert.equal(mergedFindings[0].line, 2);
+
+  const aliased = await composeScan(
+    t,
+    ['x-service: &svc', '  image: example/app:1.0.0', '  user: "0:1000"', 'services:', '  app: *svc'].join('\n'),
+  );
+  const aliasFindings = byRule(aliased, 'container/compose-user-root');
+  assert.equal(aliasFindings.length, 1);
+  assert.equal(aliasFindings[0].line, 3);
+});
+
+test('container/compose-user-root honors a service or earlier merge overriding user root', async (t) => {
+  const overridden = await composeScan(
+    t,
+    [
+      'x-base: &base',
+      '  user: root',
+      'services:',
+      '  app:',
+      '    image: example/app:1.0.0',
+      '    <<: *base',
+      '    user: "1000:1000"',
+    ].join('\n'),
+  );
+  assert.equal(byRule(overridden, 'container/compose-user-root').length, 0);
+
+  const merged = (order) =>
+    composeScan(
+      t,
+      ['x-safe: &safe', '  user: appuser', 'x-root: &root', '  user: 0', 'services:', '  app:', `    <<: [${order}]`].join('\n'),
+    );
+  assert.equal(byRule(await merged('*safe, *root'), 'container/compose-user-root').length, 0);
+  assert.equal(byRule(await merged('*root, *safe'), 'container/compose-user-root').length, 1);
+});
+
+test('container/compose-user-root flags YAML numeric zero spellings and ignores quoted lookalikes', async (t) => {
+  for (const raw of ['0x0', '0o0', '0b0', '+0', '-0', '0.0', '0_0', '!!int "0x0"']) {
+    const result = await composeScan(t, composeService([`    user: ${raw}`]));
+    assert.equal(byRule(result, 'container/compose-user-root').length, 1, raw);
+  }
+  for (const raw of ['"0x0"', "'0o0'", '0x1', '0o1']) {
+    const result = await composeScan(t, composeService([`    user: ${raw}`]));
+    assert.equal(byRule(result, 'container/compose-user-root').length, 0, raw);
+  }
+});
+
+test('container/compose-user-root caps findings at 100 and reports finding-limit', async (t) => {
+  const services = Array.from({ length: 105 }, (_, i) => `  s${i}:\n    image: example/app:1.0.0\n    user: root`);
+  const result = await composeScan(t, ['services:', ...services].join('\n'));
+  const found = byRule(result, 'container/compose-user-root');
+  assert.equal(found.length, 100);
+  assert.ok(result.diagnostics.some((entry) => entry.code === 'finding-limit'));
+});
+
+const MERGED_SERVICE_RULES = [
+  'container/compose-pid-ipc-host',
+  'container/compose-apparmor-unconfined',
+  'container/compose-cap-add-dangerous',
+  'container/compose-user-root',
+];
+
+const UNSAFE_APP = [
+  '  app:',
+  '    image: alpine:3.20',
+  '    pid: host',
+  '    security_opt: [apparmor:unconfined]',
+  '    cap_add: [SYS_ADMIN]',
+  '    user: root',
+];
+
+test('compose rules read services merged directly below services', async (t) => {
+  const forms = {
+    single: ['x-base: &base', ...UNSAFE_APP, 'services:', '  <<: *base'],
+    list: ['x-other: &other', '  db:', '    image: postgres:17', 'x-base: &base', ...UNSAFE_APP, 'services:', '  <<: [*other, *base]'],
+    nested: ['x-base: &base', ...UNSAFE_APP, 'x-more: &more', '  <<: *base', 'services:', '  <<: *more'],
+  };
+  for (const [form, lines] of Object.entries(forms)) {
+    const result = await composeScan(t, lines.join('\n'));
+    for (const rule of MERGED_SERVICE_RULES) {
+      assert.equal(byRule(result, rule).length, 1, `${form} ${rule}`);
+    }
+  }
+});
+
+test('compose rules let a service below services replace a merged one, and the first merged one win', async (t) => {
+  const own = await composeScan(
+    t,
+    ['x-base: &base', ...UNSAFE_APP, 'services:', '  <<: *base', '  app:', '    image: alpine:3.20'].join('\n'),
+  );
+  const safeFirst = await composeScan(
+    t,
+    ['x-safe: &safe', '  app:', '    image: alpine:3.20', 'x-base: &base', ...UNSAFE_APP, 'services:', '  <<: [*safe, *base]'].join('\n'),
+  );
+  const unsafeFirst = await composeScan(
+    t,
+    ['x-safe: &safe', '  app:', '    image: alpine:3.20', 'x-base: &base', ...UNSAFE_APP, 'services:', '  <<: [*base, *safe]'].join('\n'),
+  );
+  for (const rule of MERGED_SERVICE_RULES) {
+    assert.equal(byRule(own, rule).length, 0, `own ${rule}`);
+    assert.equal(byRule(safeFirst, rule).length, 0, `safe first ${rule}`);
+    assert.equal(byRule(unsafeFirst, rule).length, 1, `unsafe first ${rule}`);
+  }
+});
+
+test('compose rules report a service merged twice once and stop at a mapping merged into itself', async (t) => {
+  const twice = await composeScan(
+    t,
+    ['x-base: &base', ...UNSAFE_APP, 'x-more: &more', '  <<: *base', 'services:', '  <<: [*base, *more, *base]'].join('\n'),
+  );
+  const loop = await composeScan(
+    t,
+    ['x-loop: &loop', ...UNSAFE_APP, '  <<: *loop', 'services:', '  <<: [*loop, *loop]'].join('\n'),
+  );
+  for (const rule of MERGED_SERVICE_RULES) {
+    assert.equal(byRule(twice, rule).length, 1, `twice ${rule}`);
+    assert.equal(byRule(loop, rule).length, 1, `loop ${rule}`);
+  }
+});
+
+test('compose rules read a very long merge list to its end, also when many mappings share it', async (t) => {
+  const other = ['x-other: &other', '  db:', '    image: postgres:17'];
+  const long = `[${'*other,'.repeat(100_000)}*base]`;
+  const forms = {
+    long: [...other, 'x-base: &base', ...UNSAFE_APP, 'services:', `  <<: ${long}`],
+    shared: [
+      ...other,
+      'x-base: &base',
+      ...UNSAFE_APP,
+      `x-list: &list [${'*other,'.repeat(50_000)}*base]`,
+      'services:',
+      `  <<: [${'{<<: *list},'.repeat(20_000)}*other]`,
+    ],
+  };
+  for (const [form, lines] of Object.entries(forms)) {
+    const start = performance.now();
+    const result = await composeScan(t, lines.join('\n'));
+    assert.deepEqual(result.diagnostics, [], form);
+    for (const rule of MERGED_SERVICE_RULES) assert.equal(byRule(result, rule).length, 1, `${form} ${rule}`);
+    assert.ok(performance.now() - start < 5000, form);
+  }
+});
+
+test('compose rules read both services when a name is twice below services', async (t) => {
+  const safe = ['  app:', '    image: alpine:3.20'];
+  for (const lines of [[...safe, ...UNSAFE_APP], [...UNSAFE_APP, ...safe]]) {
+    const result = await composeScan(t, ['services:', ...lines].join('\n'));
+    for (const rule of MERGED_SERVICE_RULES) assert.equal(byRule(result, rule).length, 1, rule);
+  }
+});
+
+test('compose rules stay fast when many services keys use the same mapping', async (t) => {
+  const count = 20_000;
+  const base = ['x-base: &base', ...UNSAFE_APP, ...Array.from({ length: count }, (_, index) => `  s${index}: {}`)];
+  for (const line of ['services: {<<: *base}', 'services: *base', '---\nservices: *base']) {
+    const start = performance.now();
+    const result = await composeScan(t, [...base, ...Array.from({ length: count }, () => line)].join('\n'));
+    assert.deepEqual(result.diagnostics, [], line);
+    for (const rule of MERGED_SERVICE_RULES) assert.equal(byRule(result, rule).length, 1, `${line} ${rule}`);
+    assert.ok(performance.now() - start < 5000, line);
+  }
+});
+
+test('compose rules read each document on its own', async (t) => {
+  const document = (own) => ['x-base: &base', ...UNSAFE_APP, 'services:', '  <<: *base', ...own];
+  const result = await composeScan(t, [...document(['  app:', '    image: alpine:3.20']), '---', ...document([])].join('\n'));
+  for (const rule of MERGED_SERVICE_RULES) assert.equal(byRule(result, rule).length, 1, rule);
+});
+
+test('compose rules stay fast when many mappings merge the same long list', async (t) => {
+  const lines = (last) => [
+    'x-other: &other',
+    '  image: postgres:17',
+    'x-base: &base',
+    '  user: root',
+    `x-list: &list [${'*other,'.repeat(50_000)}${last}]`,
+    'services:',
+    '  app:',
+    '    image: alpine:3.20',
+    `    <<: [${'{<<: *list},'.repeat(20_000)}*other]`,
+  ];
+  for (const [last, count] of [['*base', 1], ['*other', 0]]) {
+    const start = performance.now();
+    const result = await composeScan(t, lines(last).join('\n'));
+    assert.deepEqual(result.diagnostics, [], last);
+    assert.equal(byRule(result, 'container/compose-user-root').length, count, last);
+    assert.ok(performance.now() - start < 5000, last);
+  }
+});
+
+test('compose rules stay fast when many services use a mapping with a repeated key', async (t) => {
+  const count = 16_000;
+  const keys = [
+    ['container/compose-user-root', 'user: root', 100],
+    ['container/compose-pid-ipc-host', 'pid: host', count],
+    ['container/compose-cap-add-dangerous', 'cap_add: []', 0],
+    ['container/compose-apparmor-unconfined', 'security_opt: []', 0],
+  ];
+  for (const [rule, line, expected] of keys) {
+    const services = Array.from({ length: count }, (_, index) => `  s${index}: *base`);
+    const start = performance.now();
+    const result = await composeScan(t, ['x-base: &base', ...Array.from({ length: count }, () => `  ${line}`), 'services:', ...services].join('\n'));
+    assert.equal(byRule(result, rule).length, expected, rule);
+    assert.ok(!result.diagnostics.some((entry) => entry.code === 'rule-error'), rule);
+    assert.ok(performance.now() - start < 5000, rule);
+  }
+});
+
+const KEY_DOWNLOAD = "wget -qO- https://example.com/key.asc | gpg --dearmor > key.gpg && sh -c 'echo x > /a'";
+
+test('container/curl-pipe-shell allows a quoted variable that nothing runs', async (t) => {
+  for (const rest of ['echo done', 'echo "$HOME"', 'mkdir -p "${HOME}/.gnupg"', 'printf \'%s\' "key in $PWD"']) {
+    const result = await dockerScan(t, `FROM debian:12.5\nRUN ${KEY_DOWNLOAD} && ${rest}`);
+    assert.equal(byRule(result, 'container/curl-pipe-shell').length, 0, rest);
+  }
+});
+
+test('container/curl-pipe-shell keeps the finding when a variable can be run', async (t) => {
+  const rest = [
+    'sh -c "$SCRIPT"',
+    'sh "$FILE"',
+    '"$PROGRAM" key.gpg',
+    'ssh host "$COMMAND"',
+    'echo "$SCRIPT" | sh',
+    'echo "$(cat key.gpg)"',
+    'echo "`cat key.gpg`"',
+    'curl -o /usr/local/bin/mkdir https://example.com/m && mkdir /x',
+    'echo ok > echo && sh echo',
+    'cd "$DIR" && ./go',
+  ];
+  for (const command of rest) {
+    const result = await dockerScan(t, `FROM debian:12.5\nRUN ${KEY_DOWNLOAD} && ${command}`);
+    assert.equal(byRule(result, 'container/curl-pipe-shell').length, 1, command);
+  }
+});
+
+test('container/curl-pipe-shell reads here-strings, variables and standard input', async (t) => {
+  const url = 'https://example.com/i.sh';
+  const cases = {
+    'bash <<< "$(curl U)"': 1,
+    'bash<<<"$(curl U)"': 1,
+    'bash -s -- a <<< "$(wget -qO- U)"': 1,
+    'bash -euo pipefail <<< "$(curl U)"': 1,
+    'source /dev/stdin <<< "$(curl U)"': 1,
+    'x=$(curl U); eval "$x"': 1,
+    'x="$(curl U)"; eval "${x}"': 1,
+    'x=$(curl U); sh -c "$x"': 1,
+    'export x="$(curl U)" && bash <<< "$x"': 1,
+    'x="$(curl U)"; echo "$x" | sh': 1,
+    'echo "$(curl U)" | tee /i | sudo bash -s': 1,
+    'cat <<< "$(curl U)" | sh': 1,
+    'curl U | source /dev/stdin': 1,
+    'curl U | . /dev/stdin': 1,
+    'curl U | tee /i | . /dev/fd/0': 1,
+    'sh -c \'x=$(curl U); eval "$x"\'': 1,
+    'bash install.sh <<< "$(curl U)"': 0,
+    'grep a <<< "$(curl U)"': 0,
+    'echo \'$(curl U)\' | sh': 0,
+    'echo "$(curl U)" | grep sh': 0,
+    'x="$(curl U)" && echo "$x" | tr -d v > /v': 0,
+    'x="$(curl U)" && curl -L "https://example.com/$x.tgz" | tar xz': 0,
+    'x=$(curl U); eval "$y"': 0,
+    'eval "$x"; x=$(curl U)': 0,
+    'x=$(curl U) && eval "$(ssh-agent)"': 0,
+    'curl U | source ./env.sh': 0,
+    'curl U | source "/dev/stdin"': 1,
+    'curl U | source /dev/stdin"': 1,
+    'curl U | source /dev/stdin.': 1,
+    'curl U | source /dev/stdin2': 0,
+    'curl U | source /dev/stdin.d/x': 0,
+    'curl U | source /dev/stdin/x': 0,
+    '. \'/dev/fd/0\' <<< "$(curl U)"': 1,
+    'source "/dev/stdin" <<< "$(curl U)"': 1,
+    'x=$(curl U); x=safe & eval "$x"': 1,
+    'x=$(curl U); x=safe; eval "$x"': 1,
+    'x=$(curl U); x=safe | cat; eval "$x"': 1,
+    'x=$(curl U); y=$x; x=$y; eval "$x"': 1,
+    'bash -c \'x=$(curl U); [ -n "$x" ] ||\\\n x=safe; eval "$x"\'': 1,
+    'x=$(curl U); y="$x"; x="$y"; eval "$x"': 1,
+    'x=$(curl U); echo $(true; x=safe); eval "$x"': 1,
+    'x=$(curl U); echo `true; x=safe`; eval "$x"': 1,
+    'x=$(curl U); (true; x=safe); eval "$x"': 1,
+    'x=$(curl U); x=$(echo;echo "$x"); eval "$x"': 1,
+    'x=safe; x=$(curl U); eval "$x"': 1,
+    'x=1; x=$(curl U); x=2; x=$(curl U); eval "$x"': 1,
+    'x=$(curl U); x="$(echo "$x" | tr -d a)"; eval "$x"': 1,
+    'x=$(curl U); [ -n "$x" ] || x=default; eval "$x"': 1,
+    'x=$(curl U); if [ -z "$x" ]; then x=default; fi; eval "$x"': 1,
+    'x=$(curl U); if [ -z "$x" ]; then echo none; x=default; fi; eval "$x"': 1,
+    'x=$(curl U); x=safe make; eval "$x"': 1,
+  };
+  for (const [command, count] of Object.entries(cases)) {
+    const result = await dockerScan(t, `FROM debian:12.5\nRUN ${command.replaceAll('U', url)}\nUSER app`);
+    assert.equal(byRule(result, 'container/curl-pipe-shell').length, count, command);
+  }
+});
+
+test('container/curl-pipe-shell stays fast on many quoted downloads and variables', async (t) => {
+  const texts = [
+    `RUN echo "${'$(curl https://example.com/a) '.repeat(20000)}" | cat`,
+    `RUN x="$(curl https://example.com/a)"; echo ${'"$x" '.repeat(100000)} | cat`,
+    `RUN x="$(curl https://example.com/a)"; echo "${'$x '.repeat(200000)}`,
+    `RUN curl https://example.com/a ${'bash -s '.repeat(80000)}`,
+    `RUN curl https://example.com/a ${'a=$('.repeat(150000)}`,
+    `RUN curl https://example.com/a ${'| source '.repeat(80000)}`,
+    `RUN ${'x=$(curl a); x=1; eval "$x"; '.repeat(20000)}`,
+    `RUN x=$(curl a); ${'x="$x"; '.repeat(80000)} eval "$x"`,
+    `RUN x=$(curl a);${' '.repeat(400000)}y=1; eval "$x"`,
+  ];
+  for (const text of texts) {
+    const start = performance.now();
+    await dockerScan(t, `FROM debian:12.5\n${text}\nUSER app`);
+    assert.ok(performance.now() - start < 5000, text.slice(0, 60));
+  }
+});

@@ -1053,6 +1053,7 @@ test('actions/self-hosted-runner-on-pr reads what a job condition compares', asy
   for (const condition of [
     "github.event_name != 'pull_request'",
     "github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository",
+    "github.event_name == 'workflow_dispatch' || github.event.schedule == '0 18 * * 0'",
     '${{ !github.event.pull_request.head.repo.fork }}',
     'github.event.pull_request.head.repo.fork == false',
   ]) {
@@ -1062,6 +1063,8 @@ test('actions/self-hosted-runner-on-pr reads what a job condition compares', asy
     "github.event_name == 'pull_request'",
     "${{ github.event_name == 'pull_request' }}",
     "contains(github.event_name, 'pull')",
+    "github.event.schedule == ''",
+    "github.event.schedule != '0 18 * * 0'",
     'github.event.pull_request.head.repo.full_name != github.repository',
     "github.event_name == 'push' || github.actor == 'someone'",
     'github.event.pull_request.head.repo.fork',

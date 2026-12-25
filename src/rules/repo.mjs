@@ -15,6 +15,7 @@ import {
   placeholderContext,
   positionAt,
   reportFindingLimit,
+  splitAnyLines,
   tryParseJson,
 } from './helpers.mjs';
 import { collectMcpCredentials } from './mcp-credentials.mjs';
@@ -309,22 +310,90 @@ const dangerousEval = defineRule({
   },
 });
 
-// Match a single string or null at the start of the right-hand side, and the space behind it.
-const PLAIN_HTML_VALUE = /\s*(?:"(?:[^"\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*"|'(?:[^'\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*'|`(?:[^`\\$]|\\[\s\S]|\$(?!\{))*`|null)(\s*)/y;
+// One fixed string: a quoted string, or a template without interpolation.
+const PLAIN_HTML_STRING = /(?:"(?:[^"\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*"|'(?:[^'\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*'|`(?:[^`\\$]|\\[\s\S]|\$(?!\{))*`)/y;
 const EXPRESSION_CONTINUATION = /(?:[.([`?=!<>+*/%&|^:-]|(?:in|instanceof|as|satisfies)\b)/y;
 
+/**
+ * True when the whole right-hand side is fixed: fixed strings joined with
+ * "+", or a single fixed string or null, with brackets allowed around the
+ * value or around a joined piece. One variable among the pieces, or any
+ * other operator, keeps the finding. Null only counts on its own, never as
+ * a joined piece. The scan is iterative, so deep brackets cannot overflow
+ * the call stack.
+ */
 function isPlainHtmlAssignment(text, start) {
-  PLAIN_HTML_VALUE.lastIndex = start;
-  const match = PLAIN_HTML_VALUE.exec(text);
-  if (match === null) return false;
+  // One frame per open bracket, plus the top level. A frame remembers
+  // whether it joined pieces with "+" and whether its whole content so
+  // far is null, so "(null) + name" and '"a" + (null)' stay reported.
+  const stack = [{ joined: false, nullOnly: false, hasOperand: false }];
+  let expectOperand = true;
+  let operandNull = false;
+  let index = start;
 
-  const end = PLAIN_HTML_VALUE.lastIndex;
-  if (end === text.length || ';,)]}'.includes(text[end])) return true;
-  // A line break can terminate the assignment, unless the next token can
-  // extend the value, such as a binary operator or property access.
-  if (!/[\r\n\u2028\u2029]/.test(match[1])) return false;
-  EXPRESSION_CONTINUATION.lastIndex = end;
-  return !EXPRESSION_CONTINUATION.test(text);
+  while (true) {
+    let lineBreak = false;
+    while (index < text.length && /\s/.test(text[index])) {
+      if (/[\r\n\u2028\u2029]/.test(text[index])) lineBreak = true;
+      index += 1;
+    }
+    if (index >= text.length) return !expectOperand && stack.length === 1;
+
+    const frame = stack[stack.length - 1];
+    const char = text[index];
+
+    if (expectOperand) {
+      if (char === '(') {
+        stack.push({ joined: false, nullOnly: false, hasOperand: false });
+        index += 1;
+        continue;
+      }
+      PLAIN_HTML_STRING.lastIndex = index;
+      if (PLAIN_HTML_STRING.exec(text) !== null) {
+        frame.hasOperand = true;
+        operandNull = false;
+        expectOperand = false;
+        index = PLAIN_HTML_STRING.lastIndex;
+        continue;
+      }
+      if (text.startsWith('null', index) && !/[\w$]/.test(text[index + 4] ?? '')) {
+        if (frame.joined || frame.hasOperand) return false;
+        frame.hasOperand = true;
+        frame.nullOnly = true;
+        operandNull = true;
+        expectOperand = false;
+        index += 4;
+        continue;
+      }
+      return false;
+    }
+
+    if (char === ')') {
+      if (stack.length === 1) return true;
+      const closed = stack.pop();
+      const parent = stack[stack.length - 1];
+      if (closed.nullOnly && parent.joined) return false;
+      if (closed.nullOnly && !parent.hasOperand) parent.nullOnly = true;
+      parent.hasOperand = true;
+      operandNull = closed.nullOnly;
+      index += 1;
+      continue;
+    }
+    if (char === '+' && text[index + 1] !== '+' && text[index + 1] !== '=') {
+      if (operandNull || frame.nullOnly) return false;
+      frame.joined = true;
+      expectOperand = true;
+      index += 1;
+      continue;
+    }
+    if (stack.length > 1) return false;
+    if (';,]}'.includes(char)) return true;
+    // A line break can terminate the assignment, unless the next token can
+    // extend the value, such as a binary operator or property access.
+    if (!lineBreak) return false;
+    EXPRESSION_CONTINUATION.lastIndex = index;
+    return !EXPRESSION_CONTINUATION.test(text);
+  }
 }
 
 const dangerousHtmlSink = defineRule({
@@ -349,7 +418,7 @@ const dangerousHtmlSink = defineRule({
       masked = maskJsSource(source, { strings: true });
     }
 
-    const assignment = { name: 'innerHTML or outerHTML assignment', regex: /\.(?:inner|outer)HTML\s*=/g };
+    const assignment = { name: 'innerHTML or outerHTML assignment', regex: /\.(?:inner|outer)HTML\s*(?:\+|\?\?|\|\||&&)?=(?!=)/g };
     const sinks = [
       { name: 'dangerouslySetInnerHTML', regex: /\bdangerouslySetInnerHTML\b/g },
       assignment,
@@ -523,6 +592,10 @@ function isDotenvPlaceholder(rawValue) {
   if (/^\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$/.test(value)) {
     return true;
   }
+  // A masked value is only asterisks or only the letter x, as in "*****" or "xxxxxxxx".
+  if (/^(?:\*+|x+)$/i.test(value)) return true;
+  // A known key prefix followed by "..." is an example cut short, as in "sk-..." or "sb_publishable_...".
+  if (/^(?:sk-|sb_publishable_)\.\.\.$/.test(value)) return true;
   if (isObviousNonSecret(value)) return true;
 
   return false;
@@ -557,7 +630,7 @@ const committedDotenv = defineRule({
       const text = ctx.read(filePath);
       if (text === null) continue;
 
-      const lines = text.split(/\r?\n/);
+      const { lines, starts } = splitAnyLines(text);
 
       for (let index = 0; index < lines.length; index += 1) {
         const match = lines[index].match(
@@ -568,8 +641,7 @@ const committedDotenv = defineRule({
 
         findings.push({
           file: filePath,
-          line: index + 1,
-          column: 1,
+          ...positionAt(text, starts[index]),
           message:
             'Dotenv file contains a non-placeholder value that may expose sensitive configuration. Review the file before committing it.',
         });
@@ -608,6 +680,7 @@ const tlsRejectUnauthorizedFalse = defineRule({
   fix: 'Remove the override so TLS verification stays enabled. For internal or self-signed certificates, configure the trusted CA certificate via NODE_EXTRA_CA_CERTS or the ca TLS option instead.',
   appliesTo: [...JS_GLOBS, ...MARKUP_GLOBS],
   check(ctx) {
+    if (/\.test-d\.tsx?$/.test(ctx.file.name)) return [];
     const component = ctx.file.ext === '.vue' || ctx.file.ext === '.svelte';
     const noComments = component
       ? maskJsSource(maskHtmlComments(ctx.text))
@@ -1132,6 +1205,103 @@ const pythonHashlibWeakHash = defineRule({
   },
 });
 
+// Import-gated calls of the named functions, using the same masked import/call tokens as other
+// Python rules.
+function importedCalls(masked, moduleName, functions) {
+  const moduleNames = new Set();
+  const functionNames = new Set();
+  const calls = [];
+  for (const match of masked.matchAll(PYTHON_IMPORT_OR_CALL_RE)) {
+    const { module, bracket, names, modules, name, attribute } = match.groups;
+    if (name !== undefined) {
+      if (attribute === undefined || functions.includes(attribute)) {
+        calls.push({ index: match.index, name, attribute });
+      }
+      continue;
+    }
+    if (module !== undefined && module !== moduleName) continue;
+    const entries = (bracket ?? names ?? modules ?? '').replace(/\\\r?\n/g, ' ').split(',');
+    for (const entry of entries) {
+      const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+      if (!imported) continue;
+      const [, original, alias] = imported;
+      if (module === undefined) {
+        if (original === moduleName) moduleNames.add(alias ?? original);
+      } else {
+        moduleNames.add(moduleName);
+        if (original === '*') {
+          for (const name of functions) functionNames.add(name);
+        } else if (functions.includes(original)) {
+          functionNames.add(alias ?? original);
+        }
+      }
+    }
+  }
+  return calls
+    .filter(({ name, attribute }) =>
+      attribute === undefined ? functionNames.has(name) : moduleNames.has(name)
+    )
+    .map(({ index }) => index);
+}
+
+const pythonMarshalLoads = defineRule({
+  id: 'repo/python-marshal-loads',
+  title: 'Python marshal deserialization',
+  category: 'repo',
+  severity: 'error',
+  cwe: 'CWE-502',
+  docsUrl: DOCS + 'repopython-marshal-loads',
+  rationale:
+    'marshal.load and marshal.loads are unsafe for untrusted or maliciously crafted data and can crash the interpreter.',
+  fix: 'Use a data-only format such as JSON for untrusted input; only deserialize marshal data from trusted sources.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    const findings = [];
+    for (const start of importedCalls(maskPythonSource(ctx.text), 'marshal', ['load', 'loads'])) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, start);
+      findings.push({
+        line,
+        column,
+        message: 'marshal.load or marshal.loads deserializes data unsafely when input is untrusted. Use a data-only format such as JSON for untrusted input.',
+      });
+    }
+    return findings;
+  },
+});
+
+const pythonShelveOpen = defineRule({
+  id: 'repo/python-shelve-open',
+  title: 'Python shelve deserialization',
+  category: 'repo',
+  severity: 'warning',
+  cwe: 'CWE-502',
+  docsUrl: DOCS + 'repopython-shelve-open',
+  rationale:
+    'shelve stores its values with pickle. Reading a value from a database file that someone else prepared can run arbitrary code.',
+  fix: 'Use sqlite3 or a JSON file for data that can come from outside; only open shelve files that the program wrote itself.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    const findings = [];
+    for (const start of importedCalls(maskPythonSource(ctx.text), 'shelve', ['open'])) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, start);
+      findings.push({
+        line,
+        column,
+        message: 'shelve.open reads values with pickle, so an untrusted database file can run code. Use sqlite3 or JSON for untrusted data.',
+      });
+    }
+    return findings;
+  },
+});
+
 export const repoRules = Object.freeze([
   hardcodedToken,
   dangerousEval,
@@ -1142,6 +1312,8 @@ export const repoRules = Object.freeze([
   tlsRejectUnauthorizedFalse,
   pythonSubprocessShellTrue,
   pythonTempfileMktemp,
+  pythonMarshalLoads,
+  pythonShelveOpen,
   pythonFlaskDebugTrue,
   pythonHashlibWeakHash,
 ]);

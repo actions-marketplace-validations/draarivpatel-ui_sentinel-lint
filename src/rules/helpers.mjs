@@ -111,6 +111,25 @@ export function positionAt(text, offset) {
 }
 
 /**
+ * The lines of a text for a reader that also ends a line at a lone carriage
+ * return, as pip and the dotenv libraries do. `starts` has the offset of each
+ * line, because an editor and `positionAt` do not count such a line.
+ */
+export function splitAnyLines(text) {
+  const lines = [];
+  const starts = [];
+  let start = 0;
+  for (const found of text.matchAll(/\r\n?|\n/g)) {
+    lines.push(text.slice(start, found.index));
+    starts.push(start);
+    start = found.index + found[0].length;
+  }
+  lines.push(text.slice(start));
+  starts.push(start);
+  return { lines, starts };
+}
+
+/**
  * String items from an array node paired with their positions.
  */
 export function arrayStrings(arrayNode) {
@@ -248,6 +267,8 @@ export function safeEvidenceLabel(value, limit = 48, fallback = '(unnamed)') {
   return chars.length > limit ? `${chars.slice(0, limit).join('')}...` : text;
 }
 
+const PRIVATE_KEY_KIND = 'private key block';
+
 /**
  * Vendor token shapes. These are regexes over synthetic formats only; no real
  * credential is embedded anywhere in this package.
@@ -311,8 +332,8 @@ export const TOKEN_PATTERNS = Object.freeze([
     regex: /\bnpg_(?=[a-z0-9]*[A-Z])(?=[A-Z0-9]*[a-z])(?:(?=[A-Za-z]*[0-9])[A-Za-z0-9]{12}\b|(?<=:npg_)[A-Za-z]{12}(?=@))/g,
   },
   {
-    kind: 'private key block',
-    regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/g,
+    kind: PRIVATE_KEY_KIND,
+    regex: /-----BEGIN (?:(?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----/g,
   },
 ]);
 
@@ -335,17 +356,91 @@ export function placeholderContext(text, index, length) {
   return before.slice(before.lastIndexOf('\n') + 1) + after.split('\n', 1)[0];
 }
 
+// Text that can close a string, a template or a regular expression.
+const HEADER_CLOSERS = new Set(['"', "'", '`', '/']);
+// A run of key characters. Key text is base64, so a plus sign and "=" count too.
+const KEY_RUN_RE = /[A-Za-z0-9+/=]+/g;
+// Pieces of one key are joined by quotes, backslash escapes or line breaks, as
+// in "a" + "b", ["a", "b"] or "a\nb". Spaces alone join nothing, so prose
+// stays apart.
+const KEY_JOIN_GAP_RE = /^[ \t\r\n"'`,\\]+$/;
+const KEY_JOIN_MARK_RE = /["'`\\\n]/;
+const KEY_JOIN_MAX_GAP = 40;
+const KEY_MIN_LENGTH = 16;
+// One run this long can be a key body, also when it stands above the header. The
+// shortest private key, Ed25519, has 64 characters. A body that is cut into
+// shorter pieces above the header, without an END marker, is not noticed.
+const KEY_BODY_LENGTH = 40;
+
+function isJoinGap(gap) {
+  return KEY_JOIN_GAP_RE.test(gap) && KEY_JOIN_MARK_RE.test(gap);
+}
+
+function isKeyStream(length, keyLike) {
+  return keyLike && length >= KEY_MIN_LENGTH;
+}
+
 /**
- * Find all vendor token matches with positions, dropping overlaps.
+ * Whether a text has an END marker or a run as long as a key body, and the
+ * start offset of its last key-like text, or -1. A stream is the key runs
+ * joined across join gaps, and counts when it is at least 16 characters long
+ * and holds a digit or a plus sign.
+ */
+function keyTailOf(text) {
+  let hasKeyPart = text.includes('-----END');
+  let lastKey = -1;
+  let start = -1;
+  let end = -1;
+  let length = 0;
+  let keyLike = false;
+  for (const match of text.matchAll(KEY_RUN_RE)) {
+    const runStart = match.index;
+    const run = match[0];
+    const joined = start !== -1 && runStart - end <= KEY_JOIN_MAX_GAP && isJoinGap(text.slice(end, runStart));
+    if (!joined) {
+      if (start !== -1 && isKeyStream(length, keyLike)) lastKey = start;
+      start = runStart;
+      length = 0;
+      keyLike = false;
+    }
+    length += run.length;
+    const runIsKeyLike = /[0-9]/.test(run) || (run.length > 1 && run.includes('+'));
+    keyLike ||= runIsKeyLike;
+    hasKeyPart ||= runIsKeyLike && run.length >= KEY_BODY_LENGTH;
+    end = runStart + run.length;
+  }
+  if (start !== -1 && isKeyStream(length, keyLike)) lastKey = start;
+  return { hasKeyPart, lastKey };
+}
+
+/**
+ * A private key header that no key can follow. A closing quote, backtick,
+ * regular expression slash or ellipsis comes right after it, no key-like text
+ * comes after it, and the text has no END marker and no run as long as a key
+ * body anywhere. Anything else, such as a key joined from strings, stays a
+ * finding.
+ */
+function isBareKeyHeader(text, end, tail) {
+  const closed = HEADER_CLOSERS.has(text.charAt(end)) || text.startsWith('...', end);
+  return closed && !tail.hasKeyPart && tail.lastKey < end;
+}
+
+/**
+ * Find all vendor token matches with positions, dropping overlaps. A private
+ * key header that no key can follow is not a match; see isBareKeyHeader.
  * @returns {{kind: string, line: number, column: number, index: number}[]}
  */
 export function findTokenMatches(text) {
   const matches = [];
+  let tail = null;
   for (const { kind, regex } of TOKEN_PATTERNS) {
     regex.lastIndex = 0;
     let match = regex.exec(text);
     while (match !== null) {
-      matches.push({ kind, index: match.index, value: match[0] });
+      const end = match.index + match[0].length;
+      if (kind !== PRIVATE_KEY_KIND || !isBareKeyHeader(text, end, (tail ??= keyTailOf(text)))) {
+        matches.push({ kind, index: match.index, value: match[0] });
+      }
       if (match[0].length === 0) regex.lastIndex += 1;
       match = regex.exec(text);
     }

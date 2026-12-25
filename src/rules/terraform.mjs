@@ -1,71 +1,126 @@
 import { defineRule } from '../rule-api.mjs';
-import { reportFindingLimit } from './helpers.mjs';
+import { positionAt, reportFindingLimit } from './helpers.mjs';
 
 const DOCS = 'docs/rules.md#';
 
 const MAX_FINDINGS_PER_FILE = 100;
 const ACCESS_BLOCK = 'aws_s3_bucket_public_access_block';
 
+const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
+const EBS_NAMES = new Set(['encrypted']);
 const PUBLIC_ACL_VALUES = [
   'public-read',
   'public-read-write',
   'website',
 ];
 
-// The parts of a line that matter here, read from left to right. Strings and
-// comments come as one piece, so nothing inside them counts as code.
-const TOKEN_RE = new RegExp([
-  /resource\s+"(?<resource>[^"]*)"\s+"[^"]*"\s*\{/,
-  /(?<![\w.-])(?<name>acl|block_public_acls|encrypted)\s*=(?!=)\s*(?:"(?<text>[^"]*)"|(?<word>\w+))/,
-  /"(?:\\.|[^"\\])*"?/,
-  /<<-?(?<heredoc>\w+)/,
-  /(?<comment>\/\*)/,
-  /(?:#|\/\/).*/,
-  /(?<brace>[{}])/,
-].map((part) => part.source).join('|'), 'g');
+// The parts of Terraform code that matter here, read from left to right.
+const CODE_RE =
+  /(?<skip>[^\S\n]+|(?:#|\/\/)[^\n]*)|\/\*|<<-?(?<heredoc>[\p{L}_][\p{L}\p{N}_-]*)[^\n]*|(?<word>[\p{L}\p{N}_][\p{L}\p{N}_-]*)|[=!<>]=|=>|[^]/gu;
+// The parts of a string: escapes, the start of an interpolation, its end and the end of the line.
+const STRING_RE = /\\[^\n]|\$\$\{|%%\{|[$%]\{|"|\n/g;
 
-/** Read settings only outside comments, strings and heredoc bodies. */
-function readAssignments(lines) {
-  // A single token stream also accepts resource headers split across lines.
-  const source = lines.join('\n');
+/** Where the line stands that ends a heredoc, the one that holds only its name. Its text starts at `start`. */
+function heredocEnd(text, start, name) {
+  let from = start;
+  while (from < text.length) {
+    const newline = text.indexOf('\n', from);
+    const end = newline === -1 ? text.length : newline;
+    if (text.slice(from, end).trim() === name) return end;
+    from = end + 1;
+  }
+  return text.length;
+}
+
+/**
+ * The assignments `name = value` of a Terraform file for the wanted names, outside
+ * strings, comments and heredocs. Each has its value as `text` for a plain string
+ * or as `word`, and the `block` around it: `{ type, labels, parent }`. An object
+ * and every other pair of braces is a block with the type null.
+ */
+function readAssignments(text, names) {
   const found = [];
-  const blocks = [];
-  let cursor = 0;
-  let line = 1;
-  let lineStart = 0;
-  TOKEN_RE.lastIndex = 0;
+  // Strings, and the interpolations in them. An interpolation keeps what was read around it.
+  const open = [];
+  let block = null;
+  // The words of this line that can be the head of a block, such as `resource "type" "name"`.
+  let head = [];
+  // The assignment whose value comes next.
+  let pending = null;
+  let afterDot = false;
+  let index = 0;
 
-  for (;;) {
-    const match = TOKEN_RE.exec(source);
-    if (match === null) break;
-    for (; cursor < match.index; cursor += 1) {
-      if (source[cursor] === '\n') {
-        line += 1;
-        lineStart = cursor + 1;
-      }
+  const readString = (string) => {
+    STRING_RE.lastIndex = index;
+    const match = STRING_RE.exec(text);
+    index = match === null ? text.length : STRING_RE.lastIndex;
+    if (match === null) return;
+    if (match[0] === '${' || match[0] === '%{') {
+      string.plain = false;
+      open.push({ kind: 'interpolation', head, pending, block });
+      head = [];
+      pending = null;
+      block = null;
+    } else if (match[0] === '\n') {
+      // A string ends on its line, so this one is broken.
+      open.pop();
+      head = [];
+      pending = null;
+    } else if (match[0] === '"') {
+      open.pop();
+      const value = string.plain ? text.slice(string.start, match.index) : undefined;
+      if (pending !== null) pending.text = value;
+      else if (head.length > 0) head.push({ value });
+      pending = null;
     }
-    const { resource, name, text, word, brace, comment, heredoc } = match.groups;
-    if (resource !== undefined) blocks.push(resource);
-    else if (brace === '{') blocks.push(null);
-    else if (brace === '}') blocks.pop();
-    else if (comment !== undefined) {
-      const end = source.indexOf('*/', TOKEN_RE.lastIndex);
-      TOKEN_RE.lastIndex = end === -1 ? source.length : end + 2;
-    } else if (heredoc !== undefined) {
-      // Delimiters are identifiers, so this expression contains no user regex.
-      const end = new RegExp('^\\s*' + heredoc + '[ \\t]*$', 'gm');
-      end.lastIndex = source.indexOf('\n', TOKEN_RE.lastIndex);
-      if (end.lastIndex < 0) break;
-      const terminator = end.exec(source);
-      TOKEN_RE.lastIndex = terminator === null ? source.length : end.lastIndex;
-    } else if (name !== undefined) {
-      // A boolean prefix of a conditional or comparison is not a literal value.
-      const tail = source.slice(TOKEN_RE.lastIndex).match(/^[ \t]*(?:\/\*[^]*?\*\/[ \t]*)*/)[0];
-      const next = source[TOKEN_RE.lastIndex + tail.length];
-      const literal = next === undefined || next === '\n' || next === '\r'
-        || next === '}' || next === '#' || source.startsWith('//', TOKEN_RE.lastIndex + tail.length);
-      found.push({ name, text, word, literal, resource: blocks.at(-1), line, column: match.index - lineStart + 1 });
+  };
+
+  while (index < text.length) {
+    const top = open.at(-1);
+    if (top?.kind === 'string') {
+      readString(top);
+      continue;
     }
+    CODE_RE.lastIndex = index;
+    const match = CODE_RE.exec(text);
+    const { word, heredoc, skip } = match.groups;
+    index = CODE_RE.lastIndex;
+    if (skip !== undefined) continue;
+    if (match[0] === '/*') {
+      const end = text.indexOf('*/', index);
+      index = end === -1 ? text.length : end + 2;
+      continue;
+    }
+    const dotted = afterDot;
+    afterDot = match[0] === '.';
+    if (match[0] === '"') {
+      open.push({ kind: 'string', start: index, plain: true });
+      continue;
+    }
+    // The value can stand in brackets.
+    if (match[0] === '(' && pending !== null) continue;
+    if (word !== undefined && pending === null && !dotted) {
+      head.push({ value: word, offset: match.index });
+      continue;
+    }
+    if (word !== undefined && pending !== null) pending.word = word;
+    pending = null;
+
+    if (heredoc !== undefined) {
+      index = heredocEnd(text, index + 1, heredoc);
+    } else if (match[0] === '=' && head.length === 1 && open.length === 0 && names.has(head[0].value)) {
+      pending = { name: head[0].value, text: undefined, word: undefined, block, offset: head[0].offset };
+      found.push(pending);
+    } else if (match[0] === '{') {
+      block = { type: head[0]?.value ?? null, labels: head.slice(1).map((label) => label.value), parent: block };
+    } else if (match[0] === '}' && block !== null) {
+      block = block.parent;
+    } else if (match[0] === '}' && top !== undefined) {
+      open.pop();
+      ({ head, pending, block } = top);
+      continue;
+    }
+    head = [];
   }
   return found;
 }
@@ -84,11 +139,11 @@ const publicBucketAcl = defineRule({
   appliesTo: ['**/*.tf'],
   check(ctx) {
     const findings = [];
-    for (const { name, text, word, resource, line, column } of readAssignments(ctx.lines)) {
+    for (const { name, text, word, block, offset } of readAssignments(ctx.text, PUBLIC_ACL_NAMES)) {
       let message;
       if (name === 'acl' && PUBLIC_ACL_VALUES.includes(text)) {
         message = `S3 bucket ACL "${text}" grants public access. Remove the public ACL and keep the bucket private.`;
-      } else if (name === 'block_public_acls' && word === 'false' && resource === ACCESS_BLOCK) {
+      } else if (name === 'block_public_acls' && word === 'false' && block?.type === 'resource' && block.labels[0] === ACCESS_BLOCK) {
         message = 'S3 public access block disables blocking public ACLs. Set block_public_acls to true.';
       } else {
         continue;
@@ -97,7 +152,7 @@ const publicBucketAcl = defineRule({
         reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
         break;
       }
-      findings.push({ line, column, message });
+      findings.push({ ...positionAt(ctx.text, offset), message });
     }
     return findings;
   },
@@ -115,13 +170,17 @@ const unencryptedEbsVolume = defineRule({
   appliesTo: ['**/*.tf'],
   check(ctx) {
     const findings = [];
-    for (const { name, word, literal, resource, line, column } of readAssignments(ctx.lines)) {
-      if (name !== 'encrypted' || word !== 'false' || !literal || resource !== 'aws_ebs_volume') continue;
+    for (const { text, word, block, offset } of readAssignments(ctx.text, EBS_NAMES)) {
+      // Terraform reads the string "false" as the value false.
+      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_ebs_volume') continue;
       if (findings.length === MAX_FINDINGS_PER_FILE) {
         reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
         break;
       }
-      findings.push({ line, column, message: 'EBS volume sets encrypted = false, leaving data unencrypted at rest. Set encrypted = true.' });
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'EBS volume sets encrypted = false, leaving data unencrypted at rest. Set encrypted = true.',
+      });
     }
     return findings;
   },

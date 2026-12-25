@@ -9,7 +9,7 @@
 
 import { defineRule } from '../rule-api.mjs';
 import { analyzeShellTaint } from './expression-taint.mjs';
-import { describeExpression, findExpressions } from './expressions.mjs';
+import { describeExpression, findExpressions, isUntrustedObject, isUntrustedPath } from './expressions.mjs';
 import { collectShellUnits, scriptLines } from './run-script.mjs';
 import { mapEntries, resolveNode, scalarNode as yamlScalarNode, scalarOffset } from './yaml-reader.mjs';
 import { describeScript, posixShellScope, readWorkflow, reportWorkflowDiagnostics, sourcePositionAt } from './workflow-steps.mjs';
@@ -165,6 +165,64 @@ const githubScriptInjection = defineRule({
   },
 });
 
+const MAX_ENV_EVIDENCE_PATHS = 64;
+
+/**
+ * Inputs whose declared workflow type cannot carry shell text. This is kept
+ * narrow on purpose: booleans in repository workflows whose only triggers are
+ * workflow_dispatch or workflow_call, and numbers only in a pure workflow_call
+ * workflow. GitHub's "Workflow syntax for GitHub Actions" page says at
+ * on.workflow_dispatch.inputs that every non-boolean dispatch input, number
+ * included, is a string in the inputs context and that github.event.inputs is
+ * all strings. Its on.workflow_call.inputs section says that a caller input's
+ * data type must match the type in the called workflow, and the "Contexts
+ * reference" page says workflow_call inputs can be strings, numbers or
+ * Booleans. Choice is not treated as constrained because the public GitHub
+ * documentation does not state that every dispatch path rejects values outside
+ * its options.
+ */
+function constrainedWorkflowInputs(model, path) {
+  const safe = new Set();
+  if (!/(?:^|\/)\.github\/workflows\/[^/]+\.ya?ml$/i.test(path)) return safe;
+  const control = model.control;
+  const triggers = [...(control?.triggerNames ?? [])];
+  if (triggers.length === 0 || triggers.some((name) => name !== 'workflow_dispatch' && name !== 'workflow_call')) return safe;
+  const hasDispatch = triggers.includes('workflow_dispatch');
+  const names = new Set([...(control.dispatchInputs?.keys() ?? []), ...(control.callInputs?.keys() ?? [])]);
+  for (const name of names) {
+    let constrained = false;
+    let unsafe = false;
+    for (const trigger of triggers) {
+      const declarations = trigger === 'workflow_dispatch' ? control.dispatchInputs : control.callInputs;
+      if (!declarations.has(name)) continue;
+      const type = declarations.get(name);
+      if (type === 'boolean' || (type === 'number' && trigger === 'workflow_call' && !hasDispatch)) constrained = true;
+      else unsafe = true;
+    }
+    if (constrained && !unsafe) safe.add(name);
+  }
+  return safe;
+}
+
+function constrainedInputPath(path, constrained) {
+  // Only the typed `inputs` context is constrained. `github.event` is the
+  // triggering event payload. In a dispatch it is all strings, and in a
+  // reusable workflow it belongs to the caller, so neither is the typed input.
+  return path[0] === 'inputs' && path.length === 2 && constrained.has(path[1]);
+}
+
+/** True when every untrusted path behind an env value is one of the constrained inputs. */
+function envOnlyReadsConstrainedInputs(entry, constrained) {
+  const paths = entry?.paths;
+  if (!Array.isArray(paths) || paths.length === 0 || paths.length >= MAX_ENV_EVIDENCE_PATHS) return false;
+  return paths.every((path) => {
+    if (constrainedInputPath(path, constrained)) return true;
+    // A serialized object such as toJSON(github.event) is untrusted even when
+    // the object path itself is too short for isUntrustedPath.
+    return !isUntrustedPath(path) && !isUntrustedObject(path);
+  });
+}
+
 const expressionDataflow = defineRule({
   id: 'actions/expression-dataflow',
   title: 'Untrusted step env data is expanded unsafely in a shell script',
@@ -182,6 +240,7 @@ const expressionDataflow = defineRule({
     reportWorkflowDiagnostics(ctx, model);
     const findings = [];
     const analyzed = new Set();
+    const constrainedInputs = constrainedWorkflowInputs(model, ctx.path);
 
     for (const step of model.steps) {
       if (step.run === null || step.duplicateRun || step.duplicateEnv) continue;
@@ -192,7 +251,9 @@ const expressionDataflow = defineRule({
       const seenNames = new Set();
       for (const entry of step.env) {
         if (seenNames.has(entry.name)) continue;
-        if (!step.scope.get(entry.name.toLowerCase())?.untrusted) continue;
+        const scoped = step.scope.get(entry.name.toLowerCase());
+        if (!scoped?.untrusted) continue;
+        if (envOnlyReadsConstrainedInputs(scoped, constrainedInputs)) continue;
         seenNames.add(entry.name);
         tainted.push(entry);
       }
@@ -1242,7 +1303,7 @@ function findSelfHostedRunnerNodes(node) {
 
 /** A comparison that keeps pull requests, or at least those from forks, out of a job. */
 const STRANGER_GUARD_RE =
-  /github\.event_name\s*==\s*'(?!pull_request(?:_target)?')[^']*'|(?<!!\s?)github\.event\.pull_request\.head\.repo\.(?:full_name\s*==\s*github\.repository(?![\w.])|fork\s*==\s*false\b)|(?:^|[^=!<>])!\s*github\.event\.pull_request\.head\.repo\.fork\b(?!\s*[=!])|github\.repository\s*==\s*github\.event\.pull_request\.head\.repo\.full_name\b/i;
+  /github\.event_name\s*==\s*'(?!pull_request(?:_target)?')[^']*'|github\.event\.schedule\s*==\s*'[^']+'|(?<!!\s?)github\.event\.pull_request\.head\.repo\.(?:full_name\s*==\s*github\.repository(?![\w.])|fork\s*==\s*false\b)|(?:^|[^=!<>])!\s*github\.event\.pull_request\.head\.repo\.fork\b(?!\s*[=!])|github\.repository\s*==\s*github\.event\.pull_request\.head\.repo\.full_name\b/i;
 
 /**
  * True when every way through the job's own `if` keeps strangers out for each of the triggers.

@@ -5,7 +5,7 @@
  * them could not be read. The list follows the matchers of the built in rules.
  */
 
-const AGENT_NAMES = new Set(['.cursorrules', 'claude.md', 'agents.md', 'skill.md']);
+const AGENT_NAMES = new Set(['.cursorrules', 'claude.md', 'agents.md', 'skill.md', 't3.json']);
 const MCP_NAMES = new Set(['mcp.json', '.mcp.json', 'claude_desktop_config.json', 'mcp-config.json', 'mcp_servers.json']);
 
 /** Extensions that make a lower case dockerfile.* name source code, not a Dockerfile. */

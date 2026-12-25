@@ -15,6 +15,7 @@ import { kubernetesRules } from './kubernetes.mjs';
 import { mcpRules } from './mcp.mjs';
 import { repoRules } from './repo.mjs';
 import { supplyChainRules } from './supply-chain.mjs';
+import { t3CodeRules } from './t3-code.mjs';
 import { terraformRules } from './terraform.mjs';
 
 export const BUILTIN_RULES = Object.freeze([
@@ -29,6 +30,7 @@ export const BUILTIN_RULES = Object.freeze([
   ...mcpRules,
   ...repoRules,
   ...supplyChainRules,
+  ...t3CodeRules,
   ...terraformRules,
 ]);
 export const RULE_COUNT = BUILTIN_RULES.length;

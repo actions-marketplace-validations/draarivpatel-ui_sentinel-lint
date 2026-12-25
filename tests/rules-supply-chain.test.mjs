@@ -502,3 +502,14 @@ test('pip options are found behind escapes, several backslashes and a section he
   });
   assert.deepEqual(byRule(result, PIP_RULE).map(({ file, line }) => [file, line]), [['pip.conf', 2], ['requirements-escape.txt', 1], ['requirements-lines.txt', 2]]);
 });
+
+test('pip rules read lines that end with a lone carriage return', async (t) => {
+  const result = await scanTree(t, {
+    'requirements.txt': '# comment\r--trusted-host packages.example.test\rflask==3.0.0\n  --index-url http://packages.example.test/simple\n',
+    'pip.conf': '[global]\rextra-index-url = https://packages.example.test/simple\r',
+  });
+  const places = (id) => byRule(result, id).map(({ file, line, column }) => [file, line, column]);
+  assert.deepEqual(places('supply-chain/pip-trusted-host'), [['requirements.txt', 1, 11]]);
+  assert.deepEqual(places('supply-chain/pip-http-index-url'), [['requirements.txt', 2, 3]]);
+  assert.deepEqual(places('supply-chain/pip-extra-index-url'), [['pip.conf', 1, 10]]);
+});

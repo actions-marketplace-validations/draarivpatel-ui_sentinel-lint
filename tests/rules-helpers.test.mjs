@@ -166,6 +166,30 @@ test('findTokenMatches detects private key blocks', () => {
   assert.equal(matches[0].kind, 'private key block');
 });
 
+// Built from parts so that this file holds no whole header for the self-scan.
+const PEM_HEADER = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+
+test('findTokenMatches skips a private key header that no key can follow', () => {
+  assert.deepEqual(findTokenMatches(`The file must start with \`${PEM_HEADER}\`.`), []);
+  assert.deepEqual(findTokenMatches(`export const isPem = (text) => /^${PEM_HEADER}/.test(text);`), []);
+});
+
+test('findTokenMatches keeps a private key header when a key can follow it', () => {
+  const body = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7';
+  assert.equal(findTokenMatches(`"${PEM_HEADER}" + "\\n${body}";`).length, 1);
+  assert.equal(findTokenMatches(`'${PEM_HEADER}'\n${body}\n`).length, 1);
+  assert.equal(findTokenMatches(`'${PEM_HEADER}'\n-----END PRIVATE KEY-----\n`).length, 1);
+});
+
+test('findTokenMatches stays linear on a text with many private key headers', () => {
+  const header = `const a = "${PEM_HEADER}";\n`;
+  const start = performance.now();
+  assert.deepEqual(findTokenMatches(header.repeat(60000)), []);
+  const withBody = `${header.repeat(60000)}const k = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7";\n`;
+  assert.equal(findTokenMatches(withBody).length, 60000);
+  assert.ok(performance.now() - start < 5000);
+});
+
 test('findTokenMatches returns nothing for ordinary text', () => {
   assert.deepEqual(findTokenMatches('const model = "gpt-4o-mini";'), []);
 });

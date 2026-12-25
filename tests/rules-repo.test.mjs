@@ -105,6 +105,42 @@ test('repo/hardcoded-token leaves MCP manifests to the mcp rules', async (t) => 
   assert.equal(byRule(result, 'mcp/plaintext-secret').length, 1);
 });
 
+// Built from parts so that this file holds no whole header for the self-scan.
+const PEM_HEADER = ['-----BEGIN', 'PRIVATE KEY-----'].join(' ');
+const PEM_BODY = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKjMzEfYyjiWA4R4M2bS1GB4t7NXp98C3SC6';
+
+test('repo/hardcoded-token leaves a private key header that no key can follow clean', async (t) => {
+  const result = await scanTree(t, {
+    'docs/keys.md': `The file must start with \`${PEM_HEADER}\`.\n`,
+    'src/check.js': `export const isPem = (text) => /^${PEM_HEADER}/.test(text);\n`,
+  });
+  assert.deepEqual(byRule(result, 'repo/hardcoded-token'), []);
+});
+
+test('repo/hardcoded-token still reports a private key header that a key can follow', async (t) => {
+  const cases = {
+    'joined.js': `const key = "${PEM_HEADER}" +\n  "\\n${PEM_BODY}";\n`,
+    'template.js': `const key = \`${PEM_HEADER}\` + \`\\n${PEM_BODY}\`;\n`,
+    'lines.js': `const lines = [\n  "${PEM_HEADER}",\n  "${PEM_BODY}",\n];\n`,
+    'escaped.js': `const key = "${PEM_HEADER}\\n${PEM_BODY}";\n`,
+    'single.js': `const key = '${PEM_HEADER}\\n${PEM_BODY}';\n`,
+    'block.yaml': `key: |\n  ${PEM_HEADER}\n  ${PEM_BODY}\n`,
+    'encrypted.pem': `${['-----BEGIN', 'RSA', 'PRIVATE KEY-----'].join(' ')}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF\n\n${PEM_BODY}\n`,
+    'pieces.js': `const parts = ["${PEM_HEADER}", "MI", "IE", "vQ", "IB", "AD", "AN", "Bg", "kq", "hk", "iG", "9w", "0B"];\n`,
+    'later.js': `const doc = "${PEM_HEADER}";\nconst body = "${PEM_BODY}";\n`,
+    'end.js': `const pem = '${PEM_HEADER}';\nconst end = '-----END PRIVATE KEY-----';\n`,
+    'above.js': `const end = '-----END PRIVATE KEY-----';\nconst body = '${PEM_BODY}';\nconst pem = '${PEM_HEADER}' + body + end;\n`,
+    'above-without-end.js': `const body = '${PEM_BODY.slice(0, 52)}';\nconst pem = '${PEM_HEADER}' + '\\n' + body;\n`,
+    'ellipsis.md': `${PEM_HEADER}...${PEM_BODY}\n`,
+  };
+  for (const [name, text] of Object.entries(cases)) {
+    const result = await scanTree(t, { [name]: text });
+    const findings = byRule(result, 'repo/hardcoded-token');
+    assert.equal(findings.length, 1, name);
+    assert.match(findings[0].message, /private key block/, name);
+  }
+});
+
 test('repo/dangerous-eval flags eval', async (t) => {
   const result = await scanTree(t, { 'src/app.js': 'const value = eval(input);\n' });
   const findings = byRule(result, 'repo/dangerous-eval');
@@ -156,6 +192,69 @@ test('repo/dangerous-html-sink ignores complete string and null HTML assignments
     'src/index.html': '<script>node.innerHTML = "Ready";</script>\n',
   });
   assert.deepEqual(byRule(result, 'repo/dangerous-html-sink'), []);
+});
+
+test('repo/dangerous-html-sink ignores joined fixed strings and bracketed fixed values', async (t) => {
+  const result = await scanTree(t, {
+    'src/app.js': [
+      'el.innerHTML = "a" + "b";',
+      'el.outerHTML = (null);',
+      'node.innerHTML = ("<b>Ready</b>");',
+      "node.innerHTML = (\"a\" + 'b' + `c`);",
+      'node.innerHTML = "a" + ("b");',
+      'node.innerHTML = "a" +',
+      '  "b";',
+      'node.innerHTML = "a"',
+      '  + "b";',
+      'node.innerHTML = ((null));',
+      'node.innerHTML = "a" + "b"',
+      'done();',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/dangerous-html-sink'), []);
+});
+
+test('repo/dangerous-html-sink still flags a variable among joined fixed strings', async (t) => {
+  const result = await scanTree(t, {
+    'src/app.js': [
+      'node.innerHTML = "<b>" + name + "</b>";',
+      'node.innerHTML = "a" + name;',
+      'node.innerHTML = (name);',
+      'node.innerHTML = ("a" + name);',
+      'node.innerHTML = "a" + `hi ${name}`;',
+      'node.innerHTML = "a" + "b"',
+      '  + name;',
+    ].join('\n'),
+  });
+  const findings = byRule(result, 'repo/dangerous-html-sink');
+  assert.deepEqual(findings.map(({ line }) => line), [1, 2, 3, 4, 5, 6]);
+});
+
+test('repo/dangerous-html-sink keeps the finding when brackets or pieces are not fixed', async (t) => {
+  for (const value of [
+    '("a", b)', '"a" + (b)', '("a").concat(b)', '"a" + "b" + f()', '"a" + ("b", c)', '("a") ? b : c',
+    '(null) || b', '(null) + b', '"a" +\n  b', '("a"\n  + b)', '"a" + "b".concat(c)', '("a" + "b")[c]', '"a" + (', '"a" +',
+  ]) {
+    const result = await scanTree(t, { 'src/app.js': `node.innerHTML = ${value};\n` });
+    assert.equal(byRule(result, 'repo/dangerous-html-sink').length, 1, value);
+  }
+  const quiet = 'node.innerHTML += "a" + "b";\nnode.innerHTML = "a" /* one */ + /* two */ "b";\nnode.innerHTML = "a" + // one\n  "b";\n';
+  assert.deepEqual(byRule(await scanTree(t, { 'src/app.js': quiet }), 'repo/dangerous-html-sink'), []);
+});
+
+test('repo/dangerous-html-sink stays fast on long joined and deeply bracketed values', async (t) => {
+  for (const [value, count] of [
+    [`"a"${' + "a"'.repeat(150000)}`, 0],
+    [`${'('.repeat(300000)}"a"${')'.repeat(300000)}`, 0],
+    ['('.repeat(600000), 1],
+    [`"a"${' + ("a"'.repeat(80000)}`, 1],
+    [`"a";${'n.innerHTML = "a" + ("b") + '.repeat(30000)}c`, 30000],
+  ]) {
+    const start = performance.now();
+    const result = await scanTree(t, { 'src/app.js': `node.innerHTML = ${value};\n` });
+    assert.equal(byRule(result, 'repo/dangerous-html-sink').length > 0, count > 0, value.slice(0, 40));
+    assert.ok(performance.now() - start < 5000, value.slice(0, 40));
+  }
 });
 
 test('repo/dangerous-html-sink still flags literals within larger expressions', async (t) => {
@@ -572,6 +671,40 @@ test('repo/committed-dotenv accepts placeholders with short numbers and plain lo
   assert.equal(byRule(result, 'repo/committed-dotenv').length, 0);
 });
 
+test('repo/committed-dotenv ignores masked values and examples cut short after a key prefix', async (t) => {
+  const result = await scanTree(t, {
+    '.env.example': [
+      'API_KEY=sk-...',
+      'PASSWORD=*****',
+      'TOKEN=xxxxxxxx',
+      'UPPER=XXXXXXXX',
+      'PUBLISHABLE_KEY=sb_publishable_...',
+      'QUOTED_KEY="sk-..."',
+      'MASKED="**********"',
+      'COMMENTED=sk-... # example',
+    ].join('\n') + '\n',
+  });
+
+  assert.equal(byRule(result, 'repo/committed-dotenv').length, 0);
+});
+
+test('repo/committed-dotenv still reports near misses of masked and cut short values', async (t) => {
+  for (const value of [
+    'sk-abc123...',
+    'sk-...abc123',
+    'sb_publishable_...abcdef1234567890',
+    'sb_publishable_Q7mK2vP9xR4tB8nW3zL6aH5c',
+    'sb_publishable_xxxxK3m9pQ7rT2wZ8vB5nY1',
+    'xxxxxxxx9fK2mQ7rT4wZ8vB5',
+    '********mX4kP9qL2',
+    'XXXXXXXX9',
+    'hunter2...',
+  ]) {
+    const result = await scanTree(t, { '.env': `API_KEY=${value}\n` });
+    assert.equal(byRule(result, 'repo/committed-dotenv').length, 1, value);
+  }
+});
+
 test('repo/tls-reject-unauthorized-false flags NODE_TLS_REJECT_UNAUTHORIZED set to 0', async (t) => {
   for (const source of [
     "process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';\n",
@@ -670,6 +803,16 @@ test('repo/tls-reject-unauthorized-false ignores safe values, comparisons, terna
     ].join('\n') + '\n',
   });
   assert.equal(byRule(result, 'repo/tls-reject-unauthorized-false').length, 0);
+});
+
+test('repo/tls-reject-unauthorized-false ignores compile-only type tests', async (t) => {
+  const result = await scanTree(t, {
+    'src/client.test-d.ts': 'expectAssignable<Client>(new Client("", { connect: { rejectUnauthorized: false } }));\n',
+    'src/client.ts': 'const agent = { rejectUnauthorized: false };\n',
+  });
+  const findings = byRule(result, 'repo/tls-reject-unauthorized-false');
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].file, 'src/client.ts');
 });
 
 test('repo/tls-reject-unauthorized-false ignores types, prose in templates and longer expressions', async (t) => {
@@ -1038,4 +1181,148 @@ test('repo/python-hashlib-weak-hash caps findings and stays fast on broken files
   });
   assert.ok(byRule(broken, HASHLIB_RULE).length <= 50);
   assert.ok(performance.now() - start < 5000);
+});
+
+const MARSHAL_RULE = 'repo/python-marshal-loads';
+
+test('repo/python-marshal-loads flags imported module and direct calls', async (t) => {
+  const result = await scanTree(t, {
+    'module.py': 'import marshal\nmarshal.loads(raw)\nif True:\n  marshal.load(stream)\n',
+    'alias.py': 'import json, marshal as m\nm.loads(raw)\n',
+    'direct.py': 'from marshal import (\n  load, loads as decode,\n)\nload(stream)\ndecode(raw)\n',
+    'star.py': 'from marshal import *\nloads(raw)\n',
+    'gate.py': 'from marshal import dumps\nmarshal.loads(raw)\n',
+  });
+  const findings = byRule(result, MARSHAL_RULE);
+  assert.equal(findings.length, 7);
+  const moduleFindings = findings.filter((finding) => finding.file === 'module.py');
+  assert.deepEqual(moduleFindings.map(({ line, column }) => [line, column]), [[2, 1], [4, 3]]);
+  assert.match(findings[0].message, /untrusted/);
+});
+
+test('repo/python-marshal-loads ignores clean inputs and near misses', async (t) => {
+  const result = await scanTree(t, {
+    'clean.py': [
+      'import marshal', 'import json', 'json.loads(data)', 'marshal.dumps(obj)',
+      'obj.load(stream)', 'obj.loads(raw)', 'wrapper.marshal.loads(raw)',
+      '# marshal.loads(raw)', 'example = "marshal.loads(raw)"',
+      'doc = """marshal.load(stream)"""', 'def loads(raw): pass', 'loads(raw)',
+    ].join('\n'),
+    'unimported.py': 'marshal.loads(raw)\n',
+    'text.py': '# import marshal\nexample = "import marshal"\nmarshal.loads(raw)\n',
+    'other.py': 'from json import loads\nloads(raw)\n',
+    'relative.py': 'from .marshal import loads\nloads(raw)\n',
+    'alias.py': 'import marshal as m\nmarshal.loads(raw)\n',
+    'other.txt': 'import marshal\nmarshal.loads(raw)\n',
+  });
+  assert.equal(byRule(result, MARSHAL_RULE).length, 0);
+});
+
+const SHELVE_RULE = 'repo/python-shelve-open';
+
+test('repo/python-shelve-open flags imported module and direct calls', async (t) => {
+  const result = await scanTree(t, {
+    'module.py': 'import shelve\ndb = shelve.open(path)\nwith shelve.open("cache", flag="r") as cache:\n  pass\n',
+    'alias.py': 'import json, shelve as s\ns.open(path)\n',
+    'direct.py': 'from shelve import open\nopen(path)\n',
+    'renamed.py': 'from shelve import (\n  open as open_shelf,\n)\nopen_shelf(path)\n',
+    'star.py': 'from shelve import *\nopen(path)\n',
+  });
+  const findings = byRule(result, SHELVE_RULE);
+  assert.equal(findings.length, 6);
+  const moduleFindings = findings.filter((finding) => finding.file === 'module.py');
+  assert.deepEqual(moduleFindings.map(({ line, column }) => [line, column]), [[2, 6], [3, 6]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.match(findings[0].message, /pickle/);
+});
+
+test('repo/python-shelve-open ignores clean inputs and near misses', async (t) => {
+  const result = await scanTree(t, {
+    'clean.py': [
+      'import shelve', 'import gzip', 'open("data.txt")', 'gzip.open(path)', 'path.open()',
+      'self.shelve.open(path)', 'shelve.Shelf({})', '# shelve.open(path)',
+      'example = "shelve.open(path)"', 'doc = """shelve.open(path)"""',
+    ].join('\n'),
+    'local.py': 'def open(path): pass\nopen("data.txt")\n',
+    'unimported.py': 'shelve.open(path)\n',
+    'other.py': 'from gzip import open\nopen(path)\n',
+    'relative.py': 'from .shelve import open\nopen(path)\n',
+    'alias.py': 'import shelve as s\nshelve.open(path)\n',
+    'other.txt': 'import shelve\nshelve.open(path)\n',
+  });
+  assert.equal(byRule(result, SHELVE_RULE).length, 0);
+});
+
+test('repo/python-shelve-open caps findings and handles unfinished calls', async (t) => {
+  const result = await scanTree(t, {
+    'many.py': 'import shelve\n' + 'shelve.open(path)\n'.repeat(1100),
+    'broken.py': 'import shelve\nshelve.open(\n',
+  });
+  const findings = byRule(result, SHELVE_RULE);
+  assert.equal(findings.filter((finding) => finding.file === 'many.py').length, 50);
+  assert.equal(findings.filter((finding) => finding.file === 'broken.py').length, 1);
+});
+
+test('repo/python-marshal-loads caps findings and handles unfinished calls', async (t) => {
+  const result = await scanTree(t, {
+    'many.py': 'import marshal\n' + 'marshal.loads(raw)\n'.repeat(1100),
+    'broken.py': 'import marshal\nmarshal.load(\n',
+  });
+  const findings = byRule(result, MARSHAL_RULE);
+  assert.equal(findings.filter((finding) => finding.file === 'many.py').length, 50);
+  assert.equal(findings.filter((finding) => finding.file === 'broken.py').length, 1);
+});
+
+test('repo/dangerous-html-sink reports every form of assignment', async (t) => {
+  const lines = [
+    'node.innerHTML += value;',
+    'node.outerHTML+=value;',
+    'node.innerHTML ??= value;',
+    'node.innerHTML ||= value;',
+    'node.innerHTML &&= value;',
+    'node.innerHTML += "<b>" + value;',
+    'if (node.innerHTML == other) node.innerHTML += value;',
+  ];
+  const quiet = ['node.innerHTML += "<br>";', 'node.innerHTML ??= null;', 'const sum = node.innerHTML + value;', 'if (node.innerHTML || value) {}'];
+  const markup = '<script>\nnode.innerHTML += value;\n</script>\n';
+  const result = await scanTree(t, { 'src/app.js': [...lines, ...quiet].join('\n') + '\n', 'index.html': markup });
+  const findings = byRule(result, 'repo/dangerous-html-sink');
+  assert.deepEqual(findings.filter((finding) => finding.file === 'src/app.js').map((finding) => finding.line), [1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(findings.filter((finding) => finding.file === 'index.html').map((finding) => finding.line), [2]);
+});
+
+test('repo/dangerous-html-sink ignores a comparison with innerHTML', async (t) => {
+  const result = await scanTree(t, {
+    'src/app.js': [
+      'if (node.innerHTML == "") {}',
+      'if (node.innerHTML === saved) {}',
+      'const same = node.outerHTML == other;',
+      'if (node.innerHTML != value) {}',
+      'node.innerHTML = saved;',
+    ].join('\n') + '\n',
+  });
+  assert.deepEqual(byRule(result, 'repo/dangerous-html-sink').map((finding) => finding.line), [5]);
+});
+
+test('repo/hardcoded-token reports encrypted and PGP private key blocks', async (t) => {
+  for (const kind of ['ENCRYPTED PRIVATE KEY', 'PGP PRIVATE KEY BLOCK']) {
+    const result = await scanTree(t, {
+      'key.txt': `-----BEGIN ${kind}-----\n${PEM_BODY}\n-----END ${kind}-----\n`,
+      'docs.md': `The file must start with \`-----BEGIN ${kind}-----\`.\n`,
+      'public.txt': `-----BEGIN PGP PUBLIC KEY BLOCK-----\n${PEM_BODY}\n-----END PGP PUBLIC KEY BLOCK-----\n`,
+    });
+    assert.deepEqual(byRule(result, 'repo/hardcoded-token').map((finding) => finding.file), ['key.txt'], kind);
+  }
+});
+
+test('repo/committed-dotenv reads lines that end with a lone carriage return', async (t) => {
+  const result = await scanTree(t, {
+    'a/.env': 'DEBUG=true\rAPI_KEY=synthetic-secret-123\r',
+    'b/.env': 'DEBUG=true\n\rAPI_KEY=synthetic-secret-123\n',
+    'c/.env': 'DEBUG=true\r# API_KEY=synthetic-secret-123\r',
+  });
+  assert.deepEqual(
+    byRule(result, 'repo/committed-dotenv').map(({ file, line, column }) => [file, line, column]),
+    [['a/.env', 1, 12], ['b/.env', 2, 2]],
+  );
 });

@@ -111,6 +111,16 @@ for a shell to run, as in `echo "$NAME" | bash`, `eval "$(echo "$NAME")"` and
 `bash <(echo "$NAME")`. Text quoted with `printf %q` or `@sh` of `jq` is
 accepted there.
 
+The input of a command counts as well. A here-string such as `<<< "$NAME"` and
+text in a pipe are followed into shells, interpreters such as `python3`, `read`,
+loops, functions, files and the script of `bash -c`. A here-string is accepted
+only where it is certain to be data: for `read` and `mapfile`, whose variables are
+followed, and for programs such as `jq`, `grep` or `git commit -F -` when their
+output goes to the log, to `$GITHUB_OUTPUT`, to the job summary, into a variable
+or into a comparison in `[[ ]]`. Every other here-string is reported. Behind a
+plain pipe, as in `echo "$NAME" | tool`, a program that sentinel-lint does not
+know is not reported.
+
 In `(( ))`, `$(( ))` and `let`, bash also reads a bare `NAME` and runs a command
 in a subscript of its value. That is reported, unless a program made the value.
 
@@ -417,6 +427,30 @@ whose answer a shell runs, as in `bash -c "$(curl ...)"`, is no ordinary one. Fo
 or keep its address in a variable.
 Protective warnings that tell the reader never to run the command are ignored.
 
+## agent/t3-code-auto-run-remote-script
+
+- Severity: error
+- CWE: CWE-494
+- OWASP: A08:2021-Software and Data Integrity Failures
+- Files: `t3.json` at any depth
+
+Flags a T3 Code project file (`t3.json`) whose `scripts` entry sets
+`runOnWorktreeCreate` or `runOnSettle` to the boolean `true` and whose
+`command` pipes downloaded content into a shell, such as
+`curl ... | sh`, `wget ... | bash`, `bash <(curl ...)` or
+`sh -c "curl ... | sh"`. Once a contributor has imported the scripts, T3 Code
+runs such a script by itself for each new worktree or each settled thread. The
+command then runs whatever the host returns that day, and nobody looks at it
+again.
+
+A script that only a person starts (neither flag set to `true`) is not
+reported. The string `"true"` is not the boolean `true` and stays silent, as
+do `false`, a missing flag, a non-string `command`, a `scripts` value that is
+not an array, and ordinary setup commands such as `pnpm install` or
+`curl -o file` without a shell pipe. Comments and trailing commas are read as T3 Code reads them. The detection
+is the same remote-shell reader that the Dockerfile and agent instruction
+rules use.
+
 ## container/missing-non-root-user
 
 - Severity: warning
@@ -487,7 +521,9 @@ switches back; only the runtime image is reported.
 Flags `RUN` instructions that pipe `curl` or `wget` output into `sh`, `bash` or
 another shell, including `sudo` and `env` wrappers, shells named by path, shell
 `-c` wrappers, exec form, here-documents, `ONBUILD`, `bash <(curl ...)`,
-`eval "$(curl ...)"` and backslash continuations. A quoted echo example that only prints text is not flagged.
+`eval "$(curl ...)"` and backslash continuations. A here-string for a shell, as
+in `bash <<< "$(curl ...)"`, a pipe into `source /dev/stdin` and a variable that
+gets the download first, as in `x=$(curl ...); eval "$x"`, are flagged as well. A quoted echo example that only prints text is not flagged.
 A script given to `-c` is flagged when it runs the download. It is not flagged
 when all of it is plain text that can be read and no shell gets the download, as
 in `sh -c "curl ... | tar xz"`. A script with variables, backslashes, joined
@@ -497,6 +533,10 @@ download and a pipe, because it cannot be ruled out.
 A here-document is read when the `RUN` starts with it or with a shell, as in
 `RUN <<EOF` and `RUN bash <<EOF`. One that reaches a shell later in the line, as in
 `RUN cat <<EOF | sh`, is not.
+
+The rule is about shells and about one command that hands the download over. A
+download into another interpreter, as in `curl ... | python3`, a file that is
+saved and started later, and PowerShell are not covered.
 
 Use a pinned artifact and verify a checksum or signature before execution.
 
@@ -698,6 +738,33 @@ Remove the unconfined entry and use the default profile or an approved named
 profile such as `apparmor:docker-default`. A service's own `security_opt`
 overrides a merged `<<` key. Comments and other `security_opt` values stay
 clean.
+
+## container/compose-user-root
+
+- Severity: error
+- CWE: CWE-250
+- OWASP: A05:2021-Security Misconfiguration
+- Files: Compose YAML files
+
+Flags Compose services that explicitly set `user` to `root` or uid `0`,
+including `root:root`, `0:0`, `0:<gid>`, `root:<gid>`, quoted values, YAML
+aliases, `<<` merge keys and defaults such as `${APP_USER:-root}`. Only the user
+part before `:` is checked, so values like `1000:0` and `1000:root` stay clean.
+
+```yaml
+services:
+  app:
+    image: example/app:1.0.0
+    user: "1000:1000"   # clean
+    # user: root        # clean (comment)
+  admin:
+    image: example/app:1.0.0
+    user: "0:1000"      # finding
+```
+
+Set `user` to a dedicated non-root account or non-zero `uid:gid` and ensure any
+writable volumes match that account. A service's own `user` overrides a merged
+`<<` key, and `user` keys under `environment` or extension blocks stay clean.
 
 ## k8s/privileged-container
 
@@ -939,6 +1006,49 @@ spec:
 number, which Kubernetes rejects, and a value that a Helm template fills in. A
 port with `hostIP: 127.0.0.1` is reported too, because every process on the node
 can still reach it.
+
+## k8s/unsafe-sysctls
+
+- Severity: error
+- CWE: CWE-250
+- Files: `*.yaml` and `*.yml` under a `k8s/`, `manifests/`, `deploy/` or `charts/` directory
+
+Reports each `name` outside the Kubernetes safe sysctl set in a pod's
+`spec.securityContext.sysctls` sequence. Uses the same workload kinds and lists
+as `k8s/host-network-enabled`, including Pod, Deployment, StatefulSet, DaemonSet,
+Job and CronJob. Unsafe kernel parameters can affect node stability or weaken
+isolation between pods. Remove them or review required exceptions with the
+cluster administrator.
+
+```yaml
+kind: Pod
+spec:
+  securityContext:
+    sysctls:
+    - name: kernel.shmmax # finding
+      value: "65536"
+    - name: net.ipv4.tcp_syncookies # clean
+      value: "1"
+```
+
+The allowlist follows the [Kubernetes v1.38 documentation](https://kubernetes.io/docs/tasks/administer-cluster/sysctl-cluster/),
+checked 2026-12-24: `kernel.shm_rmid_forced`, `net.ipv4.ip_local_port_range`,
+`net.ipv4.tcp_syncookies`, `net.ipv4.ping_group_range`,
+`net.ipv4.ip_unprivileged_port_start`, `net.ipv4.ip_local_reserved_ports`,
+`net.ipv4.tcp_keepalive_time`, `net.ipv4.tcp_fin_timeout`,
+`net.ipv4.tcp_keepalive_intvl`, `net.ipv4.tcp_keepalive_probes`,
+`net.ipv4.tcp_rmem`, `net.ipv4.tcp_wmem`,
+`net.ipv4.tcp_slow_start_after_idle` and `net.ipv4.tcp_notsent_lowat`.
+The last two entered the safe set in Kubernetes 1.37. Slash-separated safe
+names such as `net/ipv4/tcp_syncookies` are also accepted.
+
+This is a static name allowlist check. It does not infer cluster or kernel
+versions, validate values, determine node configuration, or assess host-network
+restrictions on otherwise safe names. Container security contexts, disconnected
+mappings, comments and strings that merely describe YAML are ignored. Aliases,
+merge keys, flow mappings and scalar names use the shared YAML reader. Missing
+or non-scalar names and names that a Helm template fills in are not reported;
+findings are capped at 100 per file.
 
 ## k8s/writable-root-filesystem
 
@@ -1236,6 +1346,17 @@ database passwords (also inside a connection string) and PEM private key
 headers. A match with a word such as `example`, `placeholder` or `your_` within
 120 characters on the same line is skipped.
 
+A PEM private key header is skipped only when nothing in the file looks like
+its key. All of this has to be true:
+
+- a closing quote, a backtick, a slash that ends a regular expression or `...`
+  comes right after the header
+- no key-like text comes after it, which is 16 or more base64 characters with a
+  digit or a plus sign among them, also when they are split over several
+  strings or lines
+- the file has no `-----END` marker and no run of 40 or more such characters,
+  before or after the header
+
 The patterns match synthetic formats only. No real credential is embedded in
 this repository or its tests.
 
@@ -1258,10 +1379,12 @@ and column values still match the source.
 - Files: the same JavaScript and markup globs
 
 Flags `dangerouslySetInnerHTML`, `.innerHTML =` / `.outerHTML =` and
-`document.write`. Assignments to `innerHTML` or `outerHTML` are ignored when
-the entire value is a single string literal, a template literal without
-interpolation, or `null`. Concatenation and interpolated templates are still
-reported. Use `textContent`, an escaping
+`document.write`. The assignment can also be `+=`, `??=`, `||=` or `&&=`, and a
+comparison is not one. Assignments to `innerHTML` or `outerHTML` are ignored when
+the entire value is fixed: a single string literal, a template literal without
+interpolation, fixed strings joined with `+`, or `null`, with brackets around
+the value or a joined piece allowed. One variable among the joined pieces and
+interpolated templates are still reported. Use `textContent`, an escaping
 template engine or a maintained sanitizer.
 
 ## repo/child-process-injection
@@ -1304,11 +1427,14 @@ expose sensitive configuration. Non-placeholder values are not necessarily
 credentials, so the rule reports a warning.
 
 Example and sample files are also scanned. Empty values, `true` and `false`,
-obvious placeholders, local addresses such as `http://localhost:8080/api` and
-standalone environment variable references are ignored. A placeholder word or a
-local host next to the shape of a token, a random looking value, a password or
-a query string is not. Only the first
-non-placeholder assignment per file is reported, without exposing its value.
+obvious placeholders, local addresses such as `http://localhost:8080/api`,
+standalone environment variable references, and masked values are ignored. A
+masked value is only asterisks or only the letter `x`, such as `*****` or
+`xxxxxxxx`. A key prefix `sk-` or `sb_publishable_` followed by `...`, such as
+`sk-...`, is ignored too. A placeholder word or a local host next to the shape
+of a token, a random looking value, a password or a query string is not. Only
+the first non-placeholder assignment per file is reported, without exposing its
+value.
 
 ```dotenv
 # finding
@@ -1318,6 +1444,8 @@ API_KEY=synthetic-secret-123
 API_KEY=your-api-key-here
 PASSWORD=sample-password
 TOKEN=changeme
+OPENAI_API_KEY=sk-...
+MASKED_KEY=*****
 ```
 
 Review committed dotenv values, move sensitive configuration to a secret
@@ -1491,6 +1619,54 @@ security purpose, pass `usedforsecurity=False` to say so.
 Not covered: an algorithm name taken from a variable, as in
 `hashlib.new(algorithm, data)`, and `usedforsecurity` passed through
 `**kwargs`.
+
+## repo/python-marshal-loads
+
+Severity: `error` | CWE: CWE-502 | Applies to: `**/*.py`
+
+Flags `marshal.load(...)` and `marshal.loads(...)` in Python files with a
+`marshal` import. These functions are unsafe on untrusted or maliciously crafted
+input and can crash the interpreter. Use a data-only format such as JSON for
+untrusted input, or restrict marshal data to trusted sources.
+
+```python
+import marshal
+value = marshal.loads(raw)
+```
+
+Recognizes module aliases, direct `from marshal import load, loads` imports
+(including aliases and parenthesized imports), and star imports. A
+`from marshal import ...` statement also enables the qualified `marshal` name.
+Comments and string contents are masked; `json.loads`, `marshal.dumps` and
+unrelated objects' `load` methods are ignored.
+
+This is a static source check: imports apply across the file, without Python
+scope or reassignment tracking. Dynamic imports and indirect calls are not
+resolved, and the rule does not determine whether the input is trusted.
+
+## repo/python-shelve-open
+
+Severity: `warning` | CWE: CWE-502 | Applies to: `**/*.py`
+
+Flags `shelve.open(...)` in Python files with a `shelve` import. `shelve` stores
+its values with `pickle`, so reading a value from a database file that someone
+else prepared can run arbitrary code. Use `sqlite3` or a JSON file for data that
+can come from outside, and only open shelve files that the program wrote itself.
+
+```python
+import shelve
+db = shelve.open(uploaded_path)
+```
+
+Recognizes module aliases, direct `from shelve import open` imports (including
+aliases and parenthesized imports), and star imports. Comments and string
+contents are masked. The built-in `open(...)`, a local function named `open` and
+other objects' `open` methods are ignored unless `open` comes from `shelve`.
+
+This is a static source check: imports apply across the file, without Python
+scope or reassignment tracking. Direct use of `shelve.Shelf` and
+`shelve.DbfilenameShelf` is not covered, and the rule does not determine whether
+the file is trusted.
 
 ## supply-chain/lifecycle-script
 
@@ -1703,12 +1879,12 @@ resource "aws_ebs_volume" "data" {
 }
 ```
 
-Set `encrypted = true` and use an appropriate KMS key. The rule reuses the
-Terraform tokenizer to skip comments, strings and heredoc bodies. Only direct
-resource attributes are checked; nested blocks and other resource types do not
-match. Quoted values and dynamic expressions are not evaluated. Missing
-attributes, provider defaults and account encryption settings are outside this
-rule's scope. Findings are capped at 100 per file.
+Set `encrypted = true` and use an appropriate KMS key. The string `"false"`
+counts too, because Terraform reads it as `false`. Comments, strings and heredoc
+bodies are skipped. Only direct attributes of the resource are checked, so
+nested blocks and other resource types do not match. Variables are not resolved.
+Missing attributes, provider defaults and account encryption settings are
+outside this rule's scope. Findings are capped at 100 per file.
 
 ## Adding a rule
 
