@@ -6,6 +6,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
+- `repo/dangerous-html-sink` no longer reports a value that is fixed as a whole: fixed strings joined with `+`, and a fixed string or `null` in brackets. Contributed by [@gravion-ux](https://github.com/gravion-ux) in [#175](https://github.com/draarivpatel-ui/sentinel-lint/pull/175).
 - `scan --output` with a path that cannot be written, such as a folder that does not exist, prints one line and exits with code 2 instead of an internal error with a stack trace. Contributed by [@vivekaashyap](https://github.com/vivekaashyap) in [#174](https://github.com/draarivpatel-ui/sentinel-lint/pull/174).
 
 ## [0.12.2] - 2026-12-25
