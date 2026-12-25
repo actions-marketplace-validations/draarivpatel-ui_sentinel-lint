@@ -8,6 +8,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 - Added `container/compose-user-root`, which reports a Compose service that sets `user` to `root` or uid `0`. Contributed by [@s0um1kx](https://github.com/s0um1kx) in [#153](https://github.com/draarivpatel-ui/sentinel-lint/pull/153).
 
+### Fixed
+
+- The Compose rules (`container/compose-pid-ipc-host`, `container/compose-apparmor-unconfined`, `container/compose-cap-add-dangerous` and `container/compose-user-root`) read services merged in with `<<` directly below `services:`, also from a list and through a merged mapping's own `<<`. A service written below `services:` still replaces a merged one, and the first mapping in a list wins. Contributed by [@Siddardha-CH](https://github.com/Siddardha-CH) in [#157](https://github.com/draarivpatel-ui/sentinel-lint/pull/157).
+
 ## [0.11.0] - 2026-12-25
 
 ### Added

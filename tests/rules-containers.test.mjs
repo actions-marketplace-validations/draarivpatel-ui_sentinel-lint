@@ -1328,3 +1328,99 @@ test('container/compose-user-root caps findings at 100 and reports finding-limit
   assert.equal(found.length, 100);
   assert.ok(result.diagnostics.some((entry) => entry.code === 'finding-limit'));
 });
+
+const MERGED_SERVICE_RULES = [
+  'container/compose-pid-ipc-host',
+  'container/compose-apparmor-unconfined',
+  'container/compose-cap-add-dangerous',
+  'container/compose-user-root',
+];
+
+const UNSAFE_APP = [
+  '  app:',
+  '    image: alpine:3.20',
+  '    pid: host',
+  '    security_opt: [apparmor:unconfined]',
+  '    cap_add: [SYS_ADMIN]',
+  '    user: root',
+];
+
+test('compose rules read services merged directly below services', async (t) => {
+  const forms = {
+    single: ['x-base: &base', ...UNSAFE_APP, 'services:', '  <<: *base'],
+    list: ['x-other: &other', '  db:', '    image: postgres:17', 'x-base: &base', ...UNSAFE_APP, 'services:', '  <<: [*other, *base]'],
+    nested: ['x-base: &base', ...UNSAFE_APP, 'x-more: &more', '  <<: *base', 'services:', '  <<: *more'],
+  };
+  for (const [form, lines] of Object.entries(forms)) {
+    const result = await composeScan(t, lines.join('\n'));
+    for (const rule of MERGED_SERVICE_RULES) {
+      assert.equal(byRule(result, rule).length, 1, `${form} ${rule}`);
+    }
+  }
+});
+
+test('compose rules let a service below services replace a merged one, and the first merged one win', async (t) => {
+  const own = await composeScan(
+    t,
+    ['x-base: &base', ...UNSAFE_APP, 'services:', '  <<: *base', '  app:', '    image: alpine:3.20'].join('\n'),
+  );
+  const safeFirst = await composeScan(
+    t,
+    ['x-safe: &safe', '  app:', '    image: alpine:3.20', 'x-base: &base', ...UNSAFE_APP, 'services:', '  <<: [*safe, *base]'].join('\n'),
+  );
+  const unsafeFirst = await composeScan(
+    t,
+    ['x-safe: &safe', '  app:', '    image: alpine:3.20', 'x-base: &base', ...UNSAFE_APP, 'services:', '  <<: [*base, *safe]'].join('\n'),
+  );
+  for (const rule of MERGED_SERVICE_RULES) {
+    assert.equal(byRule(own, rule).length, 0, `own ${rule}`);
+    assert.equal(byRule(safeFirst, rule).length, 0, `safe first ${rule}`);
+    assert.equal(byRule(unsafeFirst, rule).length, 1, `unsafe first ${rule}`);
+  }
+});
+
+test('compose rules report a service merged twice once and stop at a mapping merged into itself', async (t) => {
+  const twice = await composeScan(
+    t,
+    ['x-base: &base', ...UNSAFE_APP, 'x-more: &more', '  <<: *base', 'services:', '  <<: [*base, *more, *base]'].join('\n'),
+  );
+  const loop = await composeScan(
+    t,
+    ['x-loop: &loop', ...UNSAFE_APP, '  <<: *loop', 'services:', '  <<: [*loop, *loop]'].join('\n'),
+  );
+  for (const rule of MERGED_SERVICE_RULES) {
+    assert.equal(byRule(twice, rule).length, 1, `twice ${rule}`);
+    assert.equal(byRule(loop, rule).length, 1, `loop ${rule}`);
+  }
+});
+
+test('compose rules read a very long merge list to its end, also when many mappings share it', async (t) => {
+  const other = ['x-other: &other', '  db:', '    image: postgres:17'];
+  const long = `[${'*other,'.repeat(100_000)}*base]`;
+  const forms = {
+    long: [...other, 'x-base: &base', ...UNSAFE_APP, 'services:', `  <<: ${long}`],
+    shared: [
+      ...other,
+      'x-base: &base',
+      ...UNSAFE_APP,
+      `x-list: &list [${'*other,'.repeat(50_000)}*base]`,
+      'services:',
+      `  <<: [${'{<<: *list},'.repeat(20_000)}*other]`,
+    ],
+  };
+  for (const [form, lines] of Object.entries(forms)) {
+    const start = performance.now();
+    const result = await composeScan(t, lines.join('\n'));
+    assert.deepEqual(result.diagnostics, [], form);
+    for (const rule of MERGED_SERVICE_RULES) assert.equal(byRule(result, rule).length, 1, `${form} ${rule}`);
+    assert.ok(performance.now() - start < 5000, form);
+  }
+});
+
+test('compose rules read both services when a name is twice below services', async (t) => {
+  const safe = ['  app:', '    image: alpine:3.20'];
+  for (const lines of [[...safe, ...UNSAFE_APP], [...UNSAFE_APP, ...safe]]) {
+    const result = await composeScan(t, ['services:', ...lines].join('\n'));
+    for (const rule of MERGED_SERVICE_RULES) assert.equal(byRule(result, rule).length, 1, rule);
+  }
+});

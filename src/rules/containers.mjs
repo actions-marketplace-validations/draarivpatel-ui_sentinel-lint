@@ -814,9 +814,49 @@ const MAX_CAP_ADD_FINDINGS = 100;
 function composeServices(yaml) {
   const services = yaml.documents
     .flatMap((root) => mapEntries(root, 'services'))
-    .flatMap((entry) => resolveNode(entry.value)?.entries ?? [])
-    .map((entry) => entry.value);
+    .flatMap((entry) => servicesIn(entry.value));
   return [...services, ...yaml.strays];
+}
+
+/**
+ * The services of one `services:` mapping, with those it merges in through `<<`, also from a
+ * list and from a merged mapping's own `<<`. As in Compose, a service written directly below
+ * `services:` replaces a merged one of the same name, and the first mapping in a list wins.
+ * Each mapping and list is read once, so one merged twice or into itself is not read again.
+ */
+function servicesIn(node) {
+  const services = [];
+  const names = new Set();
+  const read = new Set();
+  const root = resolveNode(node);
+  const stack = root?.kind === 'map' ? [root] : [];
+  while (stack.length > 0) {
+    const target = resolveNode(stack.pop());
+    if (target === null || read.has(target)) continue;
+    read.add(target);
+    // What it merges, in order. A list waits as a whole, so that one shared by many mappings is read once.
+    const merged = [];
+    if (target.kind === 'seq') {
+      for (const item of target.items) merged.push(item);
+    } else if (target.kind === 'map') {
+      // A name that is twice in the same mapping is read twice, because tools differ in which one they take.
+      const own = [];
+      for (const entry of target.entries) {
+        const name = scalarNode(entry.key)?.value;
+        if (name === '<<') {
+          merged.push(entry.value);
+          continue;
+        }
+        if (name !== undefined && names.has(name)) continue;
+        if (name !== undefined) own.push(name);
+        services.push(entry.value);
+      }
+      for (const name of own) names.add(name);
+    }
+    // The first one has to be on top, together with its own merges.
+    for (let index = merged.length - 1; index >= 0; index -= 1) stack.push(merged[index]);
+  }
+  return services;
 }
 
 /**
