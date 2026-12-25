@@ -495,6 +495,109 @@ export function readCallArgument(text, openParenIndex, onRead = () => {}) {
 // Calls can be nested, so reading every argument in full is quadratic.
 const MAX_ARGUMENT_CHARACTERS = 20_000_000;
 
+// `const NAME = /.../flags` or `const NAME = new RegExp(`. In masked code the contents
+// of a regular expression are blank, so two slashes with only spaces between are one.
+const REGEX_CONST_RE =
+  /\bconst\s+(?<name>[A-Za-z_$][\w$]*)\s*(?::[^=;\n]{1,100})?=\s*(?:\/ +\/[a-z]*|(?:new\s+)?RegExp\s*(?<call>\())/g;
+const NAME_RE = /[\p{ID_Start}$_][\p{ID_Continue}$\u200c\u200d]*/gu;
+const MAX_REGEXP_CALL_LENGTH = 1000;
+
+/** The offset of the last character at or before `at` that is not a blank, or -1. */
+function skipBlanksBack(code, at) {
+  while (at >= 0 && /\s/.test(code[at])) at -= 1;
+  return at;
+}
+
+/** True when the statement or this declaration ends at `index`. */
+function valueEndsAt(code, index) {
+  let lineBreak = false;
+  while (index < code.length && /\s/.test(code[index])) {
+    if (/[\r\n\u2028\u2029]/.test(code[index])) lineBreak = true;
+    index += 1;
+  }
+  if (index >= code.length || ';,}'.includes(code[index])) return true;
+  if (!lineBreak) return false;
+  EXPRESSION_CONTINUATION.lastIndex = index;
+  return !EXPRESSION_CONTINUATION.test(code);
+}
+
+/** The offset after the ")" that closes the "(" at `open`, or -1. */
+function closingBracket(code, open) {
+  const limit = Math.min(code.length, open + MAX_REGEXP_CALL_LENGTH);
+  let depth = 0;
+  for (let index = open; index < limit; index += 1) {
+    if (code[index] === '(') depth += 1;
+    else if (code[index] === ')') {
+      depth -= 1;
+      if (depth === 0) return index + 1;
+    }
+  }
+  return -1;
+}
+
+/** True when the name at `start` only reads a value: `NAME.x` or `text.match(NAME)`. */
+function onlyReadsName(code, start, end) {
+  let next = end;
+  while (next < code.length && /\s/.test(code[next])) next += 1;
+  if (code[next] === '.' || (code[next] === '?' && code[next + 1] === '.')) return true;
+  if (code[next] !== ',' && code[next] !== ')') return false;
+  let at = skipBlanksBack(code, start - 1);
+  if (code[at] !== '(') return false;
+  at = skipBlanksBack(code, at - 1);
+  const last = at;
+  while (at >= 0 && /[\w$]/.test(code[at])) at -= 1;
+  return at < last && code[skipBlanksBack(code, at)] === '.';
+}
+
+/**
+ * Names that are a regular expression everywhere in the file, read from code with
+ * blank strings. The same name can be a parameter, an import or another variable
+ * elsewhere, so a name counts only when every other use of it just reads it.
+ */
+function regexConstantNames(code) {
+  const names = new Set();
+  const declared = new Set();
+  for (const match of code.matchAll(REGEX_CONST_RE)) {
+    const { name, call } = match.groups;
+    const end = match.index + match[0].length;
+    const valueEnd = call === undefined ? end : closingBracket(code, end - 1);
+    if (valueEnd === -1 || !valueEndsAt(code, valueEnd)) continue;
+    names.add(name);
+    declared.add(code.indexOf(name, match.index + 'const'.length));
+  }
+  if (names.size === 0) return names;
+
+  for (const { 0: name, index } of code.matchAll(NAME_RE)) {
+    if (!names.has(name) || declared.has(index) || code[index - 1] === '#') continue;
+    const before = skipBlanksBack(code, index - 1);
+    // A property such as `tool.NAME`, but not the rest parameter `...NAME`.
+    if (code[before] === '.' && code[before - 1] !== '.') continue;
+    if (!onlyReadsName(code, index, index + name.length)) names.delete(name);
+  }
+  return names;
+}
+
+/** True when the exec call at `callStart` is a method of a regular expression, not a shell command. */
+function isRegexExec(code, regexNames, callStart) {
+  let at = skipBlanksBack(code, callStart - 1);
+  if (code[at] !== '.') return false;
+  at -= 1;
+  if (code[at] === '?') at -= 1;
+  at = skipBlanksBack(code, at);
+
+  const end = at + 1;
+  while (at >= 0 && /[\p{ID_Continue}$]/u.test(code[at])) at -= 1;
+  const name = code.slice(at + 1, end);
+  if (code[at] === '/' && /^[a-z]*$/.test(name)) {
+    // A literal: only blanks up to the other slash.
+    let open = at - 1;
+    while (code[open] === ' ') open -= 1;
+    return open < at - 1 && code[open] === '/';
+  }
+  if (!regexNames.has(name) || code[at] === '#') return false;
+  return code[skipBlanksBack(code, at)] !== '.';
+}
+
 const childProcessInjection = defineRule({
   id: 'repo/child-process-injection',
   title: 'Shell command is built from an interpolated value',
@@ -509,12 +612,18 @@ const childProcessInjection = defineRule({
   match: (file) => file.text.includes('child_process'),
   check(ctx) {
     const masked = maskJsSource(ctx.text);
+    const code = maskJsSource(ctx.text, { strings: true });
+    const regexNames = regexConstantNames(code);
     const findings = [];
-    const regex = /\b(?:exec|execSync)\s*\(/g;
+    const regex = /\b(exec|execSync)\s*\(/g;
     let match = regex.exec(masked);
 
     let scanned = 0;
     while (match !== null) {
+      if (match[1] === 'exec' && isRegexExec(code, regexNames, match.index)) {
+        match = regex.exec(masked);
+        continue;
+      }
       const openParen = regex.lastIndex - 1;
       if (scanned > MAX_ARGUMENT_CHARACTERS) {
         ctx.diagnostic?.('call-scan-work-limit', `${ctx.path}: too many nested exec calls; later calls were not checked`);
@@ -1302,6 +1411,209 @@ const pythonShelveOpen = defineRule({
   },
 });
 
+// The standard library calls that read XML. True: the first argument is the XML text itself.
+const XML_READERS = new Map([
+  ...['xml.etree.ElementTree', 'xml.etree.cElementTree'].flatMap((module) => [
+    [`${module}.parse`, false],
+    [`${module}.iterparse`, false],
+    [`${module}.fromstring`, true],
+    [`${module}.fromstringlist`, false],
+    [`${module}.XML`, true],
+    [`${module}.XMLID`, true],
+  ]),
+  ['xml.dom.minidom.parse', false],
+  ['xml.dom.minidom.parseString', true],
+  ['xml.dom.pulldom.parse', false],
+  ['xml.dom.pulldom.parseString', true],
+  ['xml.sax.parse', false],
+  ['xml.sax.parseString', true],
+  ['xml.sax.make_parser', false],
+  ['xml.parsers.expat.ParserCreate', false],
+]);
+const PYTHON_IMPORT_OR_DOTTED_CALL_RE =
+  /(?<![\w.])(?:from\s+(?<module>[\w.]+)\s+import\s+(?:\((?<bracket>[^()]*)\)|(?<names>(?:[^\n;\\]|\\(?:\r?\n|.))*))|import\s+(?<modules>(?:[^\n;\\]|\\(?:\r?\n|.))*)|(?:def|class)\s+\w+|(?<call>[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*){0,6})\s*\()/g;
+// One whole string without placeholders as the first argument, read from masked source.
+const PYTHON_FIXED_ARGUMENT_RE =
+  /\s*(?:[rR][bB]?|[bB][rR]?|[uU])?(?:"{3}[^"]*"{3}|'{3}[^']*'{3}|"[^"\n]*"|'[^'\n]*')\s*[,)]/y;
+
+/** The calls of standard library XML readers: where each one starts and its full name. */
+function xmlReaderCalls(masked) {
+  // What a name of this file stands for, such as ET for xml.etree.ElementTree.
+  const imported = new Map();
+  const calls = [];
+  const bind = (name, target) => {
+    // `defusedxml` with the standard library as the fallback is a safe choice.
+    if (!imported.get(name)?.startsWith('defusedxml.')) imported.set(name, target);
+  };
+
+  for (const match of masked.matchAll(PYTHON_IMPORT_OR_DOTTED_CALL_RE)) {
+    const { module, bracket, names, modules, call } = match.groups;
+    if (call !== undefined) {
+      calls.push({ index: match.index, call: call.replace(/\s+/g, ''), end: match.index + match[0].length });
+      continue;
+    }
+    const entries = (bracket ?? names ?? modules ?? '').replace(/\\\r?\n/g, ' ').split(',');
+    for (const entry of entries) {
+      if (module === undefined) {
+        const found = PYTHON_MODULE_NAME_RE.exec(entry.trim());
+        if (!found) continue;
+        const target = found[1].replace(/\s+/g, '');
+        // `import a.b` makes the name a, and calls are written with the full path.
+        const first = target.split('.', 1)[0];
+        bind(found[2] ?? first, found[2] === undefined ? first : target);
+        continue;
+      }
+      const found = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+      if (!found) continue;
+      if (found[1] !== '*') {
+        bind(found[2] ?? found[1], `${module}.${found[1]}`);
+        continue;
+      }
+      for (const reader of XML_READERS.keys()) {
+        const dot = reader.lastIndexOf('.');
+        if (reader.slice(0, dot) === module) bind(reader.slice(dot + 1), reader);
+      }
+    }
+  }
+
+  const found = [];
+  for (const { index, call, end } of calls) {
+    const first = call.split('.', 1)[0];
+    if (!imported.has(first)) continue;
+    const reader = imported.get(first) + call.slice(first.length);
+    if (!XML_READERS.has(reader)) continue;
+    PYTHON_FIXED_ARGUMENT_RE.lastIndex = end;
+    if (XML_READERS.get(reader) && PYTHON_FIXED_ARGUMENT_RE.test(masked)) continue;
+    found.push({ index, reader });
+  }
+  return found;
+}
+
+const pythonXmlEtreeUnsafe = defineRule({
+  id: 'repo/python-xml-etree-unsafe',
+  title: 'Python standard library XML parser',
+  category: 'repo',
+  severity: 'warning',
+  cwe: 'CWE-776',
+  docsUrl: DOCS + 'repopython-xml-etree-unsafe',
+  rationale:
+    'The XML parsers of the Python standard library expand entities. With an older version of the expat library, a small XML file from someone else can grow until it uses up memory or processor time.',
+  fix: 'Read XML that can come from outside with defusedxml, which has the same functions, such as defusedxml.ElementTree.parse.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    const masked = maskPythonSource(ctx.text);
+    // This call makes the standard library parsers safe for the whole program.
+    if (/\bdefuse_stdlib\s*\(/.test(masked)) return [];
+    const findings = [];
+    for (const { index, reader } of xmlReaderCalls(masked)) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, index);
+      findings.push({
+        line,
+        column,
+        message: `${reader} expands entities, so XML from outside can use up memory or processor time. Use defusedxml for untrusted XML.`,
+      });
+    }
+    return findings;
+  },
+});
+
+// Default HTTPS context assignments whose value is the unverified context helper.
+const SSL_UNVERIFIED_ASSIGN_RE =
+  /(?<![\w.])(?<module>[A-Za-z_]\w*)\s*\.\s*_create_default_https_context\s*=(?!=)\s*(?:\(\s*)?(?:(?<rhsModule>[A-Za-z_]\w*)\s*\.\s*)?(?<function>[A-Za-z_]\w*)\b(?!\s*\()/g;
+// The helper kept under another name, as in `unverified = ssl._create_unverified_context`.
+const SSL_UNVERIFIED_NAME_RE =
+  /(?<![\w.])(?<name>[A-Za-z_]\w*)\s*=(?!=)\s*(?:\(\s*)?(?<module>[A-Za-z_]\w*)\s*\.\s*_create_unverified_context\b(?!\s*\()/g;
+
+/**
+ * Where ssl._create_unverified_context is called, or where the unverified
+ * context helper is assigned to ssl._create_default_https_context, through the
+ * module or an imported name, read from masked text.
+ */
+function sslUnverifiedContexts(source) {
+  // A backslash at the end of a line joins it with the next one.
+  const masked = source.replace(/\\\r?\n/g, (joined) => ' '.repeat(joined.length));
+  const moduleNames = new Set();
+  const functionNames = new Set();
+  const calls = [];
+  for (const match of masked.matchAll(PYTHON_IMPORT_OR_CALL_RE)) {
+    const { module, bracket, names, modules, name, attribute } = match.groups;
+    if (name !== undefined) {
+      if (attribute === undefined || attribute === '_create_unverified_context') {
+        calls.push({ index: match.index, name, attribute });
+      }
+      continue;
+    }
+    if (module !== undefined && module !== 'ssl') continue;
+    const entries = (bracket ?? names ?? modules ?? '').replace(/\\\r?\n/g, ' ').split(',');
+    for (const entry of entries) {
+      const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+      if (!imported) continue;
+      const [, original, alias] = imported;
+      if (module === undefined) {
+        if (original === 'ssl') moduleNames.add(alias ?? original);
+      } else {
+        moduleNames.add('ssl');
+        if (original === '_create_unverified_context') functionNames.add(alias ?? original);
+      }
+    }
+  }
+
+  for (const match of masked.matchAll(SSL_UNVERIFIED_NAME_RE)) {
+    if (moduleNames.has(match.groups.module)) functionNames.add(match.groups.name);
+  }
+
+  const hits = new Set();
+  for (const { index, name, attribute } of calls) {
+    if (attribute === undefined ? functionNames.has(name) : moduleNames.has(name)) {
+      hits.add(index);
+    }
+  }
+  for (const match of masked.matchAll(SSL_UNVERIFIED_ASSIGN_RE)) {
+    const { module, rhsModule, function: rhs } = match.groups;
+    if (!moduleNames.has(module)) continue;
+    const usesFunction =
+      rhsModule === undefined
+        ? functionNames.has(rhs)
+        : moduleNames.has(rhsModule) && rhs === '_create_unverified_context';
+    if (usesFunction) hits.add(match.index);
+  }
+  return [...hits].sort((left, right) => left - right);
+}
+
+const pythonSslUnverifiedContext = defineRule({
+  id: 'repo/python-ssl-unverified-context',
+  title: 'Python SSL context disables certificate verification',
+  category: 'repo',
+  severity: 'error',
+  cwe: 'CWE-295',
+  docsUrl: DOCS + 'repopython-ssl-unverified-context',
+  rationale:
+    'ssl._create_unverified_context and assigning it to ssl._create_default_https_context disable TLS certificate validation, allowing man-in-the-middle attackers to intercept or alter traffic with a forged or expired certificate.',
+  fix: 'Use ssl.create_default_context() and configure trusted CA certificates instead of disabling verification.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    const findings = [];
+    for (const start of sslUnverifiedContexts(maskPythonSource(ctx.text))) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, start);
+      findings.push({
+        line,
+        column,
+        message:
+          'ssl._create_unverified_context disables TLS certificate verification. Use ssl.create_default_context() and configure trusted CA certificates instead.',
+      });
+    }
+    return findings;
+  },
+});
+
 export const repoRules = Object.freeze([
   hardcodedToken,
   dangerousEval,
@@ -1314,6 +1626,8 @@ export const repoRules = Object.freeze([
   pythonTempfileMktemp,
   pythonMarshalLoads,
   pythonShelveOpen,
+  pythonXmlEtreeUnsafe,
+  pythonSslUnverifiedContext,
   pythonFlaskDebugTrue,
   pythonHashlibWeakHash,
 ]);

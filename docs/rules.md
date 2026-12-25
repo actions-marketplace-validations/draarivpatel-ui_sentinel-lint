@@ -1397,6 +1397,10 @@ Flags `exec` and `execSync` calls whose first argument is a template literal
 with interpolation or a concatenation. Use `execFile` or `spawn` with an
 argument array so no shell parses the data.
 
+`exec` on a regular expression runs no command, so `/^a/.exec(text + x)` is not
+reported. That is also true for a `const` that holds a regular expression, when
+no parameter, import or other variable of the file has the same name.
+
 ```js
 // finding
 exec(`convert ${userPath} out.png`);
@@ -1668,6 +1672,65 @@ scope or reassignment tracking. Direct use of `shelve.Shelf` and
 `shelve.DbfilenameShelf` is not covered, and the rule does not determine whether
 the file is trusted.
 
+## repo/python-xml-etree-unsafe
+
+Severity: `warning` | CWE: CWE-776 | Applies to: `**/*.py`
+
+Flags calls that read XML with the Python standard library: `parse`,
+`iterparse`, `fromstring`, `fromstringlist`, `XML` and `XMLID` of
+`xml.etree.ElementTree`, `parse` and `parseString` of `xml.dom.minidom`,
+`xml.dom.pulldom` and `xml.sax`, `xml.sax.make_parser` and
+`xml.parsers.expat.ParserCreate`. These parsers expand entities, so with older
+versions of the expat library a small XML file can use up memory or processor
+time.
+
+```python
+# finding
+import xml.etree.ElementTree as ET
+tree = ET.parse(upload)
+
+# safe
+import defusedxml.ElementTree as ET
+tree = ET.parse(upload)
+```
+
+The import alone is not reported, because writing XML is safe. Imports with
+another name and `from ... import ...` are followed. XML text that is one fixed
+string is not reported, and neither is a name that is also imported from
+`defusedxml`, or a file that calls `defusedxml.defuse_stdlib()`. Methods of
+objects, such as `ElementTree().parse(...)`, are not covered, and the rule does
+not determine whether the XML is trusted.
+
+## repo/python-ssl-unverified-context
+
+Severity: `error` | CWE: CWE-295 | Applies to: `**/*.py`
+
+Flags `ssl._create_unverified_context(...)` in Python files and
+`_create_unverified_context` imported from `ssl` when it is called or assigned to
+`ssl._create_default_https_context`. This disables TLS certificate verification,
+exposing traffic to man-in-the-middle interception.
+
+```python
+# finding
+import ssl
+context = ssl._create_unverified_context()
+ssl._create_default_https_context = ssl._create_unverified_context
+
+# safe
+context = ssl.create_default_context()
+```
+
+Recognizes module aliases such as `import ssl as tls`, direct
+`from ssl import _create_unverified_context` imports (including aliases and
+parenthesized imports), whitespace around dots, and the function kept under
+another name first, as in `unverified = ssl._create_unverified_context`. Comments,
+strings and docstrings are masked. `ssl.create_default_context()`, another
+module's `_create_unverified_context` and a file that does not import `ssl` are ignored.
+
+This is a static source check: imports apply across the file, without Python
+scope or reassignment tracking. Dynamic imports and indirect calls are not
+resolved.
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`
@@ -1859,6 +1922,151 @@ reported in every block, because modules, objects and S3-compatible storage
 take the same ones. Values that come from a variable or an expression are not
 resolved. Comments and heredoc text are skipped. Findings are capped at 100 per
 file.
+
+## terraform/unencrypted-ebs-volume
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags an `aws_ebs_volume` resource that explicitly sets `encrypted = false`.
+Unencrypted block storage can expose data at rest to unauthorized access.
+
+```hcl
+# finding
+resource "aws_ebs_volume" "data" {
+  encrypted = false
+}
+
+# clean
+resource "aws_ebs_volume" "data" {
+  encrypted = true
+}
+```
+
+Set `encrypted = true` and use an appropriate KMS key. The string `"false"`
+counts too, because Terraform reads it as `false`. Comments, strings and heredoc
+bodies are skipped. Only direct attributes of the resource are checked, so
+nested blocks and other resource types do not match. Variables are not resolved.
+Missing attributes, provider defaults and account encryption settings are
+outside this rule's scope. Findings are capped at 100 per file.
+
+## terraform/unencrypted-rds-instance
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags `aws_db_instance` and `aws_rds_cluster` resources that explicitly set
+`storage_encrypted = false`. Data and snapshots of an unencrypted RDS
+resource are stored without encryption at rest.
+
+```hcl
+# finding
+resource "aws_db_instance" "example" {
+  storage_encrypted = false
+}
+
+# safe
+resource "aws_rds_cluster" "example" {
+  storage_encrypted = true
+}
+```
+
+Set `storage_encrypted = true`. An existing instance has to be restored from an
+encrypted copy of its snapshot. The string `"false"` counts too, because
+Terraform reads it as `false`. Comments, strings and heredoc text are skipped.
+Only direct attributes of the resource are checked, and variables are not
+resolved. Findings are capped at 100 per file.
+
+## terraform/rds-publicly-accessible
+
+Severity: `error` | CWE: CWE-284 | Applies to: `**/*.tf`
+
+Flags `aws_db_instance` and `aws_rds_cluster_instance` resources that explicitly
+set `publicly_accessible = true`. The database then gets a public address, and
+only its security group keeps the internet out.
+
+```hcl
+# finding
+resource "aws_db_instance" "example" {
+  publicly_accessible = true
+}
+
+# safe
+resource "aws_db_instance" "example" {
+  publicly_accessible = false
+}
+```
+
+Set `publicly_accessible = false` and place the database in private subnets.
+The string `"true"` counts too, because Terraform reads it as `true`. Comments,
+strings and heredoc text are skipped. Only direct attributes of the two
+resources are checked, and variables are not resolved. Findings are capped at 100 per file.
+
+## terraform/kms-key-rotation-disabled
+
+Severity: `warning` | CWE: CWE-324 | Applies to: `**/*.tf`
+
+Flags `aws_kms_key` resources that explicitly set `enable_key_rotation = false`.
+Disabling automatic rotation leaves the same key material in use indefinitely.
+
+```hcl
+# finding
+resource "aws_kms_key" "primary" {
+  enable_key_rotation = false
+}
+
+# safe
+resource "aws_kms_key" "primary" {
+  enable_key_rotation = true
+}
+```
+
+Set `enable_key_rotation = true` so AWS rotates the key material automatically.
+The string `"false"` counts too, because Terraform reads it as `false`. Comments,
+strings and heredoc bodies are ignored. Only `aws_kms_key` resource blocks are
+reported. Keys that cannot rotate are skipped: asymmetric keys
+(`customer_master_key_spec` other than `"SYMMETRIC_DEFAULT"`), keys with
+non-`ENCRYPT_DECRYPT` `key_usage`, keys with `custom_key_store_id` set, or keys
+where these attributes are configured by a variable or non-literal value.
+
+## terraform/open-security-group-ingress
+
+Severity: `critical` | CWE: CWE-284 | Applies to: `**/*.tf`
+
+Flags AWS security group ingress rules that expose SSH (port 22), RDP (port
+3389) or all ports to `0.0.0.0/0` or `::/0`. The rule covers inline `ingress`
+blocks in `aws_security_group`, also written as `dynamic "ingress"`, `aws_security_group_rule` resources with
+`type = "ingress"`, and `aws_vpc_security_group_ingress_rule` resources. Public
+addresses are read from `cidr_blocks`, `ipv6_cidr_blocks`, `cidr_ipv4` and
+`cidr_ipv6`. All ports are exposed when `from_port = 0` and `to_port = 65535`,
+or when `protocol` or `ip_protocol` is `"-1"` or `"all"`.
+
+```hcl
+# finding
+resource "aws_security_group" "ssh" {
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+# clean
+resource "aws_security_group" "ssh" {
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["10.0.0.0/8"]
+  }
+}
+```
+
+Restrict CIDR blocks to trusted networks and narrow the port range. Egress
+blocks and `type = "egress"` rules, private CIDRs and ports such as 443 are not
+reported, and neither is port 22 or 3389 for UDP or ICMP only. Variables and
+the results of functions are not resolved, and `ingress = [...]` as an attribute
+is not read. Comments, strings and heredocs are skipped, and findings are capped
+at 100 per file.
 
 ## Adding a rule
 

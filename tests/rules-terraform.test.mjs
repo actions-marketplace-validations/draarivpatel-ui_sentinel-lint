@@ -196,14 +196,575 @@ module "m" { acl = "public-read" }
   assert.deepEqual(byRule(result, RULE_ID).map((f) => [f.line, f.column]), [[2, 3], [3, 3], [5, 14]]);
 });
 
-test('stays fast on broken Terraform files', async (t) => {
-  const pieces = [
-    '{', '}', '"${', '"', '/*', '/* x', '<<A\n', '<<A', 'resource "a" ', 'a ', 'acl=', 'acl=(', '{acl=x\n', '"${{', '%{', '\\', '<<-A\nB\n', 'acl="${x}"\n',
-  ];
-  const start = performance.now();
-  const result = await scanTree(t, Object.fromEntries(
-    pieces.map((piece, index) => [`f${index}.tf`, piece.repeat(Math.floor(900_000 / piece.length))]),
-  ));
-  assert.ok(!result.diagnostics.some((entry) => entry.code === 'rule-error'));
-  assert.ok(performance.now() - start < 15_000);
+test('finds settings in the objects of a list', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': 'locals {\n  encrypted = [{ acl = "public-read" }]\n  cidr_blocks = [\n    { acl = "public-read" },\n  ]\n}\n',
+  });
+  assert.deepEqual(byRule(result, RULE_ID).map((f) => [f.line, f.column]), [[2, 18], [4, 7]]);
+
+  const chosen = await scanTree(t, {
+    'main.tf': 'resource "aws_s3_bucket_acl" "a" {\n  acl = [{ acl = "public-read" }, { acl = "private" }][1].acl\n}\n',
+  });
+  assert.deepEqual(byRule(chosen, RULE_ID), []);
+});
+
+// In groups, so that the limit does not depend on how many pieces and rules there are.
+const BROKEN_PIECES = [
+  '{', '}', '"${', '"', '/*', '/* x', '<<A\n', '<<A', 'resource "a" ', 'a ', 'acl=', 'acl=(', '{acl=x\n', '"${{', '%{', '\\', '<<-A\nB\n', 'acl="${x}"\n',
+  'acl=[', 'acl=["a",', 'acl=["a"]\n', 'acl=[[', 'acl=[<<A\n', 'acl=-', 'ingress{cidr_blocks=["::/0"]\n',
+];
+const GROUP = 7;
+for (let from = 0; from < BROKEN_PIECES.length; from += GROUP) {
+  test(`stays fast on broken Terraform files, from piece ${from + 1}`, async (t) => {
+    const pieces = BROKEN_PIECES.slice(from, from + GROUP);
+    const start = performance.now();
+    const result = await scanTree(t, Object.fromEntries(
+      pieces.map((piece, index) => [`f${index}.tf`, piece.repeat(Math.floor(900_000 / piece.length))]),
+    ));
+    assert.ok(!result.diagnostics.some((entry) => entry.code === 'rule-error'));
+    assert.ok(performance.now() - start < 10_000);
+  });
+}
+
+const EBS_RULE_ID = 'terraform/unencrypted-ebs-volume';
+
+test('flags explicitly unencrypted EBS volumes at the assignment', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_ebs_volume" "data" {
+  encrypted = false # explicit opt-out
+}
+resource "aws_ebs_volume" "other" { encrypted=false }
+resource aws_ebs_volume text { encrypted = "false" }
+`,
+  });
+  const findings = byRule(result, EBS_RULE_ID);
+  assert.deepEqual(findings.map((f) => [f.line, f.column]), [[2, 3], [4, 37], [5, 32]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-311');
+  assert.match(findings[0].message, /encrypted = false/);
+});
+
+test('keeps encrypted and unspecified EBS volumes clean', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_ebs_volume" "safe" { encrypted = true }
+resource "aws_ebs_volume" "default" { size = 10 }
+`,
+  });
+  assert.deepEqual(byRule(result, EBS_RULE_ID), []);
+});
+
+test('ignores EBS comments, strings, heredocs, other blocks and expressions', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `# resource "aws_ebs_volume" "comment" { encrypted = false }
+/* resource "aws_ebs_volume" "comment" { encrypted = false } */
+locals { note = "encrypted = false" }
+resource "aws_ebs_volume" "safe" {
+  # encrypted = false
+  /* encrypted = false */
+  encrypted = true // encrypted = false
+  note = <<-EOT
+    encrypted = false
+    resource "aws_ebs_volume" "fake" { encrypted = false }
+  EOT
+  nested { encrypted = false }
+}
+resource "aws_instance" "other" { encrypted = false }
+module "volume" { encrypted = false }
+resource "aws_ebs_volume" "variable" { encrypted = var.encrypted }
+data "aws_ebs_volume" "read" { encrypted = false }
+resource "aws_ebs_volume" "attribute" { encrypted = false_value }
+`,
+    'example.txt': 'resource "aws_ebs_volume" "ignored" { encrypted = false }',
+  });
+  assert.deepEqual(byRule(result, EBS_RULE_ID), []);
+});
+
+test('caps EBS findings and preserves direct attributes after nested blocks', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_ebs_volume" "nested" {
+  tags = { encrypted = false }
+  encrypted = false /* explicit */
+}
+` + Array.from({ length: 105 }, (_, i) =>
+      `resource "aws_ebs_volume" "data_${i}" { encrypted = false }`).join('\n'),
+  });
+  const findings = byRule(result, EBS_RULE_ID);
+  assert.equal(findings.length, 100);
+  assert.equal(findings[0].line, 3);
+  assert.equal(findings[0].column, 3);
+  assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
+});
+
+const RDS_RULE_ID = 'terraform/unencrypted-rds-instance';
+
+test('detects explicit unencrypted storage on RDS instances and clusters', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_db_instance" "primary" {
+  storage_encrypted = false
+}
+resource "aws_rds_cluster" "analytics" {
+  storage_encrypted = false
+}
+resource aws_db_instance text { storage_encrypted = "false" }`,
+  });
+
+  const findings = byRule(result, RDS_RULE_ID);
+
+  assert.equal(findings.length, 3);
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [[2, 3], [5, 3], [7, 33]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.match(findings[0].message, /storage_encrypted/);
+});
+
+test('does not flag RDS resources with encrypted storage', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_db_instance" "primary" {
+  storage_encrypted = true
+}
+resource "aws_rds_cluster" "analytics" {
+  storage_encrypted = true
+}
+resource "aws_db_instance" "defaulted" {
+  instance_class = "db.t3.micro"
+}`,
+  });
+
+  assert.deepEqual(byRule(result, RDS_RULE_ID), []);
+});
+
+test('ignores unencrypted RDS settings in comments, strings, heredocs and unrelated resources', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_db_instance" "primary" {
+  # storage_encrypted = false
+  /* storage_encrypted = false */
+  description   = "storage_encrypted = false"
+  policy        = <<-EOT
+    storage_encrypted = false
+  EOT
+}
+resource "aws_s3_bucket" "bucket" {
+  storage_encrypted = false
+}
+resource "aws_ebs_volume" "volume" {
+  storage_encrypted = false
+}
+module "rds" {
+  storage_encrypted = false
+}
+data "aws_db_instance" "read" { storage_encrypted = false }
+resource "aws_db_instance" "variable" { storage_encrypted = var.encrypted }
+resource "aws_db_instance" "nested" {
+  tags = { storage_encrypted = false }
+  restore { storage_encrypted = false }
+  x_storage_encrypted = false
+}`,
+  });
+
+  assert.deepEqual(byRule(result, RDS_RULE_ID), []);
+});
+
+const RDS_PUBLICLY_ACCESSIBLE_RULE_ID = 'terraform/rds-publicly-accessible';
+
+test('detects RDS instances that are publicly accessible', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_db_instance" "primary" {
+  publicly_accessible = true
+}
+resource aws_db_instance text { publicly_accessible = "true" }
+resource "aws_rds_cluster_instance" "aurora" {
+  publicly_accessible = true
+}
+`,
+  });
+
+  const findings = byRule(result, RDS_PUBLICLY_ACCESSIBLE_RULE_ID);
+
+  assert.equal(findings.length, 3);
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [[2, 3], [4, 33], [6, 3]]);
+  assert.equal(findings[0].severity, 'error');
+  assert.equal(findings[0].cwe, 'CWE-284');
+  assert.match(findings[0].message, /publicly_accessible/);
+});
+
+test('does not flag RDS instances with public access disabled', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_db_instance" "primary" {
+  publicly_accessible = false
+}
+resource "aws_db_instance" "defaulted" {
+  instance_class = "db.t3.micro"
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, RDS_PUBLICLY_ACCESSIBLE_RULE_ID), []);
+});
+
+test('ignores publicly_accessible in comments, strings, heredocs and unrelated resources', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_db_instance" "primary" {
+  # publicly_accessible = true
+  /* publicly_accessible = true */
+  description = "publicly_accessible = true"
+  policy = <<-EOT
+    publicly_accessible = true
+  EOT
+}
+resource "aws_ebs_volume" "volume" {
+  publicly_accessible = true
+}
+resource "aws_rds_cluster" "cluster" {
+  publicly_accessible = true
+}
+module "rds" {
+  publicly_accessible = true
+}
+data "aws_db_instance" "read" { publicly_accessible = true }
+resource "aws_db_instance" "variable" { publicly_accessible = var.public }
+resource "aws_db_instance" "nested" {
+  tags = { publicly_accessible = true }
+  x_publicly_accessible = true
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, RDS_PUBLICLY_ACCESSIBLE_RULE_ID), []);
+});
+
+const KMS_ROTATION_RULE_ID = 'terraform/kms-key-rotation-disabled';
+
+test('flags aws_kms_key resources with key rotation explicitly disabled', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_kms_key" "primary" {
+  enable_key_rotation = false
+}
+resource aws_kms_key text { enable_key_rotation = "false" }
+`,
+  });
+
+  const findings = byRule(result, KMS_ROTATION_RULE_ID);
+
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [[2, 3], [4, 29]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-324');
+  assert.match(findings[0].message, /enable_key_rotation/);
+});
+
+test('does not flag aws_kms_key resources with rotation enabled', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_kms_key" "primary" {
+  enable_key_rotation = true
+}
+resource "aws_kms_key" "defaulted" {
+  description = "app key"
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, KMS_ROTATION_RULE_ID), []);
+});
+
+test('ignores KMS rotation settings in comments, heredocs and unrelated resources', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_kms_key" "primary" {
+  # enable_key_rotation = false
+  /* enable_key_rotation = false */
+  description = "enable_key_rotation = false"
+  policy = <<-EOT
+    enable_key_rotation = false
+  EOT
+  enable_key_rotation = true
+}
+resource "aws_ebs_volume" "volume" {
+  enable_key_rotation = false
+}
+module "kms" {
+  enable_key_rotation = false
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, KMS_ROTATION_RULE_ID), []);
+});
+
+test('skips KMS keys that cannot rotate because customer_master_key_spec is non-SYMMETRIC_DEFAULT', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_kms_key" "asymmetric" {
+  customer_master_key_spec = "RSA_2048"
+  key_usage                = "SIGN_VERIFY"
+  enable_key_rotation      = false
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, KMS_ROTATION_RULE_ID), []);
+});
+
+test('skips KMS keys that cannot rotate because key_usage is non-ENCRYPT_DECRYPT', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_kms_key" "hmac" {
+  key_usage           = "GENERATE_VERIFY_MAC"
+  enable_key_rotation = false
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, KMS_ROTATION_RULE_ID), []);
+});
+
+test('skips KMS keys that cannot rotate because custom_key_store_id is set', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_kms_key" "custom_store" {
+  custom_key_store_id = aws_cloudhsm_cluster.example.custom_key_store_id
+  enable_key_rotation = false
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, KMS_ROTATION_RULE_ID), []);
+});
+
+test('skips KMS keys with variable-configured rotation-relevant attributes', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_kms_key" "spec_from_var" {
+  customer_master_key_spec = var.key_spec
+  enable_key_rotation      = false
+}
+
+resource "aws_kms_key" "usage_from_var" {
+  key_usage           = local.key_usage
+  enable_key_rotation = false
+}
+
+resource "aws_kms_key" "store_from_var" {
+  custom_key_store_id = var.custom_key_store_id
+  enable_key_rotation = false
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, KMS_ROTATION_RULE_ID), []);
+});
+
+test('reads null as a KMS setting that is not there', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_kms_key" "plain" {
+  customer_master_key_spec = null
+  key_usage                = null
+  custom_key_store_id      = null
+  enable_key_rotation      = false
+}
+resource "aws_kms_key" "empty" {
+  custom_key_store_id = ""
+  enable_key_rotation = false
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, KMS_ROTATION_RULE_ID).map((finding) => finding.line), [5, 9]);
+});
+
+test('still flags symmetric ENCRYPT_DECRYPT KMS key with rotation disabled', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_kms_key" "primary" {
+  customer_master_key_spec = "SYMMETRIC_DEFAULT"
+  key_usage                = "ENCRYPT_DECRYPT"
+  enable_key_rotation      = false
+}
+`,
+  });
+
+  const findings = byRule(result, KMS_ROTATION_RULE_ID);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].line, 4);
+});
+
+const OPEN_SECURITY_GROUP_RULE_ID = 'terraform/open-security-group-ingress';
+
+test('flags public SSH, RDP, all-port and VPC ingress rules', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_security_group" "web" {
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_security_group_rule" "rdp" {
+  type              = "ingress"
+  from_port         = 3380
+  to_port           = 3390
+  protocol          = "tcp"
+  ipv6_cidr_blocks  = ["::/0"]
+}
+
+resource "aws_vpc_security_group_ingress_rule" "all" {
+  ip_protocol = "-1"
+  cidr_ipv4   = "0.0.0.0/0"
+}
+
+resource "aws_vpc_security_group_ingress_rule" "every" {
+  from_port  = 0
+  to_port    = 65535
+  cidr_ipv6  = "::/0"
+}
+`,
+  });
+  const findings = byRule(result, OPEN_SECURITY_GROUP_RULE_ID);
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [[2, 3], [10, 1], [18, 1], [23, 1]]);
+  assert.equal(findings[0].severity, 'critical');
+  assert.equal(findings[0].cwe, 'CWE-284');
+  assert.match(findings[0].message, /SSH \(port 22\)/);
+  assert.match(findings[2].message, /all ports/);
+});
+
+test('keeps restricted ports, private CIDRs and egress rules clean', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_security_group" "private" {
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["10.0.0.0/8"]
+  }
+  ingress {
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+resource "aws_security_group_rule" "out" {
+  type              = "egress"
+  from_port         = 0
+  to_port           = 0
+  protocol          = "-1"
+  cidr_blocks       = ["0.0.0.0/0"]
+}`,
+  });
+  assert.deepEqual(byRule(result, OPEN_SECURITY_GROUP_RULE_ID), []);
+});
+
+test('ignores open ingress findings in comments, strings and heredocs', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `# resource "aws_security_group_rule" "commented" {
+#   type = "ingress"
+#   from_port = 22
+#   to_port = 22
+#   cidr_blocks = ["0.0.0.0/0"]
+# }
+locals {
+  note = "resource \\"aws_vpc_security_group_ingress_rule\\" \\"fake\\" { from_port = 22 to_port = 22 cidr_ipv4 = \\"0.0.0.0/0\\" }"
+  policy = <<-EOT
+    resource "aws_vpc_security_group_ingress_rule" "fake" {
+      from_port = 22
+      to_port = 22
+      cidr_ipv4 = "0.0.0.0/0"
+    }
+  EOT
+}
+resource "aws_security_group" "private" {
+  ingress {
+    # from_port = 22
+    /* from_port = 0
+       to_port = 65535 */
+    from_port   = 22
+    to_port     = 22
+    cidr_blocks = ["192.168.0.0/16"]
+  }
+}`,
+    'example.txt': 'resource "aws_security_group_rule" "ignored" { type = "ingress" }',
+  });
+  assert.deepEqual(byRule(result, OPEN_SECURITY_GROUP_RULE_ID), []);
+});
+
+const group = (settings, head = 'ingress') => `resource "aws_security_group" "a" {
+  ${head} {
+    ${settings.join('\n    ')}
+  }
+}
+`;
+const SSH = ['from_port = 22', 'to_port = 22', 'protocol = "tcp"'];
+const OPEN = 'cidr_blocks = ["0.0.0.0/0"]';
+
+test('reads every way to write an open ingress', async (t) => {
+  const cases = {
+    'lines.tf': group([...SSH, 'cidr_blocks = [ # all\n      "10.0.0.0/8",\n      "0.0.0.0/0",\n    ]']),
+    'second.tf': group([...SSH, 'cidr_blocks = [var.office, "${var.ip}/32", "0.0.0.0/0"]']),
+    'after-heredoc.tf': group([...SSH, 'cidr_blocks = [<<A\n]\nA\n, "0.0.0.0/0"]']),
+    'after-call.tf': group([...SSH, 'cidr_blocks = [f("a", ["b"]), "0.0.0.0/0"]']),
+    'index.tf': 'resource "aws_vpc_security_group_ingress_rule" "a" {\n  ip_protocol = "-1"\n  cidr_ipv6 = ["::/0"][0]\n}\n',
+    'brackets.tf': group([...SSH, 'cidr_blocks = (["0.0.0.0/0"])']),
+    'quoted.tf': group(['from_port = "20"', 'to_port = "25"', 'protocol = "6"', OPEN]),
+    'number.tf': group(['from_port = 0', 'to_port = 0', 'protocol = -1', OPEN]),
+    'all.tf': group(['from_port = 0', 'to_port = 0', 'protocol = "all"', OPEN]),
+    'capitals.tf': group(['from_port = 22', 'to_port = 22', 'protocol = "TCP"', OPEN]),
+    'udp-all.tf': group(['from_port = 0', 'to_port = 65535', 'protocol = "udp"', OPEN]),
+    'dynamic.tf': `resource "aws_security_group" "a" {
+  dynamic "ingress" {
+    for_each = var.names
+    content {
+      ${[...SSH, OPEN].join('\n      ')}
+    }
+  }
+}
+`,
+  };
+  const found = byRule(await scanTree(t, cases), OPEN_SECURITY_GROUP_RULE_ID);
+  assert.deepEqual(found.map((finding) => finding.file).sort(), Object.keys(cases).sort());
+  assert.match(found.find((finding) => finding.file === 'all.tf').message, /exposes all ports to 0\.0\.0\.0\/0\./);
+});
+
+test('keeps an ingress clean that is not open, or not known to be open', async (t) => {
+  const result = await scanTree(t, {
+    'udp.tf': group(['from_port = 22', 'to_port = 22', 'protocol = "udp"', OPEN]),
+    'variable-port.tf': group(['from_port = var.port', 'to_port = var.port', 'protocol = "tcp"', OPEN]),
+    'variable-address.tf': group([...SSH, 'cidr_blocks = var.addresses']),
+    'filter.tf': group([...SSH, 'cidr_blocks = [for x in var.all : x if x != "0.0.0.0/0"]']),
+    'argument.tf': group([...SSH, 'cidr_blocks = [lookup(var.a, "0.0.0.0/0"), "10.0.0.0/8"]']),
+    'comment.tf': group([...SSH, 'cidr_blocks = ["10.0.0.0/8" /* "0.0.0.0/0" */]']),
+    'dynamic-egress.tf': `resource "aws_security_group" "a" {
+  dynamic "egress" {
+    content {
+      ${[...SSH, OPEN].join('\n      ')}
+    }
+  }
+}
+`,
+    'two.tf': `resource "aws_security_group" "a" {
+  ingress {
+    ${[...SSH, 'cidr_blocks = ["10.0.0.0/8"]'].join('\n    ')}
+  }
+  ingress {
+    from_port = 443
+    to_port = 443
+    protocol = "tcp"
+    ${OPEN}
+  }
+}
+`,
+  });
+  assert.deepEqual(byRule(result, OPEN_SECURITY_GROUP_RULE_ID), []);
+});
+
+test('reads the blocks after a list', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `${group([...SSH, 'cidr_blocks = ["10.0.0.0/8"]'])}${group([...SSH, OPEN])}`,
+  });
+  assert.deepEqual(byRule(result, OPEN_SECURITY_GROUP_RULE_ID).map((finding) => finding.line), [10]);
+});
+
+test('stops after 100 open ingress rules in one file', async (t) => {
+  const result = await scanTree(t, { 'main.tf': group([...SSH, OPEN]).repeat(101) });
+  assert.equal(byRule(result, OPEN_SECURITY_GROUP_RULE_ID).length, 100);
+  assert.ok(result.diagnostics.some((entry) => entry.code === 'finding-limit'));
 });

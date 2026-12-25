@@ -6,10 +6,18 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
+- Added `terraform/kms-key-rotation-disabled`, which reports a KMS key that sets `enable_key_rotation = false`, unless it is a kind of key that cannot rotate. Contributed by [@musaaak](https://github.com/musaaak) in [#184](https://github.com/draarivpatel-ui/sentinel-lint/pull/184).
+- Added `terraform/rds-publicly-accessible`, which reports an RDS instance that sets `publicly_accessible = true`. Contributed by [@musaaak](https://github.com/musaaak) in [#186](https://github.com/draarivpatel-ui/sentinel-lint/pull/186).
+- Added `repo/python-ssl-unverified-context`, which reports Python code that turns off certificate checks with `ssl._create_unverified_context`. Contributed by [@musaaak](https://github.com/musaaak) in [#183](https://github.com/draarivpatel-ui/sentinel-lint/pull/183).
+- Added `repo/python-xml-etree-unsafe`, which reports Python code that reads XML with the standard library instead of `defusedxml`. Contributed by [@musaaak](https://github.com/musaaak) in [#182](https://github.com/draarivpatel-ui/sentinel-lint/pull/182).
+- Added `terraform/open-security-group-ingress`, which reports AWS security group rules that open SSH, RDP or all ports to the whole internet. Contributed by [@musaaak](https://github.com/musaaak) in [#181](https://github.com/draarivpatel-ui/sentinel-lint/pull/181).
+- Added `terraform/unencrypted-rds-instance`, which reports an RDS instance or cluster that sets `storage_encrypted = false`. Contributed by [@musaaak](https://github.com/musaaak) in [#177](https://github.com/draarivpatel-ui/sentinel-lint/pull/177).
+- Added `terraform/unencrypted-ebs-volume`, which reports an EBS volume that sets `encrypted = false`. Contributed by [@atirupati7](https://github.com/atirupati7) in [#142](https://github.com/draarivpatel-ui/sentinel-lint/pull/142).
 - The text report names the config file that was used, below the scan root. Contributed by [@musaaak](https://github.com/musaaak) in [#176](https://github.com/draarivpatel-ui/sentinel-lint/pull/176).
 
 ### Fixed
 
+- `repo/child-process-injection` no longer reports `exec` on a regular expression, such as `/^a/.exec(text + x)` or a `const` that holds one. Contributed by [@musaaak](https://github.com/musaaak) in [#122](https://github.com/draarivpatel-ui/sentinel-lint/pull/122).
 - `repo/dangerous-html-sink` no longer reports a value that is fixed as a whole: fixed strings joined with `+`, and a fixed string or `null` in brackets. Contributed by [@gravion-ux](https://github.com/gravion-ux) in [#175](https://github.com/draarivpatel-ui/sentinel-lint/pull/175).
 - `scan --output` with a path that cannot be written, such as a folder that does not exist, prints one line and exits with code 2 instead of an internal error with a stack trace. Contributed by [@vivekaashyap](https://github.com/vivekaashyap) in [#174](https://github.com/draarivpatel-ui/sentinel-lint/pull/174).
 
