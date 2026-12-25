@@ -170,6 +170,7 @@ To see findings in the Security tab of your repository, follow the
 | [`supply-chain/pip-http-index-url`](docs/rules.md#supply-chainpip-http-index-url) | warning | pip package index uses plaintext HTTP |
 | [`supply-chain/pip-trusted-host`](docs/rules.md#supply-chainpip-trusted-host) | error | pip `trusted-host` turns off certificate checks for a package host |
 | [`terraform/public-bucket-acl`](docs/rules.md#terraformpublic-bucket-acl) | critical | S3 bucket ACL grants public access or public ACL blocking is disabled |
+| [`terraform/unencrypted-ebs-volume`](docs/rules.md#terraformunencrypted-ebs-volume) | warning | EBS volume explicitly disables encryption at rest |
 
 </details>
 

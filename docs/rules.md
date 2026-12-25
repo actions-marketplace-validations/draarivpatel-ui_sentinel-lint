@@ -1684,6 +1684,32 @@ take the same ones. Values that come from a variable or an expression are not
 resolved. Comments and heredoc text are skipped. Findings are capped at 100 per
 file.
 
+## terraform/unencrypted-ebs-volume
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags an `aws_ebs_volume` resource that explicitly sets `encrypted = false`.
+Unencrypted block storage can expose data at rest to unauthorized access.
+
+```hcl
+# finding
+resource "aws_ebs_volume" "data" {
+  encrypted = false
+}
+
+# clean
+resource "aws_ebs_volume" "data" {
+  encrypted = true
+}
+```
+
+Set `encrypted = true` and use an appropriate KMS key. The rule reuses the
+Terraform tokenizer to skip comments, strings and heredoc bodies. Only direct
+resource attributes are checked; nested blocks and other resource types do not
+match. Quoted values and dynamic expressions are not evaluated. Missing
+attributes, provider defaults and account encryption settings are outside this
+rule's scope. Findings are capped at 100 per file.
+
 ## Adding a rule
 
 See [CONTRIBUTING.md](../CONTRIBUTING.md) for the contract and

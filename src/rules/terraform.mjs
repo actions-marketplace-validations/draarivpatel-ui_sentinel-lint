@@ -16,7 +16,7 @@ const PUBLIC_ACL_VALUES = [
 // comments come as one piece, so nothing inside them counts as code.
 const TOKEN_RE = new RegExp([
   /resource\s+"(?<resource>[^"]*)"\s+"[^"]*"\s*\{/,
-  /(?<![\w.-])(?<name>acl|block_public_acls)\s*=(?!=)\s*(?:"(?<text>[^"]*)"|(?<word>\w+))/,
+  /(?<![\w.-])(?<name>acl|block_public_acls|encrypted)\s*=(?!=)\s*(?:"(?<text>[^"]*)"|(?<word>\w+))/,
   /"(?:\\.|[^"\\])*"?/,
   /<<-?(?<heredoc>\w+)/,
   /(?<comment>\/\*)/,
@@ -24,39 +24,47 @@ const TOKEN_RE = new RegExp([
   /(?<brace>[{}])/,
 ].map((part) => part.source).join('|'), 'g');
 
-/** The assignments of both settings, each with the resource block around it. */
+/** Read settings only outside comments, strings and heredoc bodies. */
 function readAssignments(lines) {
+  // A single token stream also accepts resource headers split across lines.
+  const source = lines.join('\n');
   const found = [];
   const blocks = [];
-  let heredoc = null;
-  let inComment = false;
+  let cursor = 0;
+  let line = 1;
+  let lineStart = 0;
+  TOKEN_RE.lastIndex = 0;
 
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (heredoc !== null) {
-      if (line.trim() === heredoc) heredoc = null;
-      continue;
+  for (;;) {
+    const match = TOKEN_RE.exec(source);
+    if (match === null) break;
+    for (; cursor < match.index; cursor += 1) {
+      if (source[cursor] === '\n') {
+        line += 1;
+        lineStart = cursor + 1;
+      }
     }
-
-    TOKEN_RE.lastIndex = 0;
-    for (;;) {
-      if (inComment) {
-        const end = line.indexOf('*/', TOKEN_RE.lastIndex);
-        if (end === -1) break;
-        inComment = false;
-        TOKEN_RE.lastIndex = end + 2;
-      }
-      const match = TOKEN_RE.exec(line);
-      if (match === null) break;
-      const { resource, name, text, word, brace, comment } = match.groups;
-      if (resource !== undefined) blocks.push(resource);
-      else if (brace === '{') blocks.push(null);
-      else if (brace === '}') blocks.pop();
-      else if (comment !== undefined) inComment = true;
-      else if (match.groups.heredoc !== undefined) heredoc = match.groups.heredoc;
-      else if (name !== undefined) {
-        found.push({ name, text, word, resource: blocks.at(-1), line: index + 1, column: match.index + 1 });
-      }
+    const { resource, name, text, word, brace, comment, heredoc } = match.groups;
+    if (resource !== undefined) blocks.push(resource);
+    else if (brace === '{') blocks.push(null);
+    else if (brace === '}') blocks.pop();
+    else if (comment !== undefined) {
+      const end = source.indexOf('*/', TOKEN_RE.lastIndex);
+      TOKEN_RE.lastIndex = end === -1 ? source.length : end + 2;
+    } else if (heredoc !== undefined) {
+      // Delimiters are identifiers, so this expression contains no user regex.
+      const end = new RegExp('^\\s*' + heredoc + '[ \\t]*$', 'gm');
+      end.lastIndex = source.indexOf('\n', TOKEN_RE.lastIndex);
+      if (end.lastIndex < 0) break;
+      const terminator = end.exec(source);
+      TOKEN_RE.lastIndex = terminator === null ? source.length : end.lastIndex;
+    } else if (name !== undefined) {
+      // A boolean prefix of a conditional or comparison is not a literal value.
+      const tail = source.slice(TOKEN_RE.lastIndex).match(/^[ \t]*(?:\/\*[^]*?\*\/[ \t]*)*/)[0];
+      const next = source[TOKEN_RE.lastIndex + tail.length];
+      const literal = next === undefined || next === '\n' || next === '\r'
+        || next === '}' || next === '#' || source.startsWith('//', TOKEN_RE.lastIndex + tail.length);
+      found.push({ name, text, word, literal, resource: blocks.at(-1), line, column: match.index - lineStart + 1 });
     }
   }
   return found;
@@ -95,4 +103,28 @@ const publicBucketAcl = defineRule({
   },
 });
 
-export const terraformRules = Object.freeze([publicBucketAcl]);
+const unencryptedEbsVolume = defineRule({
+  id: 'terraform/unencrypted-ebs-volume',
+  title: 'EBS volume explicitly disables encryption',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-311',
+  docsUrl: DOCS + 'terraformunencrypted-ebs-volume',
+  rationale: 'Unencrypted EBS volumes can expose data at rest to unauthorized access.',
+  fix: 'Set encrypted = true on the EBS volume and use an appropriate KMS key.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { name, word, literal, resource, line, column } of readAssignments(ctx.lines)) {
+      if (name !== 'encrypted' || word !== 'false' || !literal || resource !== 'aws_ebs_volume') continue;
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({ line, column, message: 'EBS volume sets encrypted = false, leaving data unencrypted at rest. Set encrypted = true.' });
+    }
+    return findings;
+  },
+});
+
+export const terraformRules = Object.freeze([publicBucketAcl, unencryptedEbsVolume]);
