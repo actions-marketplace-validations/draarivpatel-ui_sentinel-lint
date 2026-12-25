@@ -7,6 +7,7 @@ const MAX_FINDINGS_PER_FILE = 100;
 const ACCESS_BLOCK = 'aws_s3_bucket_public_access_block';
 
 const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
+const EBS_NAMES = new Set(['encrypted']);
 const PUBLIC_ACL_VALUES = [
   'public-read',
   'public-read-write',
@@ -157,4 +158,32 @@ const publicBucketAcl = defineRule({
   },
 });
 
-export const terraformRules = Object.freeze([publicBucketAcl]);
+const unencryptedEbsVolume = defineRule({
+  id: 'terraform/unencrypted-ebs-volume',
+  title: 'EBS volume explicitly disables encryption',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-311',
+  docsUrl: DOCS + 'terraformunencrypted-ebs-volume',
+  rationale: 'Unencrypted EBS volumes can expose data at rest to unauthorized access.',
+  fix: 'Set encrypted = true on the EBS volume and use an appropriate KMS key.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of readAssignments(ctx.text, EBS_NAMES)) {
+      // Terraform reads the string "false" as the value false.
+      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_ebs_volume') continue;
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'EBS volume sets encrypted = false, leaving data unencrypted at rest. Set encrypted = true.',
+      });
+    }
+    return findings;
+  },
+});
+
+export const terraformRules = Object.freeze([publicBucketAcl, unencryptedEbsVolume]);

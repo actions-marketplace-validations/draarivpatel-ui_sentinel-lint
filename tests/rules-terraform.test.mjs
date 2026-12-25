@@ -207,3 +207,72 @@ test('stays fast on broken Terraform files', async (t) => {
   assert.ok(!result.diagnostics.some((entry) => entry.code === 'rule-error'));
   assert.ok(performance.now() - start < 15_000);
 });
+
+const EBS_RULE_ID = 'terraform/unencrypted-ebs-volume';
+
+test('flags explicitly unencrypted EBS volumes at the assignment', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_ebs_volume" "data" {
+  encrypted = false # explicit opt-out
+}
+resource "aws_ebs_volume" "other" { encrypted=false }
+resource aws_ebs_volume text { encrypted = "false" }
+`,
+  });
+  const findings = byRule(result, EBS_RULE_ID);
+  assert.deepEqual(findings.map((f) => [f.line, f.column]), [[2, 3], [4, 37], [5, 32]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-311');
+  assert.match(findings[0].message, /encrypted = false/);
+});
+
+test('keeps encrypted and unspecified EBS volumes clean', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_ebs_volume" "safe" { encrypted = true }
+resource "aws_ebs_volume" "default" { size = 10 }
+`,
+  });
+  assert.deepEqual(byRule(result, EBS_RULE_ID), []);
+});
+
+test('ignores EBS comments, strings, heredocs, other blocks and expressions', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `# resource "aws_ebs_volume" "comment" { encrypted = false }
+/* resource "aws_ebs_volume" "comment" { encrypted = false } */
+locals { note = "encrypted = false" }
+resource "aws_ebs_volume" "safe" {
+  # encrypted = false
+  /* encrypted = false */
+  encrypted = true // encrypted = false
+  note = <<-EOT
+    encrypted = false
+    resource "aws_ebs_volume" "fake" { encrypted = false }
+  EOT
+  nested { encrypted = false }
+}
+resource "aws_instance" "other" { encrypted = false }
+module "volume" { encrypted = false }
+resource "aws_ebs_volume" "variable" { encrypted = var.encrypted }
+data "aws_ebs_volume" "read" { encrypted = false }
+resource "aws_ebs_volume" "attribute" { encrypted = false_value }
+`,
+    'example.txt': 'resource "aws_ebs_volume" "ignored" { encrypted = false }',
+  });
+  assert.deepEqual(byRule(result, EBS_RULE_ID), []);
+});
+
+test('caps EBS findings and preserves direct attributes after nested blocks', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_ebs_volume" "nested" {
+  tags = { encrypted = false }
+  encrypted = false /* explicit */
+}
+` + Array.from({ length: 105 }, (_, i) =>
+      `resource "aws_ebs_volume" "data_${i}" { encrypted = false }`).join('\n'),
+  });
+  const findings = byRule(result, EBS_RULE_ID);
+  assert.equal(findings.length, 100);
+  assert.equal(findings[0].line, 3);
+  assert.equal(findings[0].column, 3);
+  assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
+});
