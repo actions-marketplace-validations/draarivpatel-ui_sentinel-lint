@@ -40,6 +40,11 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - The MCP package rule reads the package name behind `npx --loglevel <level>` and `npx --registry <url>` instead of the value of the option.
 - JavaScript and Python strings that go on over a line are read to their end in files with Windows line endings.
 - `word => /^eval/.test(word)` is no longer reported as a call of `eval`.
+- A plugin that has the same rule as its default export and in its `rules` list loads it once.
+- `--include` and `--exclude` with a pattern that is not valid exit with code 2 and name the option.
+- The MCP server reads a config file with comments and trailing commas, like the command line does.
+- `rules --json` prints the warnings about the config to standard error.
+- `init --force` prints one line and exits with code 2 when the config cannot be written.
 
 ## [0.12.2] - 2026-12-25
 
