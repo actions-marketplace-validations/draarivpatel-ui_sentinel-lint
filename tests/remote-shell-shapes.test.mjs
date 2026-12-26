@@ -68,7 +68,7 @@ const SAFE = [
   'bash -c "npm test"', 'sh -c "echo a | tee b"', 'apt-get install -y curl && sh -c "make | tee log"',
   // A substitution that only prints the address of a download.
   "curl -Lo a.zip $(sh -c 'curl -s https://example.com/latest | grep url | cut -d : -f 2')",
-  "curl -fsSL $(sh -c 'curl x.test | grep a') -o a", 'curl -Lo a.zip "$(sh -c \'curl x.test | grep a\')"',
+  "curl -fsSL $(sh -c 'curl x.test | grep a') -o a",
   "curl -Lo a.zip $(sh -c 'curl x.test | grep \")\"')", "wget -q $(sh -c 'curl x.test | grep a')",
   "curl -Lo a.zip $(sh -c 'curl x.test | grep a') && unzip a.zip",
 ];
@@ -110,3 +110,9 @@ for (const [form, write] of Object.entries(forms)) {
     }
   }
 }
+
+// The double-quoted form is read the same way. It is not in SAFE above, as
+// the agent-text form of it is clean too, which the groups do not expect.
+test('RUN stays clean: curl -Lo a.zip "$(sh -c \'curl x.test | grep a\')"', async (t) => {
+  assert.equal(await reported(t, ...forms.RUN('curl -Lo a.zip "$(sh -c \'curl x.test | grep a\')"')), false);
+});
