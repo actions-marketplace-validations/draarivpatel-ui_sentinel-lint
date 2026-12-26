@@ -118,6 +118,15 @@ test('actions/expression-dataflow points from whole array arguments to the split
   assert.deepEqual(finding.related.map(({ line }) => line), [8, 10, 11]);
 });
 
+test('actions/expression-dataflow limits mapfile advice to a single unchanged value', async (t) => {
+  for (const assignment of ['args=(--label bot $T)', 'args+=($T)', 'args=(prefix$T)', 'x="prefix$T"; args=($x)']) {
+    const result = await scanTree(t, { [WORKFLOW]: workflow(assignment + '; gh pr edit 1 "${args[@]}"') });
+    const [finding] = byRule(result, 'actions/expression-dataflow');
+    assert.match(finding.message, /Quote the value in the assignment/, assignment);
+    assert.doesNotMatch(finding.message, /mapfile/, assignment);
+  }
+});
+
 test('actions/expression-dataflow distinguishes split array arguments from stored data', async (t) => {
   await reports(t, [
     'x="$T"; y=($x); tar "${y[@]}"',

@@ -2819,7 +2819,9 @@ function splitArraySource(word, assignment, state, scanState, context) {
       if (indexed?.use === null) continue;
       const provenance = indexed?.provenance ?? source;
       if (provenance.weak || (provenance.number && isWholeValue(part))) continue;
-      return copyProvenance(assignment.name, word, { provenance }, false);
+      const split = copyProvenance(assignment.name, word, { provenance }, false);
+      split.canUseMapfile = !assignment.appends && word.arrayElements.length === 1 && element.parts.length === 1 && isWholeValue(part) && provenance.original === true;
+      return split;
     }
   }
   return null;
@@ -2873,6 +2875,7 @@ function addEvent(events, part, provenance, kind, consumer = null) {
     copyStart: provenance.copyStart ?? null,
     copyEnd: provenance.copyEnd ?? null,
     consumer,
+    ...(provenance.canUseMapfile ? { canUseMapfile: true } : {}),
   });
 }
 
