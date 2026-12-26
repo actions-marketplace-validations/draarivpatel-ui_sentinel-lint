@@ -157,6 +157,27 @@ function maskHelmActions(text) {
 }
 
 /**
+ * What a mapping merges, the winner first. With several `<<` keys the last one wins, because Kubernetes
+ * applies them in the order of the file.
+ */
+const mergeSources = (entries = []) => entries.map((entry) => entry.value).reverse();
+
+/** Earlier mappings of a list win, including the defaults they inherit themselves. */
+function* mergeOrder(sources, mergesOf, step) {
+  const stack = [...sources].reverse();
+  const visited = new Set();
+  while (stack.length > 0 && step()) {
+    const node = resolveNode(stack.pop());
+    if (node === null || visited.has(node)) continue;
+    visited.add(node);
+    if (node.kind === 'map') yield node;
+    else if (node.kind !== 'seq') continue;
+    const children = node.kind === 'seq' ? node.items : mergesOf(node);
+    for (let i = children.length - 1; i >= 0; i -= 1) stack.push(children[i]);
+  }
+}
+
+/**
  * Looks up settings by name. The own entry of a mapping replaces those that
  * come in through `<<` merge keys. What is known about a mapping is kept, so a
  * large one is read once, and so is a merged one that many others share.
@@ -189,24 +210,16 @@ function settingReader(names) {
     return !reader.limited;
   }
 
-  /** The entries of a name in all mappings that merge keys bring in. */
+  /** Keep duplicate keys in the first mapping that supplies the setting. */
   function findMerged(sources, name) {
-    const found = [];
-    const visited = new Set();
-    const queue = [...sources];
-    for (let next = 0; next < queue.length; next += 1) {
-      if (!step()) return found;
-      const map = queue[next];
-      if (map === null || visited.has(map)) continue;
-      visited.add(map);
-      if (map.kind === 'seq') for (const item of map.items) queue.push(resolveNode(item));
-      if (map.kind !== 'map') continue;
-      const fields = fieldsOf(map);
-      for (const entry of fields.get(name) ?? []) found.push(entry);
-      for (const entry of fields.get('<<') ?? []) queue.push(resolveNode(entry.value));
+    const mergesOf = (map) => mergeSources(fieldsOf(map).get('<<'));
+    for (const map of mergeOrder(sources, mergesOf, step)) {
+      const own = fieldsOf(map).get(name);
+      if (own === undefined) continue;
+      reader.steps += own.length;
+      return own;
     }
-    reader.steps += found.length;
-    return found;
+    return [];
   }
 
   /** The same list for the same source, so that a caller can know it again. */
@@ -220,7 +233,7 @@ function settingReader(names) {
       reader.steps += own.length;
       return own;
     }
-    const sources = (fields.get('<<') ?? []).map((entry) => resolveNode(entry.value));
+    const sources = mergeSources(fields.get('<<')).map(resolveNode);
     if (sources.length !== 1) return findMerged(sources, name);
     let known = shared.get(sources[0]);
     if (known === undefined) shared.set(sources[0], known = new Map());
@@ -726,6 +739,7 @@ function apparmorAnnotationCheck(settings) {
         known.names.add(key);
         if (scalarNode(entry.value)?.value === 'unconfined') known.unconfined.push([key, entry]);
       }
+      known.merges.reverse(); // The last `<<` wins, as in mergeSources.
       index.set(map, known);
     }
     return known;
@@ -743,13 +757,10 @@ function apparmorAnnotationCheck(settings) {
       start = merges[0];
     }
 
-    const maps = new Set([start]);
-    for (const map of maps) {
-      if (map?.kind === 'seq') for (const item of map.items) maps.add(resolveNode(item));
-      if (map?.kind === 'map') for (const merged of read(map).merges) maps.add(merged);
+    const sources = [];
+    for (const map of mergeOrder([start], (node) => read(node).merges, settings.step)) {
+      sources.push(read(map));
     }
-    const sources = [...maps].filter((map) => map?.kind === 'map').map(read);
-    settings.steps += maps.size;
     if (sources.every((source) => source.unconfined.length === 0)) return;
     const names = new Set();
     for (const source of sources) {

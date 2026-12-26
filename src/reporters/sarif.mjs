@@ -183,9 +183,14 @@ export function toSarif(result, options = {}) {
   const indexById = new Map(rules.map((rule, index) => [rule.id, index]));
 
   const incomplete = result.incomplete ?? [];
-  const missing = new Set(incomplete.map((reason) => `${reason.code}|${reason.message}`));
-  const notifications = result.diagnostics.map((diagnostic) => ({
-    level: missing.has(`${diagnostic.code}|${diagnostic.message}`) ? 'error' : 'warning',
+  // The engine caps ordinary diagnostics and incomplete reasons separately.
+  // Keep the reason for a failed invocation even after the first cap is full.
+  const key = (entry) => JSON.stringify([entry.code, entry.ruleId, entry.message]);
+  const missing = new Set(incomplete.map(key));
+  const reported = new Set(result.diagnostics.map(key));
+  const diagnostics = [...result.diagnostics, ...incomplete.filter((entry) => !reported.has(key(entry)))];
+  const notifications = diagnostics.map((diagnostic) => ({
+    level: missing.has(key(diagnostic)) ? 'error' : 'warning',
     message: { text: messageText(diagnostic.message) },
     descriptor: { id: diagnostic.code },
     properties: { ...(diagnostic.ruleId === undefined ? {} : { ruleId: diagnostic.ruleId }) },
@@ -221,6 +226,7 @@ export function toSarif(result, options = {}) {
           severityCounts: { ...result.summary.bySeverity },
           suppressed: result.summary.suppressed,
           ...(result.summary.omittedUnchanged === undefined ? {} : { omittedUnchanged: result.summary.omittedUnchanged }),
+          ...(result.summary.omittedRepository === undefined ? {} : { omittedRepository: result.summary.omittedRepository }),
           ...(result.baseline === undefined
             ? {}
             : {

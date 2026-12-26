@@ -1627,3 +1627,26 @@ test('repo/python-xml-etree-unsafe ignores defusedxml and non-code mentions', as
 
   assert.equal(byRule(result, XML_RULE).length, 0);
 });
+
+test('continued strings in CRLF files keep examples out of executable code', async (t) => {
+  const result = await scanTree(t, {
+    'docs.js': ['const help = "Avoid \\', 'eval(input)";', 'eval(input);', ''].join('\r\n'),
+    'docs.py': ['help_text = "Avoid \\', 'subprocess.run(cmd, shell=True)"', 'subprocess.run(cmd, shell=True)', ''].join('\r\n'),
+  });
+  const lines = (rule) => byRule(result, rule).map((hit) => hit.line);
+  assert.deepEqual({
+    js: lines('repo/dangerous-eval'),
+    python: lines('repo/python-subprocess-shell-true'),
+  }, { js: [3], python: [3] });
+});
+
+test('a regex returned by an arrow function is not a call', async (t) => {
+  const result = await scanTree(t, {
+    'checks.js': [
+      'const isEval = word => /^eval(?:uate)?$/i.test(word);',
+      'const evaluate = input => eval(input);',
+      'const ratio = total / eval(input) / count;',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/dangerous-eval').map((hit) => hit.line), [2, 3]);
+});

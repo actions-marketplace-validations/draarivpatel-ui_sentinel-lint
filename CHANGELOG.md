@@ -23,12 +23,31 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 ### Fixed
 
 - `actions/expression-dataflow` reports an untrusted `env` value in the code that another program gets on its command line, such as `python3 -c "$TITLE"`, `node -e`, `perl -e`, `ruby -e`, `php -r` or the program of `awk`. Before, only shells were read this way. Reported by [@thecodeworm](https://github.com/thecodeworm).
+- `rules` now prints configuration warnings even when a plugin fails to load.
+- `scan --changed` breaks out repository-wide omissions in the terminal and dry-run summaries and includes `omittedRepository` in JSON and SARIF. The total left out has not changed.
 - `repo/child-process-injection` no longer reports `exec` on a regular expression, such as `/^a/.exec(text + x)` or a `const` that holds one. Contributed by [@musaaak](https://github.com/musaaak) in [#122](https://github.com/draarivpatel-ui/sentinel-lint/pull/122).
 - `repo/dangerous-html-sink` no longer reports a value that is fixed as a whole: fixed strings joined with `+`, and a fixed string or `null` in brackets. Contributed by [@gravion-ux](https://github.com/gravion-ux) in [#175](https://github.com/draarivpatel-ui/sentinel-lint/pull/175).
 - `scan --output` with a path that cannot be written, such as a folder that does not exist, prints one line and exits with code 2 instead of an internal error with a stack trace. Contributed by [@vivekaashyap](https://github.com/vivekaashyap) in [#174](https://github.com/draarivpatel-ui/sentinel-lint/pull/174).
 - Dockerfiles in a folder named `build`, such as `build/Dockerfile` or `build/package/Dockerfile`, were skipped without a word. They are read now, and everything else in such a folder is still skipped. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#194](https://github.com/draarivpatel-ui/sentinel-lint/pull/194).
 - `container/curl-pipe-shell` no longer reports a command only because a package manager (`apt-get`, `apt`, `apk`, `yum` or `dnf`) appears in it twice. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#196](https://github.com/draarivpatel-ui/sentinel-lint/pull/196).
 - `repo/child-process-injection` no longer reports a file that mentions `child_process` only in a comment, such as one above an SQL `exec` call. A quoted module name such as `'child_process'` still counts, also in a comment. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#195](https://github.com/draarivpatel-ui/sentinel-lint/pull/195).
+- `scan --changed` no longer reports a missing security policy because the README was edited.
+- Terraform rules no longer read the first value of a comparison or a condition as the setting.
+- Compose rules on privileged mode, networking and volumes judge the value that a service, a job or a `pre_start` container really uses, after merges and overrides.
+- Kubernetes rules follow YAML merge order, so a value that an earlier mapping overrides is no longer reported.
+- SARIF names the reason for an incomplete scan also after 100 warnings.
+- A baseline entry is no longer called out of date when its file was not read.
+- `--fix` reuses an existing `env` entry only when its value is exactly the expression. Before, extra spaces or a line break in it could change what the script prints.
+- Workflow rules no longer read an `env` variable or a `with:` input named `run` or `uses` as a script or an action.
+- Findings in agent instruction files point at the right line and column after an instruction that goes on over several lines.
+- The MCP package rule reads the package name behind `npx --loglevel <level>` and `npx --registry <url>` instead of the value of the option.
+- JavaScript and Python strings that go on over a line are read to their end in files with Windows line endings.
+- `word => /^eval/.test(word)` is no longer reported as a call of `eval`.
+- A plugin that has the same rule as its default export and in its `rules` list loads it once.
+- `--include` and `--exclude` with a pattern that is not valid exit with code 2 and name the option.
+- The MCP server reads a config file with comments and trailing commas, like the command line does.
+- `rules --json` prints the warnings about the config to standard error.
+- `init --force` prints one line and exits with code 2 when the config cannot be written.
 
 ## [0.12.2] - 2026-12-25
 

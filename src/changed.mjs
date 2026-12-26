@@ -327,7 +327,7 @@ export function filterChanged(result, paths) {
   let omittedRepository = 0;
   for (const finding of result.findings) {
     const wide = finding.ruleId === MISSING_FILE_RULE;
-    const inChanged = (wide && removed) || hits(finding.file) || (finding.related ?? []).some((entry) => hits(entry.file));
+    const inChanged = wide ? removed : hits(finding.file) || (finding.related ?? []).some((entry) => hits(entry.file));
     if (inChanged) kept.push(finding);
     else {
       omitted += 1;

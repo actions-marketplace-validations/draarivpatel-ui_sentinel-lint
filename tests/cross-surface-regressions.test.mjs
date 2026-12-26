@@ -3361,6 +3361,21 @@ test('an uncertain argument overwrite keeps previously tracked file contents', (
   }
 });
 
+test('an overwrite with text the shell cannot expand replaces the tracked file contents', () => {
+  const script = (overwrite) => 'echo "$TAINTED" > fixture.sh\n' + overwrite + ' > fixture.sh\nbash fixture.sh';
+  for (const overwrite of [
+    `echo 'echo "$HOME"'`,
+    `printf '%s' 'ls *.txt ~ [a] $(date)'`,
+    'echo "echo \\$HOME \\`date\\`"',
+    'echo echo \\$HOME \\*',
+    'echo "ls *.txt ~"',
+    `echo $'echo "$HOME"'`,
+  ]) assert.deepEqual(events(script(overwrite)), [], overwrite);
+  for (const overwrite of ['echo *', `echo 'a'*`, 'echo ~', 'echo "$1"', 'echo "$?"', 'echo "$[1 + 1]"', `echo 'fixed' "$(cat fixture.sh)"`]) {
+    assert.ok(events(script(overwrite)).some(({ consumer }) => consumer === 'bash'), overwrite);
+  }
+});
+
 test('make keeps the file option after an option with an attached argument', () => {
   for (const command of ['make -Cconf -f -', 'make -sIconfigs -f-', 'make -Oline -f /dev/stdin', 'make -j -f -']) {
     const found = events('printf "%s" "$TAINTED" | ' + command);
@@ -3370,11 +3385,13 @@ test('make keeps the file option after an option with an attached argument', () 
 });
 
 test('stdout can copy a file descriptor opened earlier in the same command', () => {
-  for (const redirections of ['3> fixture.sh >&3', '2> fixture.sh >&2', '3> fixture.sh 4>&3 1>&4']) {
+  for (const redirections of ['3> fixture.sh >&3', '2> fixture.sh >&2', '3> fixture.sh 4>&3 1>&4', '3> fixture.sh 1>&3-', '3> fixture.sh >&3-', '3> fixture.sh 4>&3- 1>&4', '3> fixture.sh 1>&"3"-', '3> fixture.sh 1>&"3-" >&3', '> fixture.sh 1>&1-']) {
     const script = 'printf "%s" "$TAINTED" | cat ' + redirections + '\nbash fixture.sh';
     assert.ok(events(script).some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash'), script);
   }
-  assert.deepEqual(events('printf "%s" "$TAINTED" | cat >&3 3> fixture.sh\nbash fixture.sh'), []);
+  for (const redirections of ['>&3 3> fixture.sh', '3> fixture.sh 4>&3- 1>&3', '> fixture.sh 3>&1- 1>&2']) {
+    assert.deepEqual(events('printf "%s" "$TAINTED" | cat ' + redirections + '\nbash fixture.sh'), [], redirections);
+  }
 });
 
 test('group stdout redirections take precedence over a bare exec outside', () => {

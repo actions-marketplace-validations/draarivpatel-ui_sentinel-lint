@@ -183,6 +183,16 @@ test('an invalid --max-findings value is rejected', async (t) => {
   assert.match(result.stderr, /positive integer/);
 });
 
+test('malformed command line globs are usage errors even in an empty folder', async (t) => {
+  const root = await makeTempDir(t);
+  for (const option of ['--include', '--exclude']) {
+    const result = await runCli(['scan', '.', option, 'src/[abc'], root);
+    assert.equal(result.code, EXIT_CODES.usage);
+    assert.match(result.stderr, new RegExp(`${option}.*invalid glob`));
+    assert.equal(result.stdout, '');
+  }
+});
+
 test('an unknown format is rejected', async (t) => {
   const root = await makeTempDir(t);
   const result = await runCli(['scan', '.', '--format', 'xml'], root);
@@ -274,6 +284,30 @@ test('the rules command accepts a JSON format', async (t) => {
   assert.equal(typeof rules[0].docsUrl, 'string');
 });
 
+test('rules reports unknown config keys and rule ids without changing JSON output', async (t) => {
+  const root = await makeTree(t, {
+    '.sentinelrc.json': JSON.stringify({ extends: 'team', rules: { 'team/typo': 'error' } }),
+  });
+  const result = await runCli(['rules', '--json'], root);
+  assert.equal(result.code, EXIT_CODES.ok);
+  assert.equal(JSON.parse(result.stdout).length, RULE_COUNT);
+  assert.match(result.stderr, /unknown configuration key "extends"/);
+  assert.match(result.stderr, /unknown rule "team\/typo"/);
+});
+
+test('rules prints configuration warnings before a plugin load error', async (t) => {
+  const root = await makeTree(t, {
+    '.sentinelrc.json': JSON.stringify({ extends: 'team', plugins: ['missing.mjs'] }),
+  });
+  const result = await runCli(['rules', '--json'], root);
+  assert.equal(result.code, EXIT_CODES.usage);
+  assert.equal(result.stdout, '');
+  assert.deepEqual(result.stderr.trim().split('\n'), [
+    'sentinel-lint: warning: unknown configuration key "extends" ignored',
+    'sentinel-lint: plugin not found: missing.mjs',
+  ]);
+});
+
 test('init writes a starter config', async (t) => {
   const root = await makeTempDir(t);
   const result = await runCli(['init', '.'], root);
@@ -291,6 +325,15 @@ test('init refuses to overwrite without --force', async (t) => {
   assert.match(second.stderr, /already exists/);
   const forced = await runCli(['init', '.', '--force'], root);
   assert.equal(forced.code, EXIT_CODES.ok);
+});
+
+test('init --force reports a directory at the config path as a usage error', async (t) => {
+  const root = await makeTree(t, { '.sentinelrc.json/keep.txt': 'keep' });
+  const result = await runCli(['init', '.', '--force'], root);
+  assert.equal(result.code, EXIT_CODES.usage);
+  assert.match(result.stderr, /could not write.*\.sentinelrc\.json/);
+  assert.equal(result.stdout, '');
+  assert.equal(await readFile(path.join(root, '.sentinelrc.json', 'keep.txt'), 'utf8'), 'keep');
 });
 
 test('--plugin loads an extra rule module', async (t) => {

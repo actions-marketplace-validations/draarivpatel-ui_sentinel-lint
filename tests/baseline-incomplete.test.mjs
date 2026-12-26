@@ -309,3 +309,21 @@ export default defineRule({
   assert.equal(await writeWithoutLinks(await writeTarget(path.join(root, 'long.txt')), 'text'), true);
   assert.equal(await readFile(path.join(root, 'long.txt'), 'utf8'), 'text');
 });
+
+test('the agent cannot call a baseline entry stale when its file was skipped', async (t) => {
+  const file = 'compose.yml';
+  const service = 'services:\n  app:\n    image: alpine:3.20\n    privileged: true\n';
+  const root = await known(t, { 'SECURITY.md': '# Security\n', [file]: service });
+  await write(root, file, service + '#'.repeat(5000));
+  const report = await cli(root, '--format', 'agent', '--baseline', 'baseline.json');
+  assert.equal(report.code, EXIT_CODES.incomplete);
+  assert.match(report.stdout, /INCOMPLETE/);
+  assert.doesNotMatch(report.stderr, /stale baseline/);
+  const quiet = await cli(root, '--quiet', '--baseline', 'baseline.json');
+  assert.doesNotMatch(quiet.stdout, /stale baseline/);
+  assert.doesNotMatch(report.stdout, /stale baseline|no longer match/);
+  assert.match(report.stdout, /1 baseline entry .*not checked/);
+  await write(root, file, service.replace('true', 'false'));
+  const complete = await cli(root, '--format', 'agent', '--baseline', 'baseline.json');
+  assert.match(complete.stdout, /1 stale baseline entry/);
+});

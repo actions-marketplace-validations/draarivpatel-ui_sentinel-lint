@@ -642,6 +642,7 @@ test('the json report carries omittedUnchanged in the summary', async (t) => {
   const result = await runCli(['scan', root, '--format', 'json', '--changed'], root);
   const report = JSON.parse(result.stdout);
   assert.equal(report.summary.omittedUnchanged, 2);
+  assert.equal(report.summary.omittedRepository, 0);
   assert.equal(report.summary.findings, 1);
 });
 
@@ -649,6 +650,29 @@ test('the sarif report carries omittedUnchanged in the run properties', () => {
   const filtered = filterChanged(makeResult(), new Set());
   const log = toSarif(filtered);
   assert.equal(log.runs[0].properties.omittedUnchanged, 1);
+  assert.equal(log.runs[0].properties.omittedRepository, 0);
+});
+
+test('--changed distinguishes repository-wide omissions from unchanged files', async (t) => {
+  const root = await makeRepo(t);
+  await git(root, ['rm', '-q', 'SECURITY.md']);
+  await git(root, ['commit', '-qm', 'no policy']);
+  const scan = async (...flags) => {
+    const result = await runCli(['scan', '.', '--changed', ...flags], root);
+    assert.equal(result.code, EXIT_CODES.ok, result.stderr);
+    return result;
+  };
+  const json = JSON.parse((await scan('--json')).stdout);
+  const sarif = JSON.parse((await scan('--format', 'sarif')).stdout);
+  for (const counts of [json.summary, sarif.runs[0].properties]) {
+    assert.equal(counts.omittedUnchanged, 3);
+    assert.equal(counts.omittedRepository, 1);
+  }
+  const terminal = await scan('--quiet');
+  assert.match(terminal.stdout, /2 in unchanged or ignored files/);
+  assert.match(terminal.stdout, /1 repository-wide/);
+  const dryRun = await scan('--fix-dry-run');
+  assert.match(dryRun.stderr, /1 repository-wide/);
 });
 
 test('the terminal summary names the omitted findings', () => {
@@ -683,9 +707,12 @@ test('a recheck target that starts with a dash is pinned with ./', () => {
   assert.match(command, /scan \.\/-weird/);
 });
 
-test('the json summary omits omittedUnchanged without --changed', () => {
-  const report = JSON.parse(formatJson(makeResult()));
-  assert.equal('omittedUnchanged' in report.summary, false);
+test('JSON and SARIF omit both counts without --changed', () => {
+  const result = makeResult();
+  for (const counts of [JSON.parse(formatJson(result)).summary, toSarif(result).runs[0].properties]) {
+    assert.equal('omittedUnchanged' in counts, false);
+    assert.equal('omittedRepository' in counts, false);
+  }
 });
 
 test('--fix-dry-run with --changed notes the omission on stderr', async (t) => {
@@ -695,5 +722,15 @@ test('--fix-dry-run with --changed notes the omission on stderr', async (t) => {
   // workflow is committed, so modify the workflow to mark it changed.
   await appendFile(path.join(root, '.github', 'workflows', 'ci.yml'), '\n');
   const result = await runCli(['scan', root, '--fix-dry-run', '--changed'], root);
-  assert.match(result.stderr, /files that are unchanged or that git ignores/);
+  assert.match(result.stderr, /in unchanged or ignored files not shown because --changed is active/);
+});
+
+test('--changed ignores a pre-existing missing policy when only the README changes', async (t) => {
+  const root = await makeRepo(t, { 'README.md': '# Project\n' });
+  await git(root, ['rm', '-q', 'SECURITY.md']);
+  await git(root, ['commit', '-qm', 'no policy']);
+  await appendFile(path.join(root, 'README.md'), 'Usage\n');
+  const result = await runCli(['scan', '.', '--changed', '--format', 'agent'], root);
+  assert.equal(result.code, EXIT_CODES.ok, result.stdout);
+  assert.match(result.stdout, /1 of them is about the whole repository/);
 });

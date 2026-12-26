@@ -13,7 +13,7 @@ const VARIABLE_PART = /[A-Za-z0-9_]/;
 const POSIX_SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh']);
 const ASSIGNMENT_BUILTINS = new Set(['export', 'readonly', 'declare', 'local']);
 const REDIRECTION_OPERATORS = new Set(['<', '>', '>>', '<<', '<<-', '>|', '<>', '<&', '>&']);
-const OUTPUT_FD_DUPLICATION_RE = /^>&[ \t]*(?:\d+|-|"\d+"|"-"|'\d+'|'-')(?=$|[\s;&|<>()])/;
+const OUTPUT_FD_DUPLICATION_RE = /^>&[ \t]*(?:\d+-?|-|"\d+"-?|"-"|'\d+'-?|'-')(?=$|[\s;&|<>()])/;
 const BOTH_OUTPUTS_RE = /^(?:&>>?(?![>(&])|>&(?=[ \t]*(?:"(?!\$)|[^\s\d$;&|<>()"-])))/;
 const SEPARATOR_OPERATORS = new Set(['newline', ';', ';;', '&', '&&', '||', '(', ')']);
 const RESERVED_COMMAND_PREFIXES = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'time', '{']);
@@ -399,7 +399,7 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
 
   function ensureWord() {
     if (current === null) {
-      current = { type: 'word', start: baseOffset + index, end: baseOffset + index, parts: [], hadQuote: false, hadEscape: false };
+      current = { type: 'word', start: baseOffset + index, end: baseOffset + index, parts: [], hadQuote: false, hadEscape: false, canExpand: false };
     }
     return current;
   }
@@ -634,11 +634,13 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
       const next = text[index + 1];
       if (next !== undefined && POSITIONAL_RE.test(next)) {
         // It keeps its text, so a word such as "$1" is still a known one.
+        ensureWord().canExpand = true;
         addPart({ ...makeLiteral(`$${next}`, baseOffset + index, baseOffset + index + 2), name: next, quoted: quote === '"' ? 'double' : 'unquoted' });
         index += 2;
         continue;
       }
       if (next === '$' || (next !== undefined && /[0-9?@*#%!-]/.test(next))) {
+        ensureWord().canExpand = true;
         addLiteral(`$${next}`, index, index + 2);
         index += 2;
         continue;
@@ -655,6 +657,8 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
       }
     }
 
+    // Single quoted and escaped text never gets here, so the shell can still expand this.
+    if (char === '$' || char === '`' || (quote === null && /[*?[~]/.test(char))) ensureWord().canExpand = true;
     addLiteral(char, index, index + 1);
     index += 1;
   }
@@ -2367,7 +2371,7 @@ function commandOutputKind(command, words, context, uses, state) {
 function mergesErrorOutput(tokens) {
   return tokens.some((token, index) => {
     const next = tokens[index + 1];
-    if (token.operator === '>&') return staticWordText(next) !== '2';
+    if (token.operator === '>&') return !/^2-?$/.test(staticWordText(next) ?? '');
     if (token.type !== 'operator' || next?.type !== 'operator' || next.operator !== '&' || next.start !== token.end) return false;
     return token.operator === '|' || (token.operator === '>' && staticWordText(tokens[index + 2]) !== '2');
   });
@@ -3748,9 +3752,11 @@ function stdoutFileTarget(command) {
     if (item.operator === '>&') {
       const target = redirectionFdBefore(command, index - 1, 1);
       const value = staticWordText(item.word);
-      const source = /^\d+$/.test(value ?? '') ? Number(value) : null;
+      const source = /^\d+-?$/.test(value ?? '') ? Number.parseInt(value, 10) : null;
       const file = descriptors?.has(source) ? descriptors.get(source) : source === 1 ? undefined : null;
       (descriptors ??= new Map()).set(target, file);
+      // `1>&3-` moves the descriptor, so the one it came from is closed.
+      if (source !== null && source !== target && value.endsWith('-')) descriptors.set(source, null);
     } else if (['>', '>>', '>|', '<', '<>', '<&'].includes(item.operator)) {
       const output = item.operator.startsWith('>');
       const fd = redirectionFdBefore(command, index - 1, output ? 1 : 0);
@@ -3778,6 +3784,12 @@ function teeTargets(words, commandIndex) {
   return operands.filter((text) => !text.startsWith('-')).map((text) => ({ text, append: true }));
 }
 
+/** True when the shell passes a word on as it is written, as in `'echo "$HOME"'`. */
+function isFixedWord(word) {
+  const text = staticWordText(word);
+  return text !== null && (word.canExpand === false || !/[$`*?\[~]/.test(text));
+}
+
 /** Remember what a command such as `cat input > file` or `tee file` put into a file. */
 function noteFileWrite(command, words, inputUse, stdoutTargets, preCommandState, state, context) {
   const { candidates, identityCertain } = command.classification;
@@ -3802,7 +3814,7 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, preCommandState,
     const texts = args.map(staticWordText);
     const assignsVariable = candidate.baseName === 'printf' && texts[0]?.startsWith('-v') === true;
     const format = assignsVariable ? 'plain' : candidate.baseName === 'printf' ? printfOutputKind(texts) : 'arguments';
-    fixedOutput = assignsVariable || texts.every((text) => text !== null && !/[$`*?\[~]/.test(text));
+    fixedOutput = assignsVariable || args.every(isFixedWord);
     outputUse = format === 'plain' ? null : strongestUse(args.flatMap((word) => word.parts), preCommandState, context, 0).found;
     if (outputUse !== null && format === 'quoted') outputUse = { ...outputUse, shellQuoted: true };
   }

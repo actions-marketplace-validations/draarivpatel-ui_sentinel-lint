@@ -50,6 +50,11 @@ function plural(count, singular, pluralForm) {
   return count === 1 ? singular : pluralForm ?? `${singular}s`;
 }
 
+export function formatOmissions({ omittedUnchanged, omittedRepository = 0 }) {
+  if (omittedRepository === 0) return `${omittedUnchanged} in unchanged or ignored files not shown`;
+  return `${omittedUnchanged} not shown (${omittedUnchanged - omittedRepository} in unchanged or ignored files, ${omittedRepository} repository-wide)`;
+}
+
 /**
  * True when the stream looks like an interactive color terminal and NO_COLOR
  * is not set.
@@ -170,14 +175,14 @@ export function formatTerminal(result, options = {}) {
   if (result.baseline !== undefined) {
     summaryParts.push(`${result.baseline.known} known`, `${result.baseline.new} new`);
     if (stale.length > 0) {
-      summaryParts.push(`${stale.length} stale baseline ${plural(stale.length, 'entry', 'entries')}`);
+      summaryParts.push(`${stale.length} ${result.complete === false ? 'unmatched' : 'stale'} baseline ${plural(stale.length, 'entry', 'entries')}`);
     }
   }
   if (result.summary.suppressed > 0) {
     summaryParts.push(`${result.summary.suppressed} suppressed`);
   }
   if (result.summary.omittedUnchanged !== undefined) {
-    summaryParts.push(`${result.summary.omittedUnchanged} in unchanged or ignored files not shown`);
+    summaryParts.push(formatOmissions(result.summary));
   }
   out.push(summaryParts.join(', '));
 
