@@ -18,6 +18,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - `actions/expression-dataflow` no longer reads `$(echo "$TITLE" $((1 + 1)))` as arithmetic because of the `$((1 + 1))` inside it, which was a false alarm. It now reports untrusted text that `echo`, `printf` or `cat` copies into real arithmetic, as in `$(( $(echo "$TITLE") + 1 ))`.
 - `actions/expression-dataflow` follows untrusted text through `$_`, the last word of the command before, as in `mkdir -p "$TITLE" && cd $_`.
 - `actions/expression-dataflow` reads the body of a Bash function whose name has a `-`, `:`, `.` or the like, such as `my-func() { ... }`. Before, an assignment inside it could hide a finding below it.
+- `actions/expression-dataflow` takes `function` for a keyword only where a command starts. The lines behind `echo function main {` are no longer read as the body of a function, which was a false alarm.
 
 ## [0.13.0] - 2026-12-25
 

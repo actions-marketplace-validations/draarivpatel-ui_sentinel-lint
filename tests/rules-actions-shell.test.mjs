@@ -799,6 +799,28 @@ test('actions/expression-dataflow reads the body of a function with any name tha
   await accepts(t, ['x="$T"\ny=()\n{ x=a; }\ntar $x']);
 });
 
+test('actions/expression-dataflow reads function as a keyword only where a command starts', async (t) => {
+  await accepts(t, [
+    'x="$T"\necho function main {\nx=a\ntar $x',
+    'x="$T"\necho a function main { b\nx=a\ntar $x',
+    'x="$T"\n"function" main {\nx=a\ntar $x',
+    'x="$T"\necho a > function main {\nx=a\ntar $x',
+    'x="$T"\nfiles=(function main {)\nx=a\ntar $x',
+    'echo function cat\nx=$(echo "$T" | wc -c)\ntar $x',
+    'echo function wc\nx=$(echo "$T" | wc -c)\ntar $x',
+  ]);
+  await reports(t, [
+    'x="$T"\nfunction main {\nx=a\n}\neval "$x"',
+    'x="$T"\nif true; then function main { x=a; }; fi\neval "$x"',
+    'x="$T"\ntrue && function main { x=a; }\neval "$x"',
+    'x="$T"\n{ function main { x=a; }; }\neval "$x"',
+    'x="$T"\ncase a in a) function main { x=a; };; esac\neval "$x"',
+    'x="$T"\nf() { function main { x=a; }; }\neval "$x"',
+    'function wc { cat; }\nx=$(echo "$T" | wc -c)\ntar $x',
+    'if true; then function wc { cat; }; fi\nx=$(echo "$T" | wc -c)\ntar $x',
+  ]);
+});
+
 const NUMBER = '[[ $T =~ ^[0-9]+$ ]]';
 const USE = '[[ $(( $T )) -eq 1 ]]';
 

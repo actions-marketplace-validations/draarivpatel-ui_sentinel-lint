@@ -1063,13 +1063,30 @@ function maskHeredocBodies(script, heredocs) {
   return chars.join('');
 }
 
+/** The places of `function` where it starts a command. As an argument, as in `echo function main {`, it is a plain word. */
+function functionKeywords(tokens) {
+  const places = new Set();
+  let startsCommand = true;
+  for (const [index, token] of tokens.entries()) {
+    if (token.type === 'operator') {
+      startsCommand = !REDIRECTION_OPERATORS.has(token.operator);
+      continue;
+    }
+    const text = unquotedStaticWordText(token);
+    if (startsCommand && text === 'function') places.add(index);
+    startsCommand &&= RESERVED_COMMAND_PREFIXES.has(text);
+  }
+  return places;
+}
+
 /** Names the script defines as functions, which then hide the programs of that name. */
 function definedFunctionNames(tokens) {
   const names = new Set();
+  const keywords = functionKeywords(tokens);
   for (let index = 0; index < tokens.length; index += 1) {
     const name = staticWordText(tokens[index].type === 'word' ? tokens[index] : null);
     if (name === null) continue;
-    if (name === 'function' && tokens[index + 1]?.type === 'word') names.add(staticWordText(tokens[index + 1]));
+    if (keywords.has(index) && tokens[index + 1]?.type === 'word') names.add(staticWordText(tokens[index + 1]));
     if (tokens[index + 1]?.operator === '(' && tokens[index + 2]?.operator === ')') names.add(name);
   }
   return names;
@@ -1080,6 +1097,7 @@ const FUNCTION_NAME_RE = /^[^\s"'`\\$=*?![\]{}<>|&;()]+$/;
 
 function collectFunctionBodyWords(tokens, functionBraces) {
   const marked = new Map();
+  const keywords = functionKeywords(tokens);
   let nextFunctionBody = 0;
   const wordText = (token) => (token !== undefined && token.type === 'word' ? staticWordText(token) : null);
   const newline = (token) => token !== undefined && token.type === 'operator' && token.operator === 'newline';
@@ -1093,7 +1111,7 @@ function collectFunctionBodyWords(tokens, functionBraces) {
   function functionBrace(index) {
     const name = wordText(tokens[index]);
     let cursor = -1;
-    if (name === 'function') {
+    if (keywords.has(index)) {
       cursor = index + 1;
       while (newline(tokens[cursor])) cursor += 1;
       if (wordText(tokens[cursor]) === null) return -1;
