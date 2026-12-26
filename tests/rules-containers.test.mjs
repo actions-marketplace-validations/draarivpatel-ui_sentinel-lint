@@ -1662,6 +1662,24 @@ test('Compose still checks privileged builds, lifecycle commands and legacy serv
   assert.deepEqual(byRule(result, 'container/privileged-mode').map((f) => f.line), [3, 5, 9]);
 });
 
+test('a legacy Compose service named jobs does not hide the others', async (t) => {
+  const result = await composeScan(t, 'web: {image: "b:1", privileged: true, network_mode: host}\njobs: {image: worker, privileged: true}\n');
+  assert.deepEqual(byRule(result, 'container/privileged-mode').map((f) => f.line), [1, 2]);
+  assert.deepEqual(byRule(result, 'container/host-network').map((f) => f.line), [1]);
+
+  const variable = await composeScan(t, 'x-worker: &worker {image: worker}\njobs:\n  <<: *worker\n  environment: {PRIVILEGED: "true", NETWORK_MODE: host}\n');
+  assert.deepEqual(byRule(variable, 'container/privileged-mode'), []);
+  assert.deepEqual(byRule(variable, 'container/host-network'), []);
+
+  for (const name of ['setup', 'image', 'build']) {
+    const jobs = await composeScan(t, `jobs:\n  ${name}: {image: "b:1", privileged: true}\n  other: {build: {context: .}, privileged: true}\n`);
+    assert.deepEqual(byRule(jobs, 'container/privileged-mode').map((f) => f.line), [2, 3], name);
+  }
+
+  const built = await composeScan(t, 'jobs:\n  build: {context: .}\n  environment: {PRIVILEGED: "true"}\n');
+  assert.deepEqual(byRule(built, 'container/privileged-mode'), []);
+});
+
 test('Compose checks jobs, containers before the start and watch commands', async (t) => {
   const container = '{image: "b:1", privileged: true, network_mode: host, volumes: ["/var/run/docker.sock:/s"]}';
   const result = await composeScan(t, [

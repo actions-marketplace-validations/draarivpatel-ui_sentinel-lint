@@ -739,6 +739,7 @@ function apparmorAnnotationCheck(settings) {
         known.names.add(key);
         if (scalarNode(entry.value)?.value === 'unconfined') known.unconfined.push([key, entry]);
       }
+      known.merges.reverse(); // The last `<<` wins, as in mergeSources.
       index.set(map, known);
     }
     return known;

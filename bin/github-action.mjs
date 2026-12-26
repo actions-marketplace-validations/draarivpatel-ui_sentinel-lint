@@ -350,7 +350,7 @@ export function buildStepSummary(result, inputs, exitCode) {
   if (stale.length > 0) {
     lines.push(
       isIncomplete(result)
-        ? 'Baseline entries without a finding. Their files may not have been checked, so keep them until a complete scan:'
+        ? 'Baseline entries with fewer findings than recorded. Some files may not have been checked, so keep these entries until a complete scan:'
         : 'Stale baseline entries:',
       '',
     );

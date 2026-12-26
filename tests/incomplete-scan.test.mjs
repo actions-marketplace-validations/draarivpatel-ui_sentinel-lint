@@ -310,9 +310,14 @@ test('the step summary shows repository text as text', () => {
 test('the step summary keeps baseline entries of an incomplete scan', () => {
   const baseline = { known: 0, new: 0, stale: [{ file: 'src/app.js', ruleId: 'a/b', count: 1, matched: 0 }] };
   const scan = { summary: { findings: 0, filesScanned: 1 }, findings: [], baseline };
+  // An entry stays here too when only some of its findings are gone.
+  baseline.stale.push({ file: 'src/other.js', ruleId: 'a/b', count: 2, matched: 1 });
+  const some = buildStepSummary({ ...scan, incomplete: [{ code: 'file-limit', message: 'stopped' }] }, { failOn: 'high' }, 2);
+  assert.match(some, /2 unmatched baseline entries\)[^]*fewer findings than recorded[^]*\| src\/other\.js \| a\/b \| 2 \| 1 \|/);
+  baseline.stale.pop();
   const partial = buildStepSummary({ ...scan, incomplete: [{ code: 'file-limit', message: 'stopped' }] }, { failOn: 'high' }, 2);
   assert.match(partial, /1 unmatched baseline entry\)/);
-  assert.match(partial, /keep them until a complete scan/);
+  assert.match(partial, /entries with fewer findings than recorded[^\n]*keep these entries until a complete scan/);
   assert.doesNotMatch(partial, /stale/i);
   assert.match(buildStepSummary({ ...scan, incomplete: [] }, { failOn: 'high' }, 0), /1 stale baseline entry\)[^]*Stale baseline entries:/);
 });
