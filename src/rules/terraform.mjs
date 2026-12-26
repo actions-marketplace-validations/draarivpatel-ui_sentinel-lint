@@ -420,6 +420,40 @@ const rdsPubliclyAccessible = defineRule({
   },
 });
 
+const REDSHIFT_PUBLIC_RESOURCE_TYPES = new Set(['aws_redshift_cluster']);
+
+const redshiftPubliclyAccessible = defineRule({
+  id: 'terraform/redshift-publicly-accessible',
+  title: 'Redshift cluster is publicly accessible',
+  category: 'terraform',
+  severity: 'error',
+  cwe: 'CWE-284',
+  docsUrl: DOCS + 'terraformredshift-publicly-accessible',
+  rationale:
+    'A Redshift cluster with publicly_accessible enabled gets a public address, so only its security group keeps the internet out. Public database endpoints increase exposure to brute force, vulnerability scanning and unauthorized access.',
+  fix:
+    'Set publicly_accessible = false and place the cluster in private subnets. Expose access only through controlled application or bastion paths.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, RDS_PUBLICLY_ACCESSIBLE_NAMES)) {
+      // Terraform reads the string "true" as the value true.
+      if ((word ?? text) !== 'true' || block?.type !== 'resource' || !REDSHIFT_PUBLIC_RESOURCE_TYPES.has(block.labels[0])) {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'Redshift cluster sets publicly_accessible = true, so the cluster gets a public address. Set publicly_accessible to false.',
+      });
+    }
+    return findings;
+  },
+});
+
 /** Only symmetric encryption keys outside a custom key store can rotate. A variable may be any of the others. */
 function kmsKeyCannotRotate(values) {
   // Terraform reads null as a setting that is not there.
@@ -609,4 +643,5 @@ export const terraformRules = Object.freeze([
   rdsPubliclyAccessible,
   kmsKeyRotationDisabled,
   openSecurityGroupIngress,
+  redshiftPubliclyAccessible,
 ]);
