@@ -2022,6 +2022,34 @@ Terraform reads it as `false`. Comments, strings and heredoc text are skipped.
 Only direct attributes of the resource are checked, and variables are not
 resolved. Findings are capped at 100 per file.
 
+## terraform/docdb-unencrypted-cluster
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags `aws_docdb_cluster` resources that explicitly set
+`storage_encrypted = false`. The cluster data and snapshots are then stored
+without encryption at rest.
+
+```hcl
+# finding
+resource "aws_docdb_cluster" "example" {
+  storage_encrypted = false
+}
+
+# safe
+resource "aws_docdb_cluster" "example" {
+  storage_encrypted = true
+}
+```
+
+Set `storage_encrypted = true` when creating the cluster. An existing
+unencrypted cluster cannot be encrypted in place; create an encrypted
+replacement and migrate its data. The string `"false"` counts too, because
+Terraform reads it as `false`. Comments, strings and heredoc text are skipped.
+Only direct attributes of `aws_docdb_cluster` resources are checked, and
+variables are not resolved. Missing attributes are outside this rule's scope.
+Findings are capped at 100 per file.
+
 ## terraform/rds-publicly-accessible
 
 Severity: `error` | CWE: CWE-284 | Applies to: `**/*.tf`
