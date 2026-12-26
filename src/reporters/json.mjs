@@ -31,6 +31,7 @@ export function toJson(result, options = {}) {
       complete: (result.incomplete ?? []).length === 0,
       bySeverity: { ...result.summary.bySeverity },
       ...(result.summary.omittedUnchanged === undefined ? {} : { omittedUnchanged: result.summary.omittedUnchanged }),
+      ...(result.summary.omittedRepository === undefined ? {} : { omittedRepository: result.summary.omittedRepository }),
     },
     ...(result.baseline === undefined
       ? {}

@@ -230,7 +230,7 @@ export interface ScanSummary {
   complete: boolean;
   bySeverity: Record<Severity, number>;
   durationMs: number;
-  /** Present only with --changed: findings left out because their files did not change. */
+  /** Present only with --changed: total findings left out, including repository-wide findings. */
   omittedUnchanged?: number;
   /** How many of those are about the whole repository, not about one file. */
   omittedRepository?: number;
