@@ -19,6 +19,11 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - `actions/expression-dataflow` follows untrusted text through `$_`, the last word of the command before, as in `mkdir -p "$TITLE" && cd $_`.
 - `actions/expression-dataflow` reads the body of a Bash function whose name has a `-`, `:`, `.` or the like, such as `my-func() { ... }`. Before, an assignment inside it could hide a finding below it.
 - `actions/expression-dataflow` takes `function` for a keyword only where a command starts. The lines behind `echo function main {` are no longer read as the body of a function, which was a false alarm.
+- `actions/expression-dataflow` no longer counts `echo` output redirected to stderr, `/dev/null`, the step summary or a file with a fixed path as text captured by `$(...)`. If a later command there could read the file back, it still counts.
+- `actions/expression-dataflow` treats keys in `declare -A m; m[$(echo "$T")]=1` as strings. Indexed array subscripts still count as arithmetic.
+- `actions/expression-dataflow` follows text copied by `echo` in a simple group or `if` into arithmetic. It also checks command output in numeric `[[ ]]` comparisons and `$[ ... ]`.
+- `actions/expression-dataflow` recognizes `%lf`, `%*f`, `%.*f` and `%ld` as numeric `printf` conversions.
+- `actions/expression-dataflow` no longer reports `tar $_` after `export N="${T//[!0-9]/}"`. The filter keeps only digits.
 
 ## [0.13.0] - 2026-12-25
 

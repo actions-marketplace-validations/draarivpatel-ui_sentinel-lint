@@ -746,6 +746,92 @@ test('actions/expression-dataflow reports text that a command copies into arithm
   ]);
 });
 
+test('actions/expression-dataflow only counts output that reaches the substitution', async (t) => {
+  await accepts(t, [
+    'x=$(( $(echo "$T" >&2; echo 1) ))',
+    'x=$(( $(echo "$T" >/dev/null; echo 1) ))',
+    'x=$(( $(echo "$T" > file; echo 1) ))',
+    'x=$(( $(echo "$T" >> "$GITHUB_STEP_SUMMARY"; echo 1) ))',
+    'x=$(echo "$T" > file; echo 1); tar $x',
+    'x=$(echo "$T" > file; echo "$((N + 1))"); tar $x',
+  ]);
+  await reports(t, [
+    'x=$(( $(echo "$T" 2>/dev/null) ))',
+    'x=$(( $(echo "$T" >/dev/stdout) ))',
+    'x=$(echo "$T" > file; cat file); tar $x',
+    'x=$(echo "$T" > file; echo "$(cat file)"); tar $x',
+    'x=$(echo "$T" > file; echo "$(( $(cat file) ))"); tar $x',
+    'x=$(echo "$T" > file; printf "%s\\n" "$(< file)"); (( x > 1 ))',
+  ]);
+});
+
+test('actions/expression-dataflow distinguishes associative keys from arithmetic indexes', async (t) => {
+  await accepts(t, [
+    'declare -A m; m[$(echo "$T")]=1',
+    'declare -A m; m[$T]=1; m[$(echo "$T")]=2',
+    'declare -A m=(); m[$(echo "$T")]=1',
+  ]);
+  await reports(t, [
+    'declare -a m; m[$(echo "$T")]=1',
+    'declare -A m; m[$(echo $T)]=1',
+    'declare -A m; unset m; m[$(echo "$T")]=1',
+    'if false; then declare -A m; fi; m[$(echo "$T")]=1',
+  ]);
+});
+
+test('actions/expression-dataflow follows grouped output and substitutions in Bash arithmetic', async (t) => {
+  await reports(t, [
+    'x=$(( $( (echo "$T") ) ))',
+    'x=$(( $({ echo "$T"; }) ))',
+    'x=$(( $(if true; then echo "$T"; fi) ))',
+    '[[ $(echo "$T") -gt 0 ]]',
+    '[[ 5 -eq "$(echo "$T")" ]]',
+    'x=$[ $(echo "$T") + 1 ]',
+    'echo "$[ T + 1 ]"',
+  ]);
+  await accepts(t, [
+    'x=$(( $( (echo "$T") | wc -c) ))',
+    'x=$(( $({ echo "$T" >/dev/null; echo 1; }) ))',
+    'x=$(( $( (echo "$T") >/dev/null; echo 1) ))',
+    'x=$(( $( { echo "$T"; } >/dev/null; echo 1) ))',
+    'x=$(( $( if true; then echo "$T"; fi >/dev/null; echo 1) ))',
+    'echo "$[ $(echo "$T" | wc -c) ]"',
+    'x=$(( $(if [[ -n "$T" ]]; then echo 1; fi) ))',
+    '[[ $(echo "$T") == "2+3" ]]',
+    '[[ $(echo "$T" | wc -c) -gt 0 ]]',
+    'x=$[ $(echo 1) + 1 ]',
+    'echo \'$[ $(echo "$T") + 1 ]\'',
+  ]);
+});
+
+test('actions/expression-dataflow recognizes width, precision and length in numeric printf conversions', async (t) => {
+  await accepts(t, [
+    'x=$(( $(printf %lf "$T") ))',
+    'x=$(( $(printf %*f 4 "$T") ))',
+    'x=$(( $(printf %.*f 2 "$T") ))',
+    'x=$(( $(printf %ld "$T") ))',
+    'x=$(printf %ld "$T"); tar $x',
+  ]);
+  await reports(t, [
+    'x=$(( $(printf %*s 4 "$T") ))',
+    'x=$(( $(printf %.*s 2 "$T") ))',
+    'x=$(( $(printf "%ld %s" 1 "$T") ))',
+  ]);
+});
+
+test('actions/expression-dataflow accepts a last declaration word filtered to digits', async (t) => {
+  await accepts(t, [
+    'export N="${T//[!0-9]/}"; tar $_',
+    'export N="${T//[^[:digit:]]/}"; tar $_',
+  ]);
+  await reports(t, [
+    'export N="${T/[!0-9]/}"; tar $_',
+    'export N="${T//[!0-9]/}$T"; tar $_',
+    'export N="$T${T//[!0-9]/}"; tar $_',
+    'export N="${T//[!0-9]/}" M="$T"; tar $_',
+  ]);
+});
+
 test('actions/expression-dataflow follows the last word of a command into $_', async (t) => {
   await reports(t, [
     ': "$T"; eval "$_"',

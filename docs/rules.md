@@ -165,8 +165,11 @@ recognizes standard input as script input for psql with a file option naming
 psql or make with its makefile on standard input. An argument to a plain
 remote reader, such as the search word in grep, does not name a program to run.
 
-In `(( ))`, `$(( ))` and `let`, bash also reads a bare `NAME` and runs a command
-in a subscript of its value. That is reported, unless a program made the value.
+In `(( ))`, `$(( ))`, `$[ ]` and `let`, Bash also reads a bare `NAME` and runs a
+command in a subscript of its value. That is reported, unless a program made
+the value. The rule also checks text copied into arithmetic by a command
+such as `echo`, including inside a simple group or `if`. Both operands of a
+numeric comparison such as `[[ $(echo "$NAME") -gt 0 ]]` count as arithmetic.
 
 A digit test such as `[[ $NAME =~ ^[0-9]+$ ]]` makes the value a number only
 where it guards the use: behind `test || exit 1`, `test || return` in a function

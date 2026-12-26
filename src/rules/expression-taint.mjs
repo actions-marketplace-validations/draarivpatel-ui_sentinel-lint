@@ -113,6 +113,25 @@ function endOfSingleQuotes(text, index, reader) {
   return end === -1 || !spendBudget(reader.budget, end - index + 1) ? -1 : end + 1;
 }
 
+/** Find the closing ] of a Bash $[ ... ] expansion, skipping nested keys and quotes. */
+function endOfBracketArithmetic(text, index, reader, depth) {
+  if (depth > MAX_NESTING) return -1;
+  let brackets = 1;
+  for (let cursor = index; cursor < text.length;) {
+    if (!spendBudget(reader.budget)) return -1;
+    if (text[cursor] === '\\') {
+      cursor += 2;
+      continue;
+    }
+    if (text[cursor] === '[') brackets += 1;
+    if (text[cursor] === ']' && --brackets === 0) return cursor + 1;
+    const end = endOfPiece(text, cursor, reader, depth);
+    if (end === -1) return -1;
+    cursor = end || cursor + 1;
+  }
+  return -1;
+}
+
 /** The end of the expansion that starts here, or 0 when none does. */
 function endOfExpansion(text, index, reader, depth, inDouble) {
   if (text[index] === '`') {
@@ -576,6 +595,14 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
     }
 
     if (char === '$' && quote !== "'") {
+      if (doubleBrackets && text[index + 1] === '[') {
+        const end = endOfBracketArithmetic(text, index + 2, reader, 0);
+        if (end !== -1) {
+          addSubstitution(index + 2, end, false, true);
+          index = end;
+          continue;
+        }
+      }
       if (text.startsWith('$(', index)) {
         const end = endOfSubstitution(text, index + 2, reader, 0);
         const isArithmetic = reader.arithmetic;
@@ -2371,7 +2398,9 @@ function startsWithTaint(word, state) {
 function printfOutputKind([first, second]) {
   const format = first === '--' ? second : first;
   if (typeof format !== 'string' || first.startsWith('-v')) return 'arguments';
-  const conversions = format.replaceAll('%%', '').match(/%[-+ 0-9.#]*./gs) ?? [];
+  // A star supplies width or precision from an argument. A length modifier
+  // such as the l in %ld still leaves the final letter as the conversion.
+  const conversions = format.replaceAll('%%', '').match(/%[-+ 0-9.#*]*l?./gs) ?? [];
   if (conversions.every((text) => /[diouxXeEfFgGaA]$/.test(text))) return 'plain';
   // Quotes in the format would end the ones that %q writes.
   return conversions.every((text) => /[diouxXeEfFgGaAq]$/.test(text)) && !/["'`]/.test(format) ? 'quoted' : 'arguments';
@@ -2475,7 +2504,10 @@ const PLAIN_LIST_OPERATORS = new Set(['newline', ';', '&&', '||', '|', '<', '>',
  * A group, a loop, a function, a background command or text that was not read
  * to its end can move input around in ways that are not followed here.
  */
-function plainCommands(tokens, context) {
+function plainCommands(tokens, context, arithmetic) {
+  // In arithmetic we only report a direct copy. A group or if can make one
+  // too, unless its output is redirected or a pipeline transforms it.
+  const groups = arithmetic && !tokens.some((token) => token.operator === '|');
   for (const [index, token] of tokens.entries()) {
     if (token.type === 'word') {
       if (token.parts.some((part) => part.kind === 'var' && EARLIER_TEXT_NAMES.has(part.name))) return null;
@@ -2486,10 +2518,20 @@ function plainCommands(tokens, context) {
     if (token.operator === '&' && beside(index - 1) === '>' && tokens[index + 1]?.type === 'word' && tokens[index + 2]?.type !== 'word') continue;
     if (token.operator === '<<' && beside(index + 1) === '<') continue;
     if (context.heredocsByOperator.get(token.start)?.shellFed === false) continue;
+    if (groups && token.operator === '(' && ['<', '>'].includes(beside(index - 1))) return null;
+    if (groups && (token.operator === '(' || token.operator === ')')) continue;
     if (!PLAIN_LIST_OPERATORS.has(token.operator)) return null;
   }
   const commands = splitSimpleCommands(tokens);
-  return commands.every((command) => command.classification.frameOps.length === 0) ? commands : null;
+  for (const command of commands) {
+    const { frameOps } = command.classification;
+    if (groups && (command.inFunctionBody || command.closedSubshell)) return null;
+    for (const { op, kind } of frameOps) {
+      if (!groups || !['group', 'if', 'fi'].includes(kind)) return null;
+      if (op === 'close' && command.some((item) => item.type === 'redirection-target')) return null;
+    }
+  }
+  return commands;
 }
 
 /** A tainted name given to a command without its $, as in `printenv NAME`. */
@@ -2545,12 +2587,18 @@ function printsFixedWords(tokens, context) {
   return true;
 }
 
+/** Whether the parts of a word hold a command substitution, also inside arithmetic. */
+function runsCommand(parts) {
+  return parts.some((part) => part.kind === 'substitution' &&
+    (part.arithmetic !== true || part.tokens.some((token) => runsCommand(token.parts ?? []))));
+}
+
 /**
  * How attacker text reaches the output of one command substitution. It counts
  * as the attacker's own text unless the whole substitution was understood and
  * every command that gets the text prints something of its own.
  */
-function outputTaint({ tokens, unread }, state, context, depth) {
+function outputTaint({ tokens, unread }, state, context, depth, arithmetic = false) {
   const uses = new Map();
   let strongest = null;
   let incomplete = false;
@@ -2563,7 +2611,7 @@ function outputTaint({ tokens, unread }, state, context, depth) {
     uses.set(token, use.found);
     strongest = strongerUse(strongest, use.found);
   }
-  const commands = unread === true ? null : plainCommands(tokens, context);
+  const commands = unread === true ? null : plainCommands(tokens, context, arithmetic);
   if (commands === null) {
     if (strongest === null) return { found: null, incomplete };
     const fixed = unread !== true && printsFixedWords(tokens, context);
@@ -2573,7 +2621,15 @@ function outputTaint({ tokens, unread }, state, context, depth) {
   let found = null;
   let piped = null;
   const mixed = mergesErrorOutput(tokens);
-  for (const command of commands) {
+  // Keep a file write when a later command could read it back, as in
+  // $(echo "$T" > file; cat file) or echo "$(cat file)". No path resolution is needed here.
+  const lastReader = commands.findLastIndex((command) => {
+    const { candidates, identityCertain } = command.classification;
+    return !identityCertain || candidates.length !== 1 || !ARGUMENT_COPIES.has(candidates[0].baseName) ||
+      context.functionNames?.has(candidates[0].commandName) ||
+      command.some(({ word }) => word !== undefined && runsCommand(word.parts));
+  });
+  for (const [commandIndex, command] of commands.entries()) {
     let fromArguments = null;
     let fromInput = null;
     for (const [index, item] of command.entries()) {
@@ -2596,6 +2652,13 @@ function outputTaint({ tokens, unread }, state, context, depth) {
     if (kind === 'plain' && !mixed) output = { ...any, level: 'weak' };
     else if (kind === 'arguments') output = fromArguments;
     else if (kind === 'input' && fromArguments === null) output = { ...fromInput, derived: fromInput.derived === true || command.classification.candidates[0].baseName !== 'cat' };
+    // Only stdout reaches the substitution or the next stage of a pipe.
+    if (!mixed && (kind === 'arguments' || kind === 'input')) {
+      const target = stdoutFileTarget(command);
+      if (target === null) continue;
+      if (target && target.text !== '/dev/stdout' && fdFileNumber(target.text) === null &&
+          (PLAIN_TARGETS.has(target.text) || (commandIndex >= lastReader && !target.text.includes('\u0000')))) continue;
+    }
     if (command.pipesToNext === true) piped = output;
     else found = strongerUse(found, output);
   }
@@ -4127,13 +4190,7 @@ function analyzeArithmetic(tokens, state, events, context) {
       continue;
     }
     for (const part of token.parts) {
-      if (part.kind === 'substitution') {
-        const before = events.length;
-        analyzeSubstitution(part, state, events, context);
-        // A command such as echo copies the text as it is. Most others print a number.
-        const { found } = part.arithmetic === true ? { found: null } : outputTaint(part, state, context, 0);
-        if (useRank(found) === 3 && found.derived !== true && found.part.digits !== true && !events.slice(before).some((event) => event.start === found.part.start)) addEvent(events, found.part, found.provenance, 'test-expansion');
-      }
+      if (part.kind === 'substitution') analyzeSubstitution(part, state, events, context, true);
       if (part.name !== undefined) use(part);
       put(part.kind === 'literal' && part.name === undefined ? part.text : '$', part.start);
     }
@@ -4147,10 +4204,18 @@ function analyzeArithmetic(tokens, state, events, context) {
   }
 }
 
-function analyzeSubstitution(part, state, events, context) {
+function analyzeSubstitution(part, state, events, context, arithmeticOperand = false) {
   const nested = { ...context, depth: context.depth + 1 };
-  if (part.arithmetic === true) analyzeArithmetic(part.tokens, state, events, nested);
-  else analyzeTokens(part.tokens, new TaintState(state), events, nested);
+  if (part.arithmetic === true) return analyzeArithmetic(part.tokens, state, events, nested);
+  const before = events.length;
+  analyzeTokens(part.tokens, new TaintState(state), events, nested);
+  if (!arithmeticOperand) return;
+  // Count a direct copy once, even when the expansion inside was unquoted.
+  const { found } = outputTaint(part, state, context, 0, true);
+  if (useRank(found) === 3 && found.derived !== true && found.part.digits !== true &&
+      !events.slice(before).some((event) => event.start === found.part.start)) {
+    addEvent(events, found.part, found.provenance, 'test-expansion');
+  }
 }
 
 function analyzeNestedShellCode(word, state, events, context, shell) {
@@ -4334,6 +4399,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
   // Positional parameters inside one function body. They never become the
   // arguments of the script outside it, so each body has its own small map.
   const functionPositionals = new Map();
+  const associativeKeys = new Set();
   let current = 0;
   const isSet = (name, whenEmpty) => {
     const written = writes.names.get(name);
@@ -4599,7 +4665,11 @@ function analyzeTokens(tokens, state, events, outerContext) {
       if (word.arithmetic === true) continue;
 
       for (const part of word.parts) {
-        if (part.kind === 'substitution') analyzeSubstitution(part, stateWithLiveAssignments(preCommandState, visible), events, { ...context, streamIsData: outputIsData(part, wordIndex) });
+        if (part.kind === 'substitution') {
+          const arithmetic = (testRoles ?? shTestRoles)?.get(wordIndex) === 'arith-operand';
+          analyzeSubstitution(part, stateWithLiveAssignments(preCommandState, visible), events,
+            { ...context, streamIsData: outputIsData(part, wordIndex) }, arithmetic);
+        }
         if (part.arraySubscriptStart !== null && part.arraySubscriptStart !== undefined) {
           analyzeArraySubscript(
             part.arraySubscript,
@@ -4628,7 +4698,9 @@ function analyzeTokens(tokens, state, events, outerContext) {
         assignmentOnlyCommand || builtinAssignment || (firstCandidateIndex !== -1 && wordIndex < firstCandidateIndex)
       );
 
-      if (assignmentContext && assignment.subscript !== null) {
+      // The loop above already checked commands inside an associative key.
+      // Only an indexed array evaluates the resulting text as arithmetic.
+      if (assignmentContext && assignment.subscript !== null && !associativeKeys.has(assignment.name)) {
         analyzeAssignmentArraySubscript(
           word,
           assignment,
@@ -4760,18 +4832,31 @@ function analyzeTokens(tokens, state, events, outerContext) {
     }
 
     if (LOCAL_DECLARATIONS.has(resolved.commandName)) {
+      // Only trust a definite first declaration. Bash cannot convert an
+      // existing indexed array to an associative array.
+      let associative = context.bashArrays && canClearTaint && resolved.commandName !== 'local' &&
+        !context.functionNames.has(resolved.commandName) && staticWordText(words[resolved.effectiveIndex + 1]) === '-A';
       for (const word of words.slice(resolved.effectiveIndex + 1)) {
         const text = staticWordText(word);
         if (text === '--') break;
-        if (text !== null && text.startsWith('-')) continue;
+        if (text !== null && text.startsWith('-')) {
+          if (text !== '-A') associative = false;
+          continue;
+        }
         const assignment = assignmentInfo(word);
         const name = assignment?.name ?? (text !== null && /^[A-Za-z_]\w*$/.test(text) ? text : null);
-        if (name !== null) weakenArrayModel(state, name);
+        if (name === null) continue;
+        weakenArrayModel(state, name);
+        if (associative && writes.names.get(name)?.places[0] === current) associativeKeys.add(name);
+        else associativeKeys.delete(name);
       }
     }
     // eval and source run shell text whose assignments this scan does not
     // model. After one, no exact array shape can be trusted any longer.
-    if (candidates.some((candidate) => candidate.commandName === 'eval' || candidate.commandName === 'source' || candidate.commandName === '.')) weakenAllArrayModels(state);
+    if (candidates.some((candidate) => candidate.commandName === 'eval' || candidate.commandName === 'source' || candidate.commandName === '.')) {
+      associativeKeys.clear();
+      weakenAllArrayModels(state);
+    }
 
     const arithmetic = resolved.commandName === 'let' ? words.slice(resolved.effectiveIndex + 1) : words.filter((word) => word.arithmetic === true);
     analyzeArithmetic(arithmetic, preCommandState, events, context);
@@ -4779,6 +4864,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
     if (resolved.commandName === 'unset') {
       for (const name of unsetVariableNames(words, resolved.effectiveIndex)) {
         if (canClearTaint) clearName(name);
+        associativeKeys.delete(name);
         if (replacesArray && state.getArray(name)?.split) {
           splitScopes.write(current, name);
           weakenArrayModel(state, name, true);
@@ -4886,7 +4972,11 @@ function analyzeTokens(tokens, state, events, outerContext) {
 
     if (context.readsLastWord && setsLastWord(command, words)) {
       const last = classification.assignmentOnly || words.at(-1).arrayAssignment === true ? null : words.at(-1);
-      const use = last === null ? null : assignmentTaint(last, preCommandState, context).use;
+      // Bash keeps the whole N=value of a declaration. A digit filter on
+      // one expansion says nothing about the other parts of that value.
+      const declaration = ASSIGNMENT_BUILTINS.has(resolved.commandName) && assignmentInfo(last) !== null;
+      const parts = declaration ? last.parts.filter((part) => !part.digits) : last?.parts;
+      const use = last === null ? null : strongestUse(parts, preCommandState, context, 0).found;
       if (use !== null) store('_', { ...copyProvenance('_', last, use, use.level === 'weak'), number: isNumberWord(last, preCommandState), stored: true });
       // Behind || the command may not have run.
       else if (context.taintClearingEnabled !== false && commands[current - 1]?.operatorsBehind.includes('||') !== true) store('_', undefined);
