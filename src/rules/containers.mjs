@@ -678,22 +678,22 @@ function effectiveEntries(nodes, name) {
   return [...new Set(nodes.map(createServiceKeyResolver(name)))].flat();
 }
 
+/** The items of the lists that `name` holds in these mappings, each list once. */
+function listItems(nodes, name) {
+  const lists = new Set(effectiveEntries(nodes, name).map((entry) => resolveNode(entry.value)));
+  return [...lists].flatMap((list) => (list?.kind === 'seq' ? list.items : []));
+}
+
 function composeSettings(ctx, name, accepts) {
   const yaml = readYamlFile(ctx);
   const services = composeServices(yaml);
   const scopes = [...services];
   if (name === 'privileged') {
-    // Builds and lifecycle commands can request privileges independently.
+    // Builds, lifecycle commands and watch commands can request privileges independently.
     for (const entry of effectiveEntries(services, 'build')) scopes.push(entry.value);
-    const seen = new Set();
-    for (const key of ['post_start', 'pre_stop']) {
-      for (const entry of effectiveEntries(services, key)) {
-        const list = resolveNode(entry.value);
-        if (list?.kind !== 'seq' || seen.has(list)) continue;
-        seen.add(list);
-        for (const item of list.items) scopes.push(item);
-      }
-    }
+    scopes.push(...listItems(services, 'post_start'), ...listItems(services, 'pre_stop'));
+    const develop = effectiveEntries(services, 'develop').map((entry) => entry.value);
+    for (const entry of effectiveEntries(listItems(develop, 'watch'), 'exec')) scopes.push(entry.value);
   }
   return effectiveEntries(scopes, name)
     .filter((entry) => accepts(composeValue(entry.value)))
@@ -824,19 +824,27 @@ const dockerSocketMount = defineRule({
 const MAX_CAP_ADD_FINDINGS = 100;
 
 /**
- * The mapping of every Compose service. Behind a YAML mistake, a loose mapping may be the rest of a service.
+ * The mapping of every container a Compose file describes: its services, its jobs and what runs before a service starts.
+ * Behind a YAML mistake, a loose mapping may be the rest of a service.
  */
 function composeServices(yaml) {
   // Shared by the whole file, so that many `services` keys with one mapping stay cheap. Documents share no mappings.
   const read = new Set();
   const resolveServices = createServiceKeyResolver('services');
+  const resolveJobs = createServiceKeyResolver('jobs');
+  // A job can have the name `image` or `build` too, but then it has an image or build of its own.
+  const resolvers = ['image', 'build'].map(createServiceKeyResolver);
+  const settings = (node) => resolvers.flatMap((resolve) => resolve(node));
   const services = yaml.documents.flatMap((root) => {
     const entries = resolveServices(root);
-    // Legacy Compose files put services directly at the document root.
-    if (entries.length === 0) return servicesIn(root, read);
-    return entries.flatMap((entry) => servicesIn(entry.value, read));
+    const jobs = resolveJobs(root);
+    if (entries.length > 0) return [...entries, ...jobs].flatMap((entry) => servicesIn(entry.value, read));
+    // Legacy Compose files put services directly at the document root, where one can be named `jobs`.
+    const groups = jobs.filter((entry) => !settings(entry.value).some((setting) => settings(setting.value).length === 0));
+    return [...groups.flatMap((entry) => servicesIn(entry.value, read)), ...servicesIn(root, read)];
   });
-  return [...services, ...yaml.strays];
+  services.push(...yaml.strays);
+  return [...services, ...listItems(services, 'pre_start')];
 }
 
 /**

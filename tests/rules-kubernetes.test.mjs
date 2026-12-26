@@ -1434,3 +1434,20 @@ test('nested annotation merges take precedence over later mappings', async (t) =
   ].join('\n');
   assert.deepEqual(await apparmorFindings(t, text), []);
 });
+
+test('the last of several merge keys wins in pod annotations', async (t) => {
+  const name = 'container.apparmor.security.beta.kubernetes.io/app';
+  const pod = (...profiles) =>
+    ['kind: Pod', 'metadata:', '  annotations:', ...profiles.map((profile) => `    <<: ${profile}`), 'spec: {containers: [{name: app}]}'].join('\n');
+  const open = `{${name}: unconfined}`;
+  const closed = `{${name}: runtime/default}`;
+  assert.equal((await apparmorFindings(t, pod(closed, open))).length, 1);
+  assert.equal((await apparmorFindings(t, pod(`{<<: ${closed}}`, open))).length, 1);
+  assert.deepEqual(await apparmorFindings(t, pod(open, closed)), []);
+});
+
+test('the last of several merge keys in one Kubernetes mapping wins', async (t) => {
+  const pod = (first, second) => ['kind: Pod', 'spec:', `  <<: {hostNetwork: ${first}}`, `  <<: {hostNetwork: ${second}}`];
+  const text = [...pod(false, true), '---', ...pod(true, false)].join('\n');
+  assert.deepEqual(await hostPositions(t, text), [[4, 8]]);
+});

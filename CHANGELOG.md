@@ -30,7 +30,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - `repo/child-process-injection` no longer reports a file that mentions `child_process` only in a comment, such as one above an SQL `exec` call. A quoted module name such as `'child_process'` still counts, also in a comment. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#195](https://github.com/draarivpatel-ui/sentinel-lint/pull/195).
 - `scan --changed` no longer reports a missing security policy because the README was edited.
 - Terraform rules no longer read the first value of a comparison or a condition as the setting.
-- Compose rules on privileged mode, networking and volumes judge the value that a service really uses, after merges and overrides.
+- Compose rules on privileged mode, networking and volumes judge the value that a service, a job or a `pre_start` container really uses, after merges and overrides.
 - Kubernetes rules follow YAML merge order, so a value that an earlier mapping overrides is no longer reported.
 - SARIF names the reason for an incomplete scan also after 100 warnings.
 - A baseline entry is no longer called out of date when its file was not read.

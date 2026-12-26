@@ -38,6 +38,78 @@ const CODE_RE =
 // The parts of a string: escapes, the start of an interpolation, its end and the end of the line.
 const STRING_RE = /\\[^\n]|\$\$\{|%%\{|[$%]\{|"|\n/g;
 
+// What matters in the rest of an expression: comments, strings, heredocs, brackets, line ends and operators.
+const REST_RE = /(?<comment>#[^\n]*|\/\/[^\n]*|\/\*[^]*?(?:\*\/|$))|"|<<|\|\||&&|[=!<>]=|\n|[^\s\w]/g;
+const MAX_EXPRESSION = 4096;
+
+/** Where the string that starts at `start` ends, with the strings in its interpolations. */
+function stringEnd(text, start, limit) {
+  const open = ['"'];
+  let index = start + 1;
+  while (index < limit && open.length > 0) {
+    const char = text[index];
+    if (open.at(-1) !== '"') {
+      if (char === '"' || char === '{') open.push(char);
+      else if (char === '}') open.pop();
+    } else if (char === '"') {
+      open.pop();
+    } else if (char === '\\') {
+      index += 1;
+    } else if ((char === '$' || char === '%') && text[index + 1] === '{') {
+      open.push('{');
+      index += 1;
+    } else if ((char === '$' || char === '%') && text.startsWith(`${char}{`, index + 1)) {
+      // "$${" is plain text.
+      index += 2;
+    }
+    index += 1;
+  }
+  return index;
+}
+
+/**
+ * True when the literal before `at` settles the whole expression: `false && x` is always false and `true || x`
+ * always true. `parentheses` is the number of brackets that are open around the literal.
+ */
+function settlesExpression(text, at, word, parentheses) {
+  const operator = text.slice(at, at + 2);
+  if (!(word === 'false' && operator === '&&') && !(word === 'true' && operator === '||')) return false;
+  const limit = Math.min(text.length, at + MAX_EXPRESSION);
+  let around = parentheses;
+  let inside = 0;
+  // The brackets around the literal have just ended, so an operator that follows takes their result.
+  let closed = false;
+  let index = at + 2;
+  while (index < limit) {
+    REST_RE.lastIndex = index;
+    const match = REST_RE.exec(text);
+    if (match === null || match.index >= limit) break;
+    index = REST_RE.lastIndex;
+    const token = match[0];
+    if (match.groups.comment !== undefined) continue;
+    if (token === '"') {
+      index = stringEnd(text, match.index, limit);
+    } else if (token === '\n') {
+      if (inside === 0 && around === 0) return true;
+    } else if ('([{'.includes(token)) {
+      inside += 1;
+    } else if (inside > 0) {
+      if (')]}'.includes(token)) inside -= 1;
+    } else if (token === ')' && around > 0) {
+      around -= 1;
+      closed = true;
+    } else if (')]},'.includes(token)) {
+      return around === 0;
+    } else if (token === operator) {
+      // The same chain goes on, such as `false && a && b`.
+      closed = false;
+    } else if (closed || token === '?' || token === '<<' || (token === '||' && word === 'false')) {
+      return false;
+    }
+  }
+  return around === 0 && inside === 0 && limit === text.length;
+}
+
 /** Where the line stands that ends a heredoc, the one that holds only its name. Its text starts at `start`. */
 function heredocEnd(text, start, name) {
   let from = start;
@@ -129,7 +201,7 @@ function readAssignments(text, names, listNames = names) {
         continue;
       }
       if (match[0] === '\n' && parentheses > 0) continue;
-      if ('=!?<>+-*/%&|.['.includes(match[0][0])) {
+      if ('=!?<>+-*/%&|.['.includes(match[0][0]) && !settlesExpression(text, match.index, literal.word ?? literal.text, parentheses)) {
         literal.word = undefined;
         literal.text = undefined;
       }

@@ -156,7 +156,13 @@ function maskHelmActions(text) {
   return chars.join('');
 }
 
-/** Earlier mappings win, including the defaults they inherit themselves. */
+/**
+ * What a mapping merges, the winner first. With several `<<` keys the last one wins, because Kubernetes
+ * applies them in the order of the file.
+ */
+const mergeSources = (entries = []) => entries.map((entry) => entry.value).reverse();
+
+/** Earlier mappings of a list win, including the defaults they inherit themselves. */
 function* mergeOrder(sources, mergesOf, step) {
   const stack = [...sources].reverse();
   const visited = new Set();
@@ -206,7 +212,7 @@ function settingReader(names) {
 
   /** Keep duplicate keys in the first mapping that supplies the setting. */
   function findMerged(sources, name) {
-    const mergesOf = (map) => (fieldsOf(map).get('<<') ?? []).map((entry) => entry.value);
+    const mergesOf = (map) => mergeSources(fieldsOf(map).get('<<'));
     for (const map of mergeOrder(sources, mergesOf, step)) {
       const own = fieldsOf(map).get(name);
       if (own === undefined) continue;
@@ -227,7 +233,7 @@ function settingReader(names) {
       reader.steps += own.length;
       return own;
     }
-    const sources = (fields.get('<<') ?? []).map((entry) => resolveNode(entry.value));
+    const sources = mergeSources(fields.get('<<')).map(resolveNode);
     if (sources.length !== 1) return findMerged(sources, name);
     let known = shared.get(sources[0]);
     if (known === undefined) shared.set(sources[0], known = new Map());
@@ -733,6 +739,7 @@ function apparmorAnnotationCheck(settings) {
         known.names.add(key);
         if (scalarNode(entry.value)?.value === 'unconfined') known.unconfined.push([key, entry]);
       }
+      known.merges.reverse(); // The last `<<` wins, as in mergeSources.
       index.set(map, known);
     }
     return known;
