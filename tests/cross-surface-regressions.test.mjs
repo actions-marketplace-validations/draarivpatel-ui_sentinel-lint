@@ -3426,6 +3426,20 @@ test('stdout follows a shell-allocated descriptor from earlier in the same comma
   assert.deepEqual(events('exec {fd}>fixture.sh\necho "$TAINTED" >&$fd\nbash fixture.sh'), []);
 });
 
+test('an unknown stdout descriptor keeps the file from before it', () => {
+  for (const script of [
+    'echo "$TAINTED" >fixture.sh >&$out',
+    '{ echo "$TAINTED" >&$out; } >fixture.sh',
+    '(echo "$TAINTED" >&"$out") >fixture.sh',
+    '{ echo "$TAINTED" >&${out:-1}; } >fixture.sh',
+    'for i in 1; do echo "$TAINTED" >&$out; done >fixture.sh',
+    'exec >fixture.sh\necho "$TAINTED" >&$out',
+  ]) assert.deepEqual(events(script + '\nbash fixture.sh').map(({ kind, consumer }) => [kind, consumer]), [['shell-input', 'bash']], script);
+
+  // The usual way to put stdout back.
+  assert.deepEqual(events('exec {saved}>&1 >fixture.sh\necho fixed\nexec >&$saved\necho "$TAINTED"\nbash fixture.sh'), []);
+});
+
 test('group stdout redirections take precedence over a bare exec outside', () => {
   for (const body of [
     '{ echo "$TAINTED"; } > title.txt',

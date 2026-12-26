@@ -3920,6 +3920,8 @@ function expandedOutputFd(word) {
  */
 function stdoutFileTarget(command) {
   let descriptors;
+  const lastWord = command.findLast((item) => item.type === 'word')?.word;
+  const bareExec = lastWord !== undefined && staticWordText(lastWord) === 'exec';
   for (const [index, item] of command.entries()) {
     if (item.type !== 'redirection-target') continue;
     if (item.operator === '>&') {
@@ -3927,6 +3929,9 @@ function stdoutFileTarget(command) {
       const value = staticWordText(item.word);
       const expanded = value === null ? expandedOutputFd(item.word) : null;
       const source = expanded?.source ?? (/^\d+-?$/.test(value ?? '') ? Number.parseInt(value, 10) : null);
+      // `>&$X` with a name from elsewhere can be stdout itself, so the file from before stays.
+      // `exec >&$saved` puts back the output from before the file.
+      if (value === null && !descriptors?.has(source) && !bareExec) continue;
       const file = descriptors?.has(source) ? descriptors.get(source) : source === 1 ? undefined : null;
       (descriptors ??= new Map()).set(target, file);
       // `1>&3-` moves the descriptor, so the one it came from is closed.
