@@ -292,11 +292,17 @@ sentinel-lint scan . --changed=main
 Without a value the revision is `HEAD`. The changed set is what differs from
 the revision in the working tree, plus staged and untracked files. A finding in
 an unchanged file still counts when one of its related locations is in a
-changed file. Every report format says how many findings in unchanged files
-were left out: the terminal summary counts them, JSON carries
-`summary.omittedUnchanged` and SARIF carries
-`runs[0].properties.omittedUnchanged`. A missing `SECURITY.md` is among them,
-unless the change removed the file. The agent format prints a command to check
+changed file. The terminal and agent reports say how many findings were left
+out and how many of those concern the whole repository. For example, a missing
+`SECURITY.md` counts as a repository-wide omission unless the change removed it.
+
+In the [JSON summary](../schemas/report-summary.schema.json),
+`summary.omittedUnchanged` is the total left out and `summary.omittedRepository`
+is the repository-wide part of that total. Do not add the two counts. SARIF
+uses the same names under `runs[0].properties`. Both counts are present even
+when zero and absent without `--changed`.
+
+The agent format prints a command to check
 again that names the commit id, because `HEAD` moves with the next commit.
 When the scan path is not inside a git repository, git is missing or the
 revision does not name a commit, the command exits 2. A revision that starts

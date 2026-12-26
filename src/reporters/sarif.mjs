@@ -226,6 +226,7 @@ export function toSarif(result, options = {}) {
           severityCounts: { ...result.summary.bySeverity },
           suppressed: result.summary.suppressed,
           ...(result.summary.omittedUnchanged === undefined ? {} : { omittedUnchanged: result.summary.omittedUnchanged }),
+          ...(result.summary.omittedRepository === undefined ? {} : { omittedRepository: result.summary.omittedRepository }),
           ...(result.baseline === undefined
             ? {}
             : {
