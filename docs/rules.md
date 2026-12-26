@@ -2129,9 +2129,10 @@ resource "aws_security_group" "ssh" {
 Restrict CIDR blocks to trusted networks and narrow the port range. Egress
 blocks and `type = "egress"` rules, private CIDRs and ports such as 443 are not
 reported, and neither is port 22 or 3389 for UDP or ICMP only. Variables and
-the results of functions are not resolved, and `ingress = [...]` as an attribute
-is not read. Comments, strings and heredocs are skipped, and findings are capped
-at 100 per file.
+the results of functions are not resolved. A literal `ingress = [...]` attribute
+is read when its list entries are plain objects; computed lists and
+objects inside dynamic expressions are not resolved. Comments, strings and
+heredocs are skipped, and findings are capped at 100 per file.
 
 ## Adding a rule
 
