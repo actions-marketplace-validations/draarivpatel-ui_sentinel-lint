@@ -937,6 +937,17 @@ test('reads one line ingress objects and leaves out what has to be worked out', 
   );
 });
 
+test('reads many broken ingress lists and a huge ingress object', async (t) => {
+  const open = '  ingress {\n    from_port = 22\n    to_port = 22\n    protocol = "tcp"\n    cidr_blocks = ["0.0.0.0/0"]\n  }\n';
+  const started = performance.now();
+  const result = await scanTree(t, {
+    'broken.tf': 'ingress = ["\n"<<X"]\n'.repeat(25_000) + 'ingress = ["\n"/*"]\n'.repeat(25_000),
+    'huge.tf': `resource "aws_security_group" "a" {\n${open}  ingress = [{ ${'type=1,'.repeat(130_000)} }]\n}\n`,
+  });
+  assert.deepEqual(byRule(result, OPEN_SECURITY_GROUP_RULE_ID).map((finding) => [finding.file, finding.line]), [['huge.tf', 2]]);
+  assert.ok(performance.now() - started < 10_000);
+});
+
 test('keeps an ingress clean that is not open, or not known to be open', async (t) => {
   const result = await scanTree(t, {
     'udp.tf': group(['from_port = 22', 'to_port = 22', 'protocol = "udp"', OPEN]),

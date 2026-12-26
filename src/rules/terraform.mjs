@@ -298,17 +298,18 @@ function readAssignments(text, names, listNames = names, initialBlock = null, ba
 }
 
 /**
- * The plain objects of the list from `listOffset` to `listEnd`. Expressions are left out. The
- * reader above found the end, so a file with many broken lists is still read only once.
+ * The plain objects of the list from `listOffset` to `listEnd`. Expressions are left out. Only
+ * the text of the list is read, so many broken lists do not each search the rest of the file.
  */
-function literalObjectRanges(text, listOffset, listEnd) {
+function literalObjectRanges(file, listOffset, listEnd) {
+  const text = file.slice(listOffset, listEnd);
   const ranges = [];
   const delimiters = [{ close: ']' }];
   let objectStart;
   let itemStart = true;
   let afterObject = false;
-  let index = listOffset + 1;
-  while (index < listEnd) {
+  let index = 1;
+  while (index < text.length) {
     CODE_RE.lastIndex = index;
     const match = CODE_RE.exec(text);
     const { heredoc, skip } = match.groups;
@@ -321,7 +322,7 @@ function literalObjectRanges(text, listOffset, listEnd) {
       continue;
     }
     if (match[0] === '"') {
-      index = stringEnd(text, match.index, listEnd);
+      index = stringEnd(text, match.index, text.length);
       if (delimiters.length === 1) {
         if (itemStart) itemStart = false;
         afterObject = false;
@@ -366,7 +367,7 @@ function literalObjectRanges(text, listOffset, listEnd) {
       if (current.close !== match[0]) return [];
       const closed = delimiters.pop();
       if (closed.object) {
-        ranges.push({ start: objectStart, end: match.index + 1 });
+        ranges.push({ start: listOffset + objectStart, end: listOffset + match.index + 1 });
         afterObject = true;
       }
     }
@@ -717,15 +718,10 @@ const openSecurityGroupIngress = defineRule({
       if (assignment.name !== 'ingress' || assignment.listEnd === undefined) continue;
       for (const range of literalObjectRanges(ctx.text, assignment.listOffset, assignment.listEnd)) {
         const block = { type: 'ingress', labels: [], parent: assignment.block, offset: range.start };
-        objectAssignments.push(
-          ...readAssignments(
-            ctx.text.slice(range.start + 1, range.end - 1),
-            SECURITY_GROUP_NAMES,
-            SECURITY_GROUP_NAMES,
-            block,
-            range.start + 1,
-          ),
-        );
+        const inside = ctx.text.slice(range.start + 1, range.end - 1);
+        for (const setting of readAssignments(inside, SECURITY_GROUP_NAMES, SECURITY_GROUP_NAMES, block, range.start + 1)) {
+          objectAssignments.push(setting);
+        }
       }
     }
 
