@@ -14,6 +14,7 @@ const POSIX_SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh']);
 const ASSIGNMENT_BUILTINS = new Set(['export', 'readonly', 'declare', 'local']);
 const REDIRECTION_OPERATORS = new Set(['<', '>', '>>', '<<', '<<-', '>|', '<>', '<&', '>&']);
 const OUTPUT_FD_DUPLICATION_RE = /^>&[ \t]*(?:\d+-?|-|"\d+"-?|"-"|'\d+'-?|'-')(?=$|[\s;&|<>()])/;
+const EXPANDED_OUTPUT_FD_RE = /^>&[ \t]*"?\$/;
 const BOTH_OUTPUTS_RE = /^(?:&>>?(?![>(&])|>&(?=[ \t]*(?:"(?!\$)|[^\s\d$;&|<>()"-])))/;
 const SEPARATOR_OPERATORS = new Set(['newline', ';', ';;', '&', '&&', '||', '(', ')']);
 const RESERVED_COMMAND_PREFIXES = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'time', '{']);
@@ -532,11 +533,17 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
       const two = text.slice(index, index + 2);
       const three = text.slice(index, index + 3);
       // `&> file`, `&>> file` and `>& file` write the output and the errors to one file.
-      if (two === '>&' && OUTPUT_FD_DUPLICATION_RE.test(text.slice(index, index + 64))) {
-        finishWord();
-        pushOperator(tokens, '>&', baseOffset + index, baseOffset + index + 2);
-        index += 2;
-        continue;
+      if (two === '>&') {
+        const lookahead = text.slice(index, index + 64);
+        const expanded = EXPANDED_OUTPUT_FD_RE.test(lookahead);
+        if (expanded || OUTPUT_FD_DUPLICATION_RE.test(lookahead)) {
+          finishWord();
+          pushOperator(tokens, '>&', baseOffset + index, baseOffset + index + 2);
+          // An expansion can also name a file.
+          if (expanded) tokens.at(-1).unknownTarget = true;
+          index += 2;
+          continue;
+        }
       }
       const both = two === '&>' || two === '>&' ? BOTH_OUTPUTS_RE.exec(text.slice(index, index + 64))?.[0] : undefined;
       if (both !== undefined) {
@@ -560,8 +567,6 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
       if (char === ';' || char === '&' || char === '|' || char === '<' || char === '>' || char === '(' || char === ')') {
         finishWord();
         pushOperator(tokens, char, baseOffset + index, baseOffset + index + 1);
-        // `>&"$X"` writes a file when X is no descriptor.
-        if (two === '>&' && /^>&[ \t]*"?\$/.test(text.slice(index, index + 64))) tokens[tokens.length - 1].unknownTarget = true;
         index += 1;
         continue;
       }
@@ -719,7 +724,7 @@ function fileKey(word) {
 function redirectionFdBefore(command, operatorIndex, defaultFd = 0) {
   const before = command[operatorIndex - 1];
   if ((before?.type !== 'word' && before?.type !== 'redirection-fd') || before.word.end !== command[operatorIndex]?.token.start) return defaultFd;
-  const text = staticWordText(before.word);
+  const text = unquotedStaticWordText(before.word);
   if (text !== null && /^\d+$/.test(text)) return Number(text);
   const dynamic = text === null ? null : /^\{[A-Za-z_]\w*\}$/.test(text);
   return dynamic === true ? text : defaultFd;
@@ -2054,9 +2059,9 @@ function splitSimpleCommands(tokens) {
       continue;
     }
     if (REDIRECTION_OPERATORS.has(token.operator)) {
-      // `3<file` is a redirection of descriptor 3, not the operand `3`.
+      // A descriptor next to the operator belongs to the redirection.
       const before = current[current.length - 1];
-      if (before?.type === 'word' && before.word.end === token.start && /^(?:\d+|\{[A-Za-z_]\w*\})$/.test(staticWordText(before.word) ?? '')) before.type = 'redirection-fd';
+      if (before?.type === 'word' && before.word.end === token.start && /^(?:\d+|\{[A-Za-z_]\w*\})$/.test(unquotedStaticWordText(before.word) ?? '')) before.type = 'redirection-fd';
       current.push({ type: 'redirection-operator', token });
       pendingRedirection = token.operator;
       continue;
@@ -3783,6 +3788,22 @@ function shellInputSource(words, { commandName, baseName, effectiveIndex }) {
   return isShell ? { stdin: true } : null;
 }
 
+/** The name of a shell-allocated descriptor referenced by a plain expansion. */
+function expandedOutputFd(word) {
+  const [part, suffix] = word.parts;
+  if (part?.kind !== 'var' || !/^[A-Za-z_]\w*$/.test(part.name)) return null;
+  // For a braced expansion only accept the name itself, with no subscript or operator.
+  if (part.braced && part.end - part.start !== part.name.length + 3) return null;
+  if (word.parts.length === 1) return { source: `{${part.name}}`, moves: false };
+  // Bash only moves a descriptor when the trailing dash is unquoted.
+  const afterExpansion = part.end + (part.quoted === 'double' ? 1 : 0);
+  if (word.parts.length === 2 && suffix.kind === 'literal' && suffix.text === '-' &&
+      suffix.start === afterExpansion && suffix.end === suffix.start + 1) {
+    return { source: `{${part.name}}`, moves: true };
+  }
+  return null;
+}
+
 /**
  * The last stdout redirection: a file, null for a descriptor, or undefined
  * when it still uses the output from outside this command.
@@ -3794,14 +3815,17 @@ function stdoutFileTarget(command) {
     if (item.operator === '>&') {
       const target = redirectionFdBefore(command, index - 1, 1);
       const value = staticWordText(item.word);
-      const source = /^\d+-?$/.test(value ?? '') ? Number.parseInt(value, 10) : null;
+      const expanded = value === null ? expandedOutputFd(item.word) : null;
+      const source = expanded?.source ?? (/^\d+-?$/.test(value ?? '') ? Number.parseInt(value, 10) : null);
       const file = descriptors?.has(source) ? descriptors.get(source) : source === 1 ? undefined : null;
       (descriptors ??= new Map()).set(target, file);
       // `1>&3-` moves the descriptor, so the one it came from is closed.
-      if (source !== null && source !== target && value.endsWith('-')) descriptors.set(source, null);
-    } else if (['>', '>>', '>|', '<', '<>', '<&'].includes(item.operator)) {
+      const moves = expanded?.moves ?? value?.endsWith('-');
+      if (source !== null && source !== target && moves) descriptors.set(source, null);
+    } else if (['>', '>>', '>|', '<', '<>', '<&', '<<', '<<-'].includes(item.operator)) {
       const output = item.operator.startsWith('>');
-      const fd = redirectionFdBefore(command, index - 1, output ? 1 : 0);
+      const operatorIndex = index - (isHereStringTarget(command, index, item) ? 2 : 1);
+      const fd = redirectionFdBefore(command, operatorIndex, output ? 1 : 0);
       const text = output ? fileKey(item.word) : '';
       (descriptors ??= new Map()).set(fd, text === '' ? null : { text, append: item.operator === '>>' });
     }

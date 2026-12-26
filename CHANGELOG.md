@@ -8,6 +8,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 - Added `terraform/redshift-publicly-accessible`, which reports a Redshift cluster that sets `publicly_accessible = true`. Contributed by [@vivekaashyap](https://github.com/vivekaashyap) in [#209](https://github.com/draarivpatel-ui/sentinel-lint/pull/209).
 
+### Fixed
+
+- `actions/expression-dataflow` follows text written to a script through a shell-allocated file descriptor when the same command opens and uses it.
+
 ## [0.13.0] - 2026-12-25
 
 ### Added
