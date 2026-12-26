@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeShellTaint } from '../src/rules/expression-taint.mjs';
+import { safeArrays, splitArrays } from './array-scripts.mjs';
 import { byRule, scanTree } from './helpers.mjs';
 
 const WORKFLOW = '.github/workflows/a.yml';
@@ -103,6 +104,109 @@ test('actions/expression-dataflow does not widen typed input suppression beyond 
   ].join('\n');
   const result = await scanTree(t, { [WORKFLOW]: mixed });
   assert.equal(byRule(result, 'actions/expression-dataflow').length, 1);
+});
+
+test('actions/expression-dataflow points from whole array arguments to the split assignment', async (t) => {
+  const script = 'files=($CHANGED_FILES)\ntar "${files[@]}"';
+  const result = await scanTree(t, { [WORKFLOW]: workflow(script).replace('T:', 'CHANGED_FILES:') });
+  const findings = byRule(result, 'actions/expression-dataflow');
+  assert.equal(findings.length, 1);
+  const [finding] = findings;
+  assert.equal(finding.line, 11);
+  assert.match(finding.message, /files/);
+  assert.match(finding.message, /mapfile -t files <<< "\$CHANGED_FILES"/);
+  assert.deepEqual(finding.related.map(({ line }) => line), [8, 10, 11]);
+});
+
+test('actions/expression-dataflow limits mapfile advice to a single unchanged value', async (t) => {
+  for (const assignment of [
+    'args=(--label bot $T)', 'args+=($T)', 'args=(prefix$T)', 'x="prefix$T"; args=($x)',
+    'readonly args=($T)', 'declare -a args=($T)', 'typeset -a args=($T)', 'local args=($T)',
+  ]) {
+    const result = await scanTree(t, { [WORKFLOW]: workflow('f() { ' + assignment + '; gh pr edit 1 "${args[@]}"; }; f') });
+    const [finding] = byRule(result, 'actions/expression-dataflow');
+    assert.match(finding.message, /Quote the value in the assignment/, assignment);
+    assert.doesNotMatch(finding.message, /mapfile/, assignment);
+  }
+});
+
+test('actions/expression-dataflow distinguishes split array arguments from stored data', async (t) => {
+  await reports(t, [
+    'x="$T"; y=($x); tar "${y[@]}"',
+    'files=(fixed "$T" ${T}); tar "${files[@]}"',
+    'files+=($T); tar "${files[@]}"',
+    'files=($T); files+=(fixed); tar "${files[@]}"',
+    'files=($T); args=("${files[@]}"); tar "${args[@]}"',
+    'files=($T); mapfile -O 1 files <<< fixed; tar "${files[@]}"',
+    'IFS=,; files=($T); tar "${files[@]}"',
+  ]);
+  await accepts(t, [
+    'files=($T)',
+    'files=("$T"); tar "${files[@]}"',
+    'files=($T); files=(fixed); tar "${files[@]}"',
+    'files=($T); files=("$T"); tar "${files[@]}"',
+    'files=($T); tar "${files[0]}" "${files[*]}"',
+    'files=([0]=$T); tar "${files[@]}"',
+    'IFS=""; files=($T); tar "${files[@]}"',
+    '[[ $T =~ ^[0-9]+$ ]] || exit 1\nfiles=($T); tar "${files[@]}"',
+    'n=$(gh api "x/$T" --jq .id); files=($n); tar "${files[@]}"',
+    'read -ra files <<< "$T"; tar "${files[@]}"',
+    'files=($T); read -ra files <<< "$T"; tar "${files[@]}"',
+    'mapfile -t files <<< "$T"; tar "${files[@]}"',
+    'files=($T); mapfile -t files <<< "$T"; tar "${files[@]}"',
+  ]);
+  await accepts(t, ['files=($T); tar "${files[@]}"'], { shell: 'zsh' });
+});
+
+test('actions/expression-dataflow clears split arrays in the block that replaces them', async (t) => {
+  await accepts(t, safeArrays);
+});
+
+test('actions/expression-dataflow keeps split arrays across optional or isolated replacements', async (t) => {
+  await reports(t, splitArrays);
+});
+
+test('actions/expression-dataflow keeps scalar typeset handling outside Bash arrays', () => {
+  const script = 'f() { typeset x=$T; echo "$x"; }; f';
+  const { events } = analyzeShellTaint(script, [{ name: 'T', sourceEnv: 'T' }]);
+  assert.deepEqual(events.map(({ kind, start }) => [kind, start]), [['unquoted', script.indexOf('$T')]]);
+});
+
+test('actions/expression-dataflow follows the split element rather than a quoted neighbor', () => {
+  const script = 'files=("$A" $B); tar "${files[@]}"';
+  const { events } = analyzeShellTaint(script, ['A', 'B'].map((name) => ({ name, sourceEnv: name })));
+  assert.deepEqual(events.map((event) => event.sourceEnv), ['B']);
+});
+
+test('actions/expression-dataflow keeps the array source when only one element changes', () => {
+  const script = 'files=($T); files[0]="$U"; tar "${files[@]}"';
+  const { events } = analyzeShellTaint(script, ['T', 'U'].map((name) => ({ name, sourceEnv: name })));
+  assert.deepEqual(events.map((event) => event.sourceEnv), ['T']);
+});
+
+test('actions/expression-dataflow reports each split array source once', async (t) => {
+  const script = 'files=($T $U); tar "${files[@]}"';
+  const yaml = workflow(script).replace('        run:', '          U: ${{ github.event.pull_request.body }}\n        run:');
+  const result = await scanTree(t, { [WORKFLOW]: yaml });
+  const findings = byRule(result, 'actions/expression-dataflow');
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings.map((finding) => finding.related[0].line).sort(), [8, 9]);
+  for (const finding of findings) assert.doesNotMatch(finding.message, /mapfile/);
+
+  const copied = 'files=("$A" $T $U $T); args=("${files[@]}"); tar "${args[@]}"';
+  const { events } = analyzeShellTaint(copied, ['A', 'T', 'U'].map((name) => ({ name, sourceEnv: name })));
+  assert.deepEqual(events.map((event) => event.sourceEnv), ['T', 'U']);
+});
+
+test('actions/expression-dataflow keeps one report for an already unsafe array use', () => {
+  for (const [use, kind] of [
+    ['"${files[@]}"', 'command-word'],
+    ['tar ${files[@]}', 'unquoted'],
+    ['eval "${files[@]}"', 'dangerous-consumer'],
+  ]) {
+    const { events } = analyzeShellTaint(`files=($T); ${use}`, [{ name: 'T', sourceEnv: 'T' }]);
+    assert.deepEqual(events.map((event) => event.kind), [kind], use);
+  }
 });
 
 test('actions/expression-dataflow keeps the strongest of several uses in a copy', async (t) => {

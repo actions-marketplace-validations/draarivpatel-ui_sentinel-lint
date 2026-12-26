@@ -10,7 +10,8 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
-- `actions/expression-dataflow` follows text written to a script through a shell-allocated file descriptor when the same command opens and uses it.
+- `actions/expression-dataflow` now reports `tar "${files[@]}"` when Bash has already split an untrusted value in `files=($CHANGED_FILES)`. Quoting the array at that point does not put the words back together.
+- `actions/expression-dataflow` follows text written to a script through a shell-allocated file descriptor when the same command opens and uses it. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#211](https://github.com/draarivpatel-ui/sentinel-lint/pull/211).
 
 ## [0.13.0] - 2026-12-25
 
