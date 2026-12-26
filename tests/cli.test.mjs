@@ -295,6 +295,19 @@ test('rules reports unknown config keys and rule ids without changing JSON outpu
   assert.match(result.stderr, /unknown rule "team\/typo"/);
 });
 
+test('rules prints configuration warnings before a plugin load error', async (t) => {
+  const root = await makeTree(t, {
+    '.sentinelrc.json': JSON.stringify({ extends: 'team', plugins: ['missing.mjs'] }),
+  });
+  const result = await runCli(['rules', '--json'], root);
+  assert.equal(result.code, EXIT_CODES.usage);
+  assert.equal(result.stdout, '');
+  assert.deepEqual(result.stderr.trim().split('\n'), [
+    'sentinel-lint: warning: unknown configuration key "extends" ignored',
+    'sentinel-lint: plugin not found: missing.mjs',
+  ]);
+});
+
 test('init writes a starter config', async (t) => {
   const root = await makeTempDir(t);
   const result = await runCli(['init', '.'], root);

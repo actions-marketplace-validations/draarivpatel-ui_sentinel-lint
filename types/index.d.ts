@@ -1,5 +1,5 @@
 /**
- * Type definitions for sentinel-lint 0.12.2.
+ * Type definitions for sentinel-lint 0.13.0.
  *
  * The package ships no JavaScript build step, so these declarations are the
  * contract for editor and TypeScript consumers. They are hand maintained and
@@ -230,7 +230,7 @@ export interface ScanSummary {
   complete: boolean;
   bySeverity: Record<Severity, number>;
   durationMs: number;
-  /** Present only with --changed: findings left out because their files did not change. */
+  /** Present only with --changed: total findings left out, including repository-wide findings. */
   omittedUnchanged?: number;
   /** How many of those are about the whole repository, not about one file. */
   omittedRepository?: number;

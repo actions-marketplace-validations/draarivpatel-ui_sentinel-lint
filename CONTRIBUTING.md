@@ -25,7 +25,9 @@ finish. The exact files are named in each ready-to-claim specification.
 
 1. **Pick a specification.** Open [GOOD_FIRST_ISSUES.md](GOOD_FIRST_ISSUES.md),
    choose an unclaimed item, and keep its rule id, globs, severity and acceptance
-   criteria unchanged unless the issue discussion says otherwise.
+   criteria unchanged unless the issue discussion says otherwise. Say in the issue
+   that you want it and wait until it is assigned to you, so that two people do
+   not write the same rule.
 2. **Add the rule.** Create or edit the `src/rules/*.mjs` file named in the
    specification and export a `defineRule` descriptor. Follow the closest existing
    rule in `src/rules/actions.mjs`, `src/rules/mcp.mjs` or `src/rules/repo.mjs`,

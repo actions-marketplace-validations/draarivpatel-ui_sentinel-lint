@@ -117,6 +117,36 @@ for a shell to run, as in `echo "$NAME" | bash`, `eval "$(echo "$NAME")"` and
 `bash <(echo "$NAME")`. Text quoted with `printf %q` or `@sh` of `jq` is
 accepted there.
 
+In Bash, `files=($CHANGED_FILES)` splits the value into words and expands
+filename patterns before storing the elements. The rule reports the use in
+`tar "${files[@]}"` and points back to the assignment. The quotes around the
+array cannot put a file name with spaces back together. For a single value,
+use `files=("$CHANGED_FILES")`. To replace the entire array with one file name
+per line in Bash 4 or later, use `mapfile -t files <<< "$CHANGED_FILES"`.
+This gives one empty element for empty input. To keep other arguments, quote
+the value in place or read the lines into a separate array and append them
+with `files+=("${extra[@]}")`. Keep the quotes around `"${files[@]}"`.
+
+Code on the command line of another program is reported in the same way:
+`python3 -c`, `perl -e`, `ruby -e`, `node -e` and `-p`, `bun -e`, `deno eval`,
+`php -r`, `Rscript -e`, `lua -e`, `osascript -e` and the program of `awk`.
+Keep that code fixed and read the value from the environment inside it, as in
+`python3 -c 'import os; print(os.environ["NAME"])'`. An argument behind the code
+is accepted for `python3` and `deno`, and `awk` takes the value with
+`-v name="$NAME"`. Other programs do not take it as plain data:
+
+- `node`, `bun`, `ruby`, `php` and `osascript` go on reading options, so a value
+  that starts with a dash, such as `--eval=...` for `node`, can change what runs.
+  Put `--` in front of it, as in
+  `node -e 'console.log(process.argv[1])' -- "$NAME"`.
+- `perl` does the same, and with `-n`, `-p`, `-a`, `-F` or `<>` it also opens its
+  arguments, where a name that ends in `|` runs as a command. Use `$ENV{NAME}`.
+- `lua` runs its first argument as a script, so use `os.getenv`.
+- `Rscript` reads a later `-e`, so use `Sys.getenv` for more than one value.
+
+A program behind `sudo` or `env` is followed too, but not one that another tool
+starts, such as `uv run python -c`.
+
 The input of a command counts as well. A here-string such as `<<< "$NAME"` and
 text in a pipe are followed into shells, interpreters such as `python3`, `read`,
 loops, functions, files and the script of `bash -c`. A here-string is accepted
@@ -126,6 +156,14 @@ output goes to the log, to `$GITHUB_OUTPUT`, to the job summary, into a variable
 or into a comparison in `[[ ]]`. Every other here-string is reported. Behind a
 plain pipe, as in `echo "$NAME" | tool`, a program that sentinel-lint does not
 know is not reported.
+
+Within the same script, the rule tracks text that echo or printf writes to a
+file and output sent there by a bare exec redirection. A descriptor copy such
+as 2>&1 does not end the command or hide the next redirection. The rule also
+recognizes standard input as script input for psql with a file option naming
+/dev/stdin or an equivalent descriptor, and for simple SSH commands that run
+psql or make with its makefile on standard input. An argument to a plain
+remote reader, such as the search word in grep, does not name a program to run.
 
 In `(( ))`, `$(( ))` and `let`, bash also reads a bare `NAME` and runs a command
 in a subscript of its value. That is reported, unless a program made the value.
@@ -1686,7 +1724,8 @@ Severity: `warning` | CWE: CWE-776 | Applies to: `**/*.py`
 
 Flags calls that read XML with the Python standard library: `parse`,
 `iterparse`, `fromstring`, `fromstringlist`, `XML` and `XMLID` of
-`xml.etree.ElementTree`, `parse` and `parseString` of `xml.dom.minidom`,
+`xml.etree.ElementTree` and `xml.etree.cElementTree`, `parse` and `parseString`
+of `xml.dom.minidom`,
 `xml.dom.pulldom` and `xml.sax`, `xml.sax.make_parser` and
 `xml.parsers.expat.ParserCreate`. These parsers expand entities, so with older
 versions of the expat library a small XML file can use up memory or processor
@@ -1983,6 +2022,34 @@ Terraform reads it as `false`. Comments, strings and heredoc text are skipped.
 Only direct attributes of the resource are checked, and variables are not
 resolved. Findings are capped at 100 per file.
 
+## terraform/docdb-unencrypted-cluster
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags `aws_docdb_cluster` resources that explicitly set
+`storage_encrypted = false`. The cluster data and snapshots are then stored
+without encryption at rest.
+
+```hcl
+# finding
+resource "aws_docdb_cluster" "example" {
+  storage_encrypted = false
+}
+
+# safe
+resource "aws_docdb_cluster" "example" {
+  storage_encrypted = true
+}
+```
+
+Set `storage_encrypted = true` when creating the cluster. An existing
+unencrypted cluster cannot be encrypted in place; create an encrypted
+replacement and migrate its data. The string `"false"` counts too, because
+Terraform reads it as `false`. Comments, strings and heredoc text are skipped.
+Only direct attributes of `aws_docdb_cluster` resources are checked, and
+variables are not resolved. Missing attributes are outside this rule's scope.
+Findings are capped at 100 per file.
+
 ## terraform/rds-publicly-accessible
 
 Severity: `error` | CWE: CWE-284 | Applies to: `**/*.tf`
@@ -2007,6 +2074,34 @@ Set `publicly_accessible = false` and place the database in private subnets.
 The string `"true"` counts too, because Terraform reads it as `true`. Comments,
 strings and heredoc text are skipped. Only direct attributes of the two
 resources are checked, and variables are not resolved. Findings are capped at 100 per file.
+
+## terraform/redshift-publicly-accessible
+
+Severity: `error` | CWE: CWE-284 | Applies to: `**/*.tf`
+
+Flags `aws_redshift_cluster` resources that explicitly set
+`publicly_accessible = true`. The cluster then gets a public address, and
+only its security group keeps the internet out.
+
+```hcl
+# finding
+resource "aws_redshift_cluster" "example" {
+  publicly_accessible = true
+}
+
+# safe
+resource "aws_redshift_cluster" "example" {
+  publicly_accessible = false
+}
+```
+
+Set `publicly_accessible = false` and place the cluster in private subnets.
+The string `"true"` counts too, because Terraform reads it as `true`. Comments,
+strings and heredoc text are skipped. Only direct attributes of the resource
+are checked, and variables are not resolved. Findings are capped at 100 per file.
+
+Versions of the AWS provider before 6 make a cluster public when the setting is
+missing. This rule does not report that, so write the setting down there.
 
 ## terraform/kms-key-rotation-disabled
 

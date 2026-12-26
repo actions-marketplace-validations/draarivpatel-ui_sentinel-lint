@@ -388,6 +388,38 @@ const unencryptedRdsInstance = defineRule({
   },
 });
 
+const unencryptedDocdbCluster = defineRule({
+  id: 'terraform/docdb-unencrypted-cluster',
+  title: 'DocumentDB cluster storage encryption is disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-311',
+  docsUrl: DOCS + 'terraformdocdb-unencrypted-cluster',
+  rationale:
+    'A DocumentDB cluster with storage encryption explicitly disabled stores cluster data and snapshots unencrypted at rest, which can expose sensitive data if the underlying storage is accessed without authorization.',
+  fix:
+    'Set storage_encrypted = true when creating the cluster. For an existing unencrypted cluster, create an encrypted replacement and migrate its data; encryption cannot be enabled in place.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, RDS_ENCRYPTION_NAMES)) {
+      // Terraform reads the string "false" as the value false.
+      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_docdb_cluster') {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'DocumentDB cluster explicitly disables storage encryption. Set storage_encrypted to true.',
+      });
+    }
+    return findings;
+  },
+});
+
 const rdsPubliclyAccessible = defineRule({
   id: 'terraform/rds-publicly-accessible',
   title: 'RDS instance is publicly accessible',
@@ -414,6 +446,40 @@ const rdsPubliclyAccessible = defineRule({
       findings.push({
         ...positionAt(ctx.text, offset),
         message: 'RDS instance sets publicly_accessible = true, so the database gets a public address. Set publicly_accessible to false.',
+      });
+    }
+    return findings;
+  },
+});
+
+const REDSHIFT_PUBLIC_RESOURCE_TYPES = new Set(['aws_redshift_cluster']);
+
+const redshiftPubliclyAccessible = defineRule({
+  id: 'terraform/redshift-publicly-accessible',
+  title: 'Redshift cluster is publicly accessible',
+  category: 'terraform',
+  severity: 'error',
+  cwe: 'CWE-284',
+  docsUrl: DOCS + 'terraformredshift-publicly-accessible',
+  rationale:
+    'A Redshift cluster with publicly_accessible enabled gets a public address, so only its security group keeps the internet out. Public database endpoints increase exposure to brute force, vulnerability scanning and unauthorized access.',
+  fix:
+    'Set publicly_accessible = false and place the cluster in private subnets. Expose access only through controlled application or bastion paths.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, RDS_PUBLICLY_ACCESSIBLE_NAMES)) {
+      // Terraform reads the string "true" as the value true.
+      if ((word ?? text) !== 'true' || block?.type !== 'resource' || !REDSHIFT_PUBLIC_RESOURCE_TYPES.has(block.labels[0])) {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'Redshift cluster sets publicly_accessible = true, so the cluster gets a public address. Set publicly_accessible to false.',
       });
     }
     return findings;
@@ -609,4 +675,6 @@ export const terraformRules = Object.freeze([
   rdsPubliclyAccessible,
   kmsKeyRotationDisabled,
   openSecurityGroupIngress,
+  redshiftPubliclyAccessible,
+  unencryptedDocdbCluster,
 ]);

@@ -22,6 +22,7 @@ import { ConfigError, CONFIG_FILE, DEFAULT_CONFIG, loadConfig } from './config.m
 import { resolveRules, scan } from './engine.mjs';
 import { assertValidGlob } from './globs.mjs';
 import { formatReport, REPORTER_NAMES } from './reporters/index.mjs';
+import { formatOmissions } from './reporters/terminal.mjs';
 import { applyFixes, formatFixDiff, formatFixSummary, planFixes } from './fix.mjs';
 import { PluginError, loadPluginRules } from './plugins.mjs';
 import { loadBuiltinRules, RULE_COUNT } from './rules/index.mjs';
@@ -540,7 +541,7 @@ async function commandScan(options, io) {
   }
 
   if (fixDiff !== null && result.summary.omittedUnchanged !== undefined) {
-    write(io.stderr, `sentinel-lint: ${result.summary.omittedUnchanged} findings in files that are unchanged or that git ignores are not reported because --changed is active\n`);
+    write(io.stderr, `sentinel-lint: ${formatOmissions(result.summary)} because --changed is active\n`);
   }
 
   if (writeBaselinePath !== null) {
@@ -574,10 +575,10 @@ async function commandRules(options, io) {
     cwd: io.cwd,
     ...(options.config === null ? {} : { configPath: options.config }),
   });
+  writeWarnings(io, configResult.warnings);
 
   const rules = await loadRulesForScan(configResult, options.plugins);
   const { rules: active, diagnostics } = resolveRules(rules, configResult.config);
-  writeWarnings(io, configResult.warnings);
   writeWarnings(io, diagnostics.map((entry) => entry.message));
 
   if (options.format === 'json') {

@@ -363,6 +363,53 @@ resource "aws_db_instance" "nested" {
   assert.deepEqual(byRule(result, RDS_RULE_ID), []);
 });
 
+const DOCDB_RULE_ID = 'terraform/docdb-unencrypted-cluster';
+
+test('detects DocumentDB clusters with explicitly unencrypted storage', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_docdb_cluster" "primary" {
+  storage_encrypted = false
+}
+resource aws_docdb_cluster text { storage_encrypted = "false" }`,
+  });
+
+  const findings = byRule(result, DOCDB_RULE_ID);
+
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [[2, 3], [4, 35]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-311');
+  assert.match(findings[0].message, /storage_encrypted/);
+});
+
+test('does not flag encrypted or unresolved DocumentDB settings', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_docdb_cluster" "encrypted" {
+  storage_encrypted = true
+}
+resource "aws_docdb_cluster" "defaulted" {
+  engine = "docdb"
+}
+resource "aws_docdb_cluster" "variable" {
+  storage_encrypted = var.encrypted
+}
+resource "aws_docdb_cluster" "commented" {
+  # storage_encrypted = false
+  description = "storage_encrypted = false"
+  policy = <<-EOT
+    storage_encrypted = false
+  EOT
+}
+resource "aws_rds_cluster" "other" { storage_encrypted = false }
+resource "aws_docdb_cluster_instance" "instance" { storage_encrypted = false }
+data "aws_docdb_cluster" "read" { storage_encrypted = false }
+module "docdb" { storage_encrypted = false }
+`,
+  });
+
+  assert.deepEqual(byRule(result, DOCDB_RULE_ID), []);
+});
+
 const RDS_PUBLICLY_ACCESSIBLE_RULE_ID = 'terraform/rds-publicly-accessible';
 
 test('detects RDS instances that are publicly accessible', async (t) => {
@@ -429,6 +476,71 @@ resource "aws_db_instance" "nested" {
   });
 
   assert.deepEqual(byRule(result, RDS_PUBLICLY_ACCESSIBLE_RULE_ID), []);
+});
+
+const REDSHIFT_PUBLICLY_ACCESSIBLE_RULE_ID = 'terraform/redshift-publicly-accessible';
+
+test('detects Redshift clusters that are publicly accessible', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_redshift_cluster" "primary" {
+  publicly_accessible = true
+}
+resource aws_redshift_cluster text { publicly_accessible = "true" }
+`,
+  });
+
+  const findings = byRule(result, REDSHIFT_PUBLICLY_ACCESSIBLE_RULE_ID);
+
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [[2, 3], [4, 38]]);
+  assert.equal(findings[0].severity, 'error');
+  assert.equal(findings[0].cwe, 'CWE-284');
+  assert.match(findings[0].message, /publicly_accessible/);
+});
+
+test('does not flag Redshift clusters with public access disabled', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_redshift_cluster" "primary" {
+  publicly_accessible = false
+}
+resource "aws_redshift_cluster" "defaulted" {
+  cluster_identifier = "example"
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, REDSHIFT_PUBLICLY_ACCESSIBLE_RULE_ID), []);
+});
+
+test('ignores publicly_accessible in comments, strings, heredocs and unrelated resources', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_redshift_cluster" "primary" {
+  # publicly_accessible = true
+  /* publicly_accessible = true */
+  description = "publicly_accessible = true"
+  policy = <<-EOT
+    publicly_accessible = true
+  EOT
+}
+resource "aws_db_instance" "instance" {
+  publicly_accessible = true
+}
+resource "aws_rds_cluster" "cluster" {
+  publicly_accessible = true
+}
+module "redshift" {
+  publicly_accessible = true
+}
+data "aws_redshift_cluster" "read" { publicly_accessible = true }
+resource "aws_redshift_cluster" "variable" { publicly_accessible = var.public }
+resource "aws_redshift_cluster" "nested" {
+  tags = { publicly_accessible = true }
+  x_publicly_accessible = true
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, REDSHIFT_PUBLICLY_ACCESSIBLE_RULE_ID), []);
 });
 
 const KMS_ROTATION_RULE_ID = 'terraform/kms-key-rotation-disabled';

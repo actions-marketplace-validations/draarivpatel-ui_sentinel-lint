@@ -6,11 +6,22 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
+- Added `terraform/docdb-unencrypted-cluster`, which reports a DocumentDB cluster that sets `storage_encrypted = false`. Contributed by [@Devesh-Yadav10](https://github.com/Devesh-Yadav10) in [#212](https://github.com/draarivpatel-ui/sentinel-lint/pull/212).
+- Added `terraform/redshift-publicly-accessible`, which reports a Redshift cluster that sets `publicly_accessible = true`. Contributed by [@vivekaashyap](https://github.com/vivekaashyap) in [#209](https://github.com/draarivpatel-ui/sentinel-lint/pull/209).
+
+### Fixed
+
+- `actions/expression-dataflow` now reports `tar "${files[@]}"` when Bash has already split an untrusted value in `files=($CHANGED_FILES)`. Quoting the array at that point does not put the words back together.
+- `actions/expression-dataflow` follows text written to a script through a shell-allocated file descriptor when the same command opens and uses it. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#211](https://github.com/draarivpatel-ui/sentinel-lint/pull/211).
+
+## [0.13.0] - 2026-12-25
+
+### Added
+
 - `sentinel-lint explain <rule-id>` prints the rule's section of the rule reference as plain text, with its default severity and the ignore comment. An unknown id exits 2 and names the closest known ids.
 - `scan --format agent` writes a short Markdown report for coding agents: the verdict first, each finding once with its fix and the matching explain command, identical findings grouped, at most 50 groups, and the exact command that checks the fixes again at the end. Text from the scanned repository is control stripped, kept on one line and capped.
 - `sentinel-lint mcp [root]` serves read only scan tools (`scan`, `explain_rule`, `list_rules`, `preview_fix`) over stdio with the Model Context Protocol, newline separated JSON-RPC 2.0 with the legacy handshake versions and the modern stateless version 2026-07-28. The server never loads project plugins, names every way a project config narrows the scan, and refuses paths that leave the root. Setup for Claude Code, Codex, Cursor and T3 Code is in `docs/agents.md`, and `skills/sentinel-lint/SKILL.md` ships the scan-explain-fix loop for agents.
 - `scan --changed [ref]` scans the whole repository but reports and fails only on findings in files changed against the revision (default `HEAD`), plus staged and untracked files. Every format says how many findings in unchanged files were left out (`summary.omittedUnchanged` in JSON, `runs[0].properties.omittedUnchanged` in SARIF). The diff never uses a shell, pins the file system monitor and hooks off and refuses a repository whose git config sets a filter command. [@thecodeworm](https://github.com/thecodeworm) tried to get past it and found seven ways a finding could be hidden, all closed before the release.
-
 - Added `terraform/kms-key-rotation-disabled`, which reports a KMS key that sets `enable_key_rotation = false`, unless it is a kind of key that cannot rotate. Contributed by [@musaaak](https://github.com/musaaak) in [#184](https://github.com/draarivpatel-ui/sentinel-lint/pull/184).
 - Added `terraform/rds-publicly-accessible`, which reports an RDS instance that sets `publicly_accessible = true`. Contributed by [@musaaak](https://github.com/musaaak) in [#186](https://github.com/draarivpatel-ui/sentinel-lint/pull/186).
 - Added `repo/python-ssl-unverified-context`, which reports Python code that turns off certificate checks with `ssl._create_unverified_context`. Contributed by [@musaaak](https://github.com/musaaak) in [#183](https://github.com/draarivpatel-ui/sentinel-lint/pull/183).
@@ -22,6 +33,11 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
+- `actions/expression-dataflow` reports an untrusted `env` value in the code that another program gets on its command line, such as `python3 -c "$TITLE"`, `node -e`, `perl -e`, `ruby -e`, `php -r` or the program of `awk`, and in an argument behind such code that the program can still read as an option, such as `node -e "..." "$TITLE"`. Before, only shells were read this way. Reported by [@thecodeworm](https://github.com/thecodeworm).
+- `actions/expression-dataflow` follows untrusted text through five more ways to run it: a script file written with `echo` or `printf`, output that a bare `exec > file` sends to a script, `2>&1 > file`, programs that read their input behind `ssh`, such as `psql` or `make -f -`, and `psql -f /dev/stdin`. A search word such as `ssh host "grep bash log"` is no longer reported. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#201](https://github.com/draarivpatel-ui/sentinel-lint/pull/201).
+- Workflow rules follow untrusted text through `strategy.matrix`, including `include` entries, inside the job that defines it. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#199](https://github.com/draarivpatel-ui/sentinel-lint/pull/199).
+- `rules` now prints configuration warnings even when a plugin fails to load.
+- `scan --changed` breaks out repository-wide omissions in the terminal and dry-run summaries and includes `omittedRepository` in JSON and SARIF. The total left out has not changed.
 - `repo/child-process-injection` no longer reports `exec` on a regular expression, such as `/^a/.exec(text + x)` or a `const` that holds one. Contributed by [@musaaak](https://github.com/musaaak) in [#122](https://github.com/draarivpatel-ui/sentinel-lint/pull/122).
 - `repo/dangerous-html-sink` no longer reports a value that is fixed as a whole: fixed strings joined with `+`, and a fixed string or `null` in brackets. Contributed by [@gravion-ux](https://github.com/gravion-ux) in [#175](https://github.com/draarivpatel-ui/sentinel-lint/pull/175).
 - `scan --output` with a path that cannot be written, such as a folder that does not exist, prints one line and exits with code 2 instead of an internal error with a stack trace. Contributed by [@vivekaashyap](https://github.com/vivekaashyap) in [#174](https://github.com/draarivpatel-ui/sentinel-lint/pull/174).
@@ -325,7 +341,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.2...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.2...v0.13.0
 [0.12.2]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.1...v0.12.2
 [0.12.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.11.0...v0.12.0

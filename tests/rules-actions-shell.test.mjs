@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeShellTaint } from '../src/rules/expression-taint.mjs';
+import { safeArrays, splitArrays } from './array-scripts.mjs';
 import { byRule, scanTree } from './helpers.mjs';
 
 const WORKFLOW = '.github/workflows/a.yml';
@@ -103,6 +104,109 @@ test('actions/expression-dataflow does not widen typed input suppression beyond 
   ].join('\n');
   const result = await scanTree(t, { [WORKFLOW]: mixed });
   assert.equal(byRule(result, 'actions/expression-dataflow').length, 1);
+});
+
+test('actions/expression-dataflow points from whole array arguments to the split assignment', async (t) => {
+  const script = 'files=($CHANGED_FILES)\ntar "${files[@]}"';
+  const result = await scanTree(t, { [WORKFLOW]: workflow(script).replace('T:', 'CHANGED_FILES:') });
+  const findings = byRule(result, 'actions/expression-dataflow');
+  assert.equal(findings.length, 1);
+  const [finding] = findings;
+  assert.equal(finding.line, 11);
+  assert.match(finding.message, /files/);
+  assert.match(finding.message, /mapfile -t files <<< "\$CHANGED_FILES"/);
+  assert.deepEqual(finding.related.map(({ line }) => line), [8, 10, 11]);
+});
+
+test('actions/expression-dataflow limits mapfile advice to a single unchanged value', async (t) => {
+  for (const assignment of [
+    'args=(--label bot $T)', 'args+=($T)', 'args=(prefix$T)', 'x="prefix$T"; args=($x)',
+    'readonly args=($T)', 'declare -a args=($T)', 'typeset -a args=($T)', 'local args=($T)',
+  ]) {
+    const result = await scanTree(t, { [WORKFLOW]: workflow('f() { ' + assignment + '; gh pr edit 1 "${args[@]}"; }; f') });
+    const [finding] = byRule(result, 'actions/expression-dataflow');
+    assert.match(finding.message, /Quote the value in the assignment/, assignment);
+    assert.doesNotMatch(finding.message, /mapfile/, assignment);
+  }
+});
+
+test('actions/expression-dataflow distinguishes split array arguments from stored data', async (t) => {
+  await reports(t, [
+    'x="$T"; y=($x); tar "${y[@]}"',
+    'files=(fixed "$T" ${T}); tar "${files[@]}"',
+    'files+=($T); tar "${files[@]}"',
+    'files=($T); files+=(fixed); tar "${files[@]}"',
+    'files=($T); args=("${files[@]}"); tar "${args[@]}"',
+    'files=($T); mapfile -O 1 files <<< fixed; tar "${files[@]}"',
+    'IFS=,; files=($T); tar "${files[@]}"',
+  ]);
+  await accepts(t, [
+    'files=($T)',
+    'files=("$T"); tar "${files[@]}"',
+    'files=($T); files=(fixed); tar "${files[@]}"',
+    'files=($T); files=("$T"); tar "${files[@]}"',
+    'files=($T); tar "${files[0]}" "${files[*]}"',
+    'files=([0]=$T); tar "${files[@]}"',
+    'IFS=""; files=($T); tar "${files[@]}"',
+    '[[ $T =~ ^[0-9]+$ ]] || exit 1\nfiles=($T); tar "${files[@]}"',
+    'n=$(gh api "x/$T" --jq .id); files=($n); tar "${files[@]}"',
+    'read -ra files <<< "$T"; tar "${files[@]}"',
+    'files=($T); read -ra files <<< "$T"; tar "${files[@]}"',
+    'mapfile -t files <<< "$T"; tar "${files[@]}"',
+    'files=($T); mapfile -t files <<< "$T"; tar "${files[@]}"',
+  ]);
+  await accepts(t, ['files=($T); tar "${files[@]}"'], { shell: 'zsh' });
+});
+
+test('actions/expression-dataflow clears split arrays in the block that replaces them', async (t) => {
+  await accepts(t, safeArrays);
+});
+
+test('actions/expression-dataflow keeps split arrays across optional or isolated replacements', async (t) => {
+  await reports(t, splitArrays);
+});
+
+test('actions/expression-dataflow keeps scalar typeset handling outside Bash arrays', () => {
+  const script = 'f() { typeset x=$T; echo "$x"; }; f';
+  const { events } = analyzeShellTaint(script, [{ name: 'T', sourceEnv: 'T' }]);
+  assert.deepEqual(events.map(({ kind, start }) => [kind, start]), [['unquoted', script.indexOf('$T')]]);
+});
+
+test('actions/expression-dataflow follows the split element rather than a quoted neighbor', () => {
+  const script = 'files=("$A" $B); tar "${files[@]}"';
+  const { events } = analyzeShellTaint(script, ['A', 'B'].map((name) => ({ name, sourceEnv: name })));
+  assert.deepEqual(events.map((event) => event.sourceEnv), ['B']);
+});
+
+test('actions/expression-dataflow keeps the array source when only one element changes', () => {
+  const script = 'files=($T); files[0]="$U"; tar "${files[@]}"';
+  const { events } = analyzeShellTaint(script, ['T', 'U'].map((name) => ({ name, sourceEnv: name })));
+  assert.deepEqual(events.map((event) => event.sourceEnv), ['T']);
+});
+
+test('actions/expression-dataflow reports each split array source once', async (t) => {
+  const script = 'files=($T $U); tar "${files[@]}"';
+  const yaml = workflow(script).replace('        run:', '          U: ${{ github.event.pull_request.body }}\n        run:');
+  const result = await scanTree(t, { [WORKFLOW]: yaml });
+  const findings = byRule(result, 'actions/expression-dataflow');
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings.map((finding) => finding.related[0].line).sort(), [8, 9]);
+  for (const finding of findings) assert.doesNotMatch(finding.message, /mapfile/);
+
+  const copied = 'files=("$A" $T $U $T); args=("${files[@]}"); tar "${args[@]}"';
+  const { events } = analyzeShellTaint(copied, ['A', 'T', 'U'].map((name) => ({ name, sourceEnv: name })));
+  assert.deepEqual(events.map((event) => event.sourceEnv), ['T', 'U']);
+});
+
+test('actions/expression-dataflow keeps one report for an already unsafe array use', () => {
+  for (const [use, kind] of [
+    ['"${files[@]}"', 'command-word'],
+    ['tar ${files[@]}', 'unquoted'],
+    ['eval "${files[@]}"', 'dangerous-consumer'],
+  ]) {
+    const { events } = analyzeShellTaint(`files=($T); ${use}`, [{ name: 'T', sourceEnv: 'T' }]);
+    assert.deepEqual(events.map((event) => event.kind), [kind], use);
+  }
 });
 
 test('actions/expression-dataflow keeps the strongest of several uses in a copy', async (t) => {
@@ -856,4 +960,152 @@ test('actions/expression-dataflow says how the text reaches the shell', async (t
     const [finding] = byRule(await scanTree(t, { [WORKFLOW]: workflow(script) }), 'actions/expression-dataflow');
     assert.match(finding.message, message, script);
   }
+});
+
+test('actions/expression-dataflow reports untrusted text in inline code of other programs', async (t) => {
+  await reports(t, [
+    'python3 -c "$T"',
+    'python -c "print(\'$T\')"',
+    '/usr/bin/python3.12 -Ic "$T"',
+    'python3 -W ignore -X utf8 -c "$T"',
+    'python3 -c"$T"',
+    'python3 -Wonce -c "$T"',
+    'python3 -Ximporttime -c "$T"',
+    'python3 $OPTS -c "$T"',
+    'sudo env A=b python3 -c "$T"',
+    'x="$T"\npython3 -c "$x"',
+    'python3 -c "$(echo "$T")"',
+    'n=$(python3 -c "$T")',
+    'bash -c \'python3 -c "$T"\'',
+    'cmd=(python3 -c "$T")\n"${cmd[@]}"',
+    'perl -e "$T"',
+    'perl -lane "$T" file',
+    'perl -i.bak -pe "s/a/$T/" file',
+    'perl -e 1 -e "$T"',
+    'ruby -e "$T"',
+    'ruby -rjson -ne "$T"',
+    'node -e "$T"',
+    'node --eval "$T"',
+    'node --eval="$T"',
+    'node -r ./a.js -p "$T"',
+    'node --input-type=module -e "$T"',
+    'bun -e "$T"',
+    'deno eval "$T"',
+    'php -r "$T"',
+    'php -d a=b -r "$T"',
+    'Rscript -e "$T"',
+    'lua -e "$T"',
+    'osascript -l JavaScript -e "$T"',
+    'awk "$T" file',
+    'awk -F, "/$T/ { print }" file',
+    'awk -v a=b -- "$T" file',
+    'gawk -e "$T" file',
+  ]);
+  await accepts(t, [
+    'python3 script.py "$T"',
+    'python3 script.py -c "$T"',
+    'python3 - -c "$T" < a.py',
+    'python3 -mtool -c "$T"',
+    'python3 "$DIR/script.py" -c "$T"',
+    'python3 -m tool -c "$T"',
+    'python3 -c "import sys; print(sys.argv[1])" "$T"',
+    'python3 -c \'import os; print(os.environ["T"])\'',
+    'python3 -c "print(1)" -c "$T"',
+    'perl -e "print 1" -- "$T"',
+    'perl script.pl -e "$T"',
+    'ruby script.rb -e "$T"',
+    'node script.js -e "$T"',
+    'node -e "console.log(process.argv[1])" -- "$T"',
+    'deno run a.ts "$T"',
+    'php script.php -r "$T"',
+    'php -r "echo 1;" -- "$T"',
+    'awk -v a="$T" "{ print a }" file',
+    'awk "{ print }" "$T"',
+    'awk -f a.awk "$T"',
+    'gawk --file=a.awk "$T"',
+    'echo python3 -c "$T"',
+    // Only a number is left of the text.
+    'n=$(echo "$T" | wc -c)\npython3 -c "print($n)"',
+    '[[ $T =~ ^[0-9]+$ ]] || exit 1\npython3 -c "print($T)"',
+  ]);
+});
+
+test('actions/expression-dataflow reports text that a program can read as an option behind its inline code', async (t) => {
+  await reports(t, [
+    'node -e "console.log(process.argv[1])" "$T"',
+    'node --eval="run()" "$T"',
+    'node -p "1" --no-warnings "$T"',
+    'node -e "run()" "${T}.txt"',
+    'node -e "run()" "$OTHER" "$T"',
+    'p=--no-warnings\nnode -e "run()" "$p" "$T"',
+    'p=\nnode -e "run()" $p "$T"',
+    'bun -e "run()" "$T"',
+    'perl -e "print 1" "$T"',
+    'perl -pe "s/a/b/" "$T"',
+    'perl -e 1 -I lib "$T"',
+    'ruby -e "print 1" "$T"',
+    'php -r "echo 1;" "$T"',
+    'osascript -e "return 1" "$T"',
+    'lua -e "print(1)" "$T"',
+    'lua -e "print(1)" -- "$T"',
+    'cmd=(node -e "run()" "$T")\n"${cmd[@]}"',
+    'node -e "run()" "$(echo "$T")"',
+    'node -e "run()" $(echo "$T")',
+    'perl -ne "print" -- "$T"',
+    'perl -i.bak -pe "s/a/b/" first "./$T"',
+    'perl -n -e "print" -- "$(echo "$T")"',
+    'perl -a -e "print" -- "$T"',
+    'perl -F: -e "print" -- "$T"',
+    'perl -e "while (<>) { print }" -- "$T"',
+    'Rscript -e "f()" "$T" "$OTHER"',
+  ]);
+  await accepts(t, [
+    'node -e "run()" first "$T"',
+    'p=package.json\nnode -e "run()" "$p" "$T"',
+    'p=--\nnode -e "run()" "$p" "$T"',
+    'p=\nnode -e "run()" "$p" "$T"',
+    'node -e "run()" "" "$T"',
+    'cmd=(node -e "run()" "" "$T")\n"${cmd[@]}"',
+    'node -e "run()" "title: $T"',
+    'node -e "run()" -- "$T"',
+    'ruby -e "print 1" -- "$T"',
+    'node -e "run()" -- "$(echo "$T")"',
+    'node -e "run()" "title $(echo "$T")"',
+    'node -e "run()" "$(echo "$T" | wc -c)"',
+    'perl -e "print 1" -- "$T"',
+    'perl -e "while (<<>>) { print }" -- "$T"',
+    'perl -e "print \\$ENV{T}" -- fixed.txt',
+    'osascript -e "return 1" -- "$T"',
+    'perl -e "print 1" - "$T"',
+    'lua -e "print(1)" script.lua "$T"',
+    'lua -e "print(1)" -- script.lua "$T"',
+    'python3 -c "print(1)" "$T"',
+    'deno eval "run()" "$T"',
+    'Rscript -e "1" "$T"',
+    'n=$(echo "$T" | wc -c)\nnode -e "run()" "$n"',
+    'cmd=(node -e "run()" -- "$T")\n"${cmd[@]}"',
+  ]);
+  const messages = [];
+  for (const script of ['node -e "run()" "$T"', 'lua -e "print(1)" "$T"', 'perl -ne "print" -- "$T"', 'x="$T"\nnode -e "run()" "$x"']) {
+    const [finding] = byRule(await scanTree(t, { [WORKFLOW]: workflow(script) }), 'actions/expression-dataflow');
+    messages.push(finding.message);
+  }
+  assert.match(messages[0], /node can read step env variable "T" as one of its own options.*Put -- in front/);
+  assert.match(messages[1], /lua runs the first argument.*os\.getenv/);
+  assert.match(messages[2], /perl .*as a command.*step env variable "T"\. Read the value with %ENV/);
+  assert.match(messages[3], /shell variable "x", a copy of step env variable "T", as one of its own options/);
+});
+
+test('actions/expression-dataflow names the program that runs the text', async (t) => {
+  const result = await scanTree(t, { [WORKFLOW]: workflow('python3 -c "$T"') });
+  const [finding] = byRule(result, 'actions/expression-dataflow');
+  assert.match(finding.message, /"T" is part of the code that python3 gets on its command line/);
+});
+
+test('actions/expression-dataflow reads a long group of options in a short time', async (t) => {
+  const zeros = '0'.repeat(20_000);
+  const started = performance.now();
+  await accepts(t, [`perl -${zeros}x a.txt "$T"`, `ruby -${zeros}x a.txt "$T"`, `perl -l${zeros}x a.txt "$T"`]);
+  await reports(t, [`perl -${zeros}e "$T"`, `ruby -${zeros}e "$T"`]);
+  assert.ok(performance.now() - started < 10_000);
 });
