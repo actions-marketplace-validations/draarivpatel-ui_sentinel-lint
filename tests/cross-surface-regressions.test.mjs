@@ -3325,6 +3325,110 @@ test('text in a pipe or a process substitution is followed into what runs it', (
   ]) assert.deepEqual(events(script), [], script);
 });
 
+test('script files carry tainted output from arguments and inherited stdout', () => {
+  for (const script of [
+    'echo "$TAINTED" > fixture.sh\nbash fixture.sh',
+    'printf "%s\\n" "$TAINTED" >> fixture.sh\nbash fixture.sh',
+    'exec > fixture.sh\ncat <<< "$TAINTED"\nbash fixture.sh',
+    'exec 1> fixture.sh\nprintf "%s" "$TAINTED"\nbash fixture.sh',
+    'cat <<< "$TAINTED" 2>&1 > fixture.sh\nbash fixture.sh',
+  ]) {
+    assert.ok(events(script).some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash'), script);
+  }
+  for (const script of [
+    'echo "$TAINTED" > fixture.txt\nwc -c fixture.txt',
+    'exec > fixture.txt\necho "$TAINTED"\nwc -c fixture.txt',
+    'exec > fixture.sh\necho "$TAINTED" > fixture.txt\nbash fixture.sh',
+    'exec > fixture.sh\necho "$TAINTED" | wc -c\nbash fixture.sh',
+    'echo "$TAINTED" > fixture.sh\nprintf "%s" fixed > fixture.sh\nbash fixture.sh',
+    'printf "%d" "$TAINTED" > fixture.sh\nbash fixture.sh',
+    'printf -v stored "%s" "$TAINTED" > fixture.sh\nbash fixture.sh',
+    'exec > fixture.sh | cat\necho "$TAINTED"\nbash fixture.sh',
+    '(exec > fixture.sh)\necho "$TAINTED"\nbash fixture.sh',
+    'cat <<< "$TAINTED" 2>&1',
+  ]) assert.deepEqual(events(script), [], script);
+});
+
+test('an uncertain argument overwrite keeps previously tracked file contents', () => {
+  for (const overwrite of [
+    'echo "$(sed s/x/y/ fixture.sh)" > fixture.sh',
+    'printf "%s" "$(sed s/x/y/ fixture.sh)" > fixture.sh',
+    'echo "$(<fixture.sh)" > fixture.sh',
+    'value=$(sed s/x/y/ fixture.sh)\necho "$value" > fixture.sh',
+  ]) {
+    const script = 'printf "%s" "$TAINTED" | tee fixture.sh\n' + overwrite + '\nbash fixture.sh';
+    assert.ok(events(script).some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash'), script);
+  }
+});
+
+test('an overwrite with text the shell cannot expand replaces the tracked file contents', () => {
+  const script = (overwrite) => 'echo "$TAINTED" > fixture.sh\n' + overwrite + ' > fixture.sh\nbash fixture.sh';
+  for (const overwrite of [
+    `echo 'echo "$HOME"'`,
+    `printf '%s' 'ls *.txt ~ [a] $(date)'`,
+    'echo "echo \\$HOME \\`date\\`"',
+    'echo echo \\$HOME \\*',
+    'echo "ls *.txt ~"',
+    `echo $'echo "$HOME"'`,
+  ]) assert.deepEqual(events(script(overwrite)), [], overwrite);
+  for (const overwrite of ['echo *', `echo 'a'*`, 'echo ~', 'echo "$1"', 'echo "$?"', 'echo "$[1 + 1]"', `echo 'fixed' "$(cat fixture.sh)"`]) {
+    assert.ok(events(script(overwrite)).some(({ consumer }) => consumer === 'bash'), overwrite);
+  }
+});
+
+test('make keeps the file option after an option with an attached argument', () => {
+  for (const command of ['make -Cconf -f -', 'make -sIconfigs -f-', 'make -Oline -f /dev/stdin', 'make -j -f -']) {
+    const found = events('printf "%s" "$TAINTED" | ' + command);
+    assert.deepEqual(found.map(({ kind, consumer }) => [kind, consumer]), [['shell-input', 'make']], command);
+  }
+  assert.deepEqual(events('printf "%s" "$TAINTED" | make -Cf-'), []);
+});
+
+test('stdout can copy a file descriptor opened earlier in the same command', () => {
+  for (const redirections of ['3> fixture.sh >&3', '2> fixture.sh >&2', '3> fixture.sh 4>&3 1>&4', '3> fixture.sh 1>&3-', '3> fixture.sh >&3-', '3> fixture.sh 4>&3- 1>&4', '3> fixture.sh 1>&"3"-', '3> fixture.sh 1>&"3-" >&3', '> fixture.sh 1>&1-']) {
+    const script = 'printf "%s" "$TAINTED" | cat ' + redirections + '\nbash fixture.sh';
+    assert.ok(events(script).some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash'), script);
+  }
+  for (const redirections of ['>&3 3> fixture.sh', '3> fixture.sh 4>&3- 1>&3', '> fixture.sh 3>&1- 1>&2']) {
+    assert.deepEqual(events('printf "%s" "$TAINTED" | cat ' + redirections + '\nbash fixture.sh'), [], redirections);
+  }
+});
+
+test('group stdout redirections take precedence over a bare exec outside', () => {
+  for (const body of [
+    '{ echo "$TAINTED"; } > title.txt',
+    '{ echo "$TAINTED"; } >&2',
+    '{ { echo "$TAINTED"; }; } > title.txt',
+    '{ echo "$TAINTED"; } 3> title.txt >&3',
+  ]) assert.deepEqual(events('exec > fixture.sh\n' + body + '\nbash fixture.sh'), [], body);
+  for (const script of [
+    'exec > title.txt\n{ echo "$TAINTED"; echo fixed; } > fixture.sh\nbash fixture.sh',
+    '{ exec > fixture.sh; echo "$TAINTED"; } > title.txt\nbash fixture.sh',
+  ]) assert.ok(events(script).some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash'), script);
+  assert.deepEqual(events('{ exec > fixture.sh; } > title.txt\necho "$TAINTED"\nbash fixture.sh'), []);
+});
+
+test('known remote and local programs can use piped stdin as script input', () => {
+  for (const [target, consumer] of [
+    ['ssh example.invalid psql', 'ssh'],
+    ['ssh example.invalid "make -f -"', 'ssh'],
+    ['psql -f /dev/stdin', 'psql'],
+    ['psql --file=/dev/fd/0', 'psql'],
+    ['psql -f-', 'psql'],
+  ]) {
+    const found = events('printf "%s" "$TAINTED" | ' + target);
+    assert.deepEqual(found.map(({ kind, consumer }) => [kind, consumer]), [['shell-input', consumer]], target);
+  }
+  for (const target of [
+    'ssh example.invalid "grep -c bash fixture.log"',
+    `ssh example.invalid "grep -c 'bash' fixture.log"`,
+    'psql -c --file=/dev/stdin',
+    'ssh example.invalid "make -f fixture.mk"',
+    'ssh example.invalid "psql -f fixture.sql"',
+    'psql -f fixture.sql',
+  ]) assert.deepEqual(events('printf "%s" "$TAINTED" | ' + target), [], target);
+});
+
 test('a here-string whose output goes to a file with &> or >& is reported', () => {
   for (const script of [
     'cat <<< "$TAINTED" &> f.sh\nbash f.sh',

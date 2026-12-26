@@ -127,6 +127,14 @@ or into a comparison in `[[ ]]`. Every other here-string is reported. Behind a
 plain pipe, as in `echo "$NAME" | tool`, a program that sentinel-lint does not
 know is not reported.
 
+Within the same script, the rule tracks text that echo or printf writes to a
+file and output sent there by a bare exec redirection. A descriptor copy such
+as 2>&1 does not end the command or hide the next redirection. The rule also
+recognizes standard input as script input for psql with a file option naming
+/dev/stdin or an equivalent descriptor, and for simple SSH commands that run
+psql or make with its makefile on standard input. An argument to a plain
+remote reader, such as the search word in grep, does not name a program to run.
+
 In `(( ))`, `$(( ))` and `let`, bash also reads a bare `NAME` and runs a command
 in a subscript of its value. That is reported, unless a program made the value.
 
