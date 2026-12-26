@@ -759,6 +759,10 @@ test('actions/expression-dataflow follows the last word of a command into $_', a
     ': "$T"; (: a); tar $_',
     ': "$T"; f() { : a; }\ntar $_',
     ': "$T" || : a; tar $_',
+    // Bash 5.2 keeps the whole x=... of a declaration.
+    'export x="$T"; tar $_',
+    'declare x="$T"\neval "$_"',
+    'f() { local x="$T"; tar $_; }\nf',
     'f() { : a "$1"; }\nf "$T"\ntar $_',
     'f() { set -- "$T"; : "$1"; tar $_; }\nf',
   ]);
@@ -767,6 +771,11 @@ test('actions/expression-dataflow follows the last word of a command into $_', a
     ': "$T"; : a; eval "$_"',
     ': "$T" a; tar $_',
     ': "$T"; y=1; tar $_',
+    'x="$T"; tar $_',
+    ': "$T"; export y=1; tar $_',
+    'export x="$T" y; tar $_',
+    'declare -a x=("$T"); tar $_',
+    'export x="$T"; cd "$_"',
     ': "$T"; true; tar $_',
     ': "$T" | cat; tar $_',
     '(: "$T"); tar $_',

@@ -4885,7 +4885,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
     }
 
     if (context.readsLastWord && setsLastWord(command, words)) {
-      const last = classification.assignmentOnly || ASSIGNMENT_BUILTINS.has(resolved.commandName) ? null : words.at(-1);
+      const last = classification.assignmentOnly || words.at(-1).arrayAssignment === true ? null : words.at(-1);
       const use = last === null ? null : assignmentTaint(last, preCommandState, context).use;
       if (use !== null) store('_', { ...copyProvenance('_', last, use, use.level === 'weak'), number: isNumberWord(last, preCommandState), stored: true });
       // Behind || the command may not have run.
