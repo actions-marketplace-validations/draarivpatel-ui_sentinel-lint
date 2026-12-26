@@ -120,9 +120,14 @@ accepted there.
 Code on the command line of another program is reported in the same way:
 `python3 -c`, `perl -e`, `ruby -e`, `node -e` and `-p`, `bun -e`, `deno eval`,
 `php -r`, `Rscript -e`, `lua -e`, `osascript -e` and the program of `awk`.
-Keep that code fixed and read the value from the environment inside it, or pass
-it as an argument, as in `python3 -c 'import sys; print(sys.argv[1])' "$NAME"`
-or `awk -v name="$NAME" '{ print name }'`. Both are accepted. A program behind
+Keep that code fixed and read the value from the environment inside it, as in
+`python3 -c 'import os; print(os.environ["NAME"])'`. An argument behind the code
+is accepted for `python3`, `deno` and `Rscript`, and `awk` takes the value with
+`-v name="$NAME"`. `perl`, `ruby`, `node`, `bun`, `php` and `osascript` go on
+reading options behind the code, so a value that starts with a dash, such as
+`--eval=...` for `node`, can change what runs. There, put `--` in front of it, as in
+`node -e 'console.log(process.argv[1])' -- "$NAME"`. `lua` runs its first
+argument as a script even then, so read the value with `os.getenv`. A program behind
 `sudo` or `env` is followed too, but not one that another tool starts, such as
 `uv run python -c`.
 
@@ -1703,7 +1708,8 @@ Severity: `warning` | CWE: CWE-776 | Applies to: `**/*.py`
 
 Flags calls that read XML with the Python standard library: `parse`,
 `iterparse`, `fromstring`, `fromstringlist`, `XML` and `XMLID` of
-`xml.etree.ElementTree`, `parse` and `parseString` of `xml.dom.minidom`,
+`xml.etree.ElementTree` and `xml.etree.cElementTree`, `parse` and `parseString`
+of `xml.dom.minidom`,
 `xml.dom.pulldom` and `xml.sax`, `xml.sax.make_parser` and
 `xml.parsers.expat.ParserCreate`. These parsers expand entities, so with older
 versions of the expat library a small XML file can use up memory or processor

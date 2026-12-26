@@ -865,6 +865,8 @@ test('actions/expression-dataflow reports untrusted text in inline code of other
     '/usr/bin/python3.12 -Ic "$T"',
     'python3 -W ignore -X utf8 -c "$T"',
     'python3 -c"$T"',
+    'python3 -Wonce -c "$T"',
+    'python3 -Ximporttime -c "$T"',
     'python3 $OPTS -c "$T"',
     'sudo env A=b python3 -c "$T"',
     'x="$T"\npython3 -c "$x"',
@@ -898,20 +900,21 @@ test('actions/expression-dataflow reports untrusted text in inline code of other
   await accepts(t, [
     'python3 script.py "$T"',
     'python3 script.py -c "$T"',
+    'python3 - -c "$T" < a.py',
+    'python3 -mtool -c "$T"',
     'python3 "$DIR/script.py" -c "$T"',
     'python3 -m tool -c "$T"',
     'python3 -c "import sys; print(sys.argv[1])" "$T"',
     'python3 -c \'import os; print(os.environ["T"])\'',
     'python3 -c "print(1)" -c "$T"',
-    'perl -e "print 1" "$T"',
+    'perl -e "print 1" -- "$T"',
     'perl script.pl -e "$T"',
     'ruby script.rb -e "$T"',
     'node script.js -e "$T"',
-    'node -e "console.log(process.argv[1])" "$T"',
     'node -e "console.log(process.argv[1])" -- "$T"',
     'deno run a.ts "$T"',
     'php script.php -r "$T"',
-    'php -r "echo 1;" "$T"',
+    'php -r "echo 1;" -- "$T"',
     'awk -v a="$T" "{ print a }" file',
     'awk "{ print }" "$T"',
     'awk -f a.awk "$T"',
@@ -921,6 +924,48 @@ test('actions/expression-dataflow reports untrusted text in inline code of other
     'n=$(echo "$T" | wc -c)\npython3 -c "print($n)"',
     '[[ $T =~ ^[0-9]+$ ]] || exit 1\npython3 -c "print($T)"',
   ]);
+});
+
+test('actions/expression-dataflow reports text that a program can read as an option behind its inline code', async (t) => {
+  await reports(t, [
+    'node -e "console.log(process.argv[1])" "$T"',
+    'node --eval="run()" "$T"',
+    'node -p "1" --no-warnings "$T"',
+    'node -e "run()" "${T}.txt"',
+    'node -e "run()" "$OTHER" "$T"',
+    'bun -e "run()" "$T"',
+    'perl -e "print 1" "$T"',
+    'perl -pe "s/a/b/" "$T"',
+    'perl -e 1 -I lib "$T"',
+    'ruby -e "print 1" "$T"',
+    'php -r "echo 1;" "$T"',
+    'osascript -e "return 1" "$T"',
+    'lua -e "print(1)" "$T"',
+    'lua -e "print(1)" -- "$T"',
+    'cmd=(node -e "run()" "$T")\n"${cmd[@]}"',
+  ]);
+  await accepts(t, [
+    'node -e "run()" first "$T"',
+    'node -e "run()" "title: $T"',
+    'node -e "run()" -- "$T"',
+    'ruby -e "print 1" -- "$T"',
+    'osascript -e "return 1" -- "$T"',
+    'perl -e "print 1" - "$T"',
+    'lua -e "print(1)" script.lua "$T"',
+    'lua -e "print(1)" -- script.lua "$T"',
+    'python3 -c "print(1)" "$T"',
+    'deno eval "run()" "$T"',
+    'Rscript -e "1" "$T"',
+    'n=$(echo "$T" | wc -c)\nnode -e "run()" "$n"',
+    'cmd=(node -e "run()" -- "$T")\n"${cmd[@]}"',
+  ]);
+  const messages = [];
+  for (const script of ['node -e "run()" "$T"', 'lua -e "print(1)" "$T"']) {
+    const [finding] = byRule(await scanTree(t, { [WORKFLOW]: workflow(script) }), 'actions/expression-dataflow');
+    messages.push(finding.message);
+  }
+  assert.match(messages[0], /node can read step env variable "T" as one of its own options.*Put -- in front/);
+  assert.match(messages[1], /lua runs the first argument.*os\.getenv/);
 });
 
 test('actions/expression-dataflow names the program that runs the text', async (t) => {

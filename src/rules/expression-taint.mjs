@@ -3135,6 +3135,7 @@ function reportExactArrayCommand(part, arrayProvenance, model, events) {
     ? shellCodeOperand(arrayWords, candidate.effectiveIndex)
     : -1;
   const codeOperands = candidate.commandName === null ? [] : inlineCodeOperands(arrayWords, candidate.effectiveIndex, candidate.baseName);
+  const optionIndexes = optionOperands(arrayWords, codeOperands, candidate.baseName);
   const trapped = candidate.commandName === 'trap' ? trapOperand(arrayWords, candidate.effectiveIndex) : -1;
   const runsOperands = candidate.commandName === 'eval' || candidate.commandName === 'source' || candidate.commandName === '.';
   const reported = new Set();
@@ -3148,8 +3149,8 @@ function reportExactArrayCommand(part, arrayProvenance, model, events) {
     } else if (index === shellOperand) {
       kind = 'dangerous-consumer';
       consumer = candidate.commandName;
-    } else if (codeOperands.includes(index) && element.use.level !== 'weak' && element.use.provenance?.number !== true) {
-      kind = 'interpreter-code';
+    } else if ((codeOperands.includes(index) || optionIndexes.includes(index)) && element.use.level !== 'weak' && element.use.provenance?.number !== true) {
+      kind = codeOperands.includes(index) ? 'interpreter-code' : 'interpreter-option';
       consumer = candidate.baseName;
     } else if (index === trapped && index !== -1) {
       kind = 'dangerous-consumer';
@@ -3189,7 +3190,7 @@ function shellCodeOperand(words, commandIndex) {
  * No pattern may repeat a group that repeats itself: a long word would then hang the scan.
  */
 const INLINE_CODE = [
-  { names: /^(?:python|pypy)[\d.]*$/, code: /^-[bBdEhiIOPqRsSuvVx]*c/, cluster: true, value: /^(?:-[bBdEhiIOPqRsSuvVx]*[WX]|--check-hash-based-pycs)$/, last: /^-[A-Za-z]*[cm]/ },
+  { names: /^(?:python|pypy)[\d.]*$/, code: /^-[bBdEhiIOPqRsSuvVx]*c/, cluster: true, value: /^(?:-[bBdEhiIOPqRsSuvVx]*[WX]|--check-hash-based-pycs)$/, last: /^-[bBdEhiIOPqRsSuvVx]*[cm]/ },
   { names: /^perl[\d.]*$/, code: /^-[acfgnpsStTuUwWX0-7l]*[eE]/, cluster: true, value: /^-I$/ },
   { names: /^ruby[\d.]*$/, code: /^-[alnpsSvwWU0-7]*e/, cluster: true, value: /^(?:-[ICErX]|--(?:encoding|external-encoding|internal-encoding))$/ },
   { names: /^(?:node|nodejs|bun)$/, code: /^(?:-e|-p|-pe|--eval|--print)$/, value: /^(?:-[rC]|--(?:require|import|loader|experimental-loader|conditions|env-file|input-type|preload|cwd|config))$/ },
@@ -3257,7 +3258,7 @@ function inlineCodeOperands(words, commandIndex, baseName) {
     } else if (whole && form.value?.test(text)) {
       index += 1;
       continue;
-    } else if (!text.startsWith('-')) {
+    } else if (!text.startsWith('-') || (text === '-' && whole)) {
       // An unquoted variable can hold options. Any other word is a script, and
       // the words behind a script are its arguments.
       const [part] = words[index].parts;
@@ -3265,6 +3266,32 @@ function inlineCodeOperands(words, commandIndex, baseName) {
       break;
     }
     if (text === '--' || form.last?.test(text)) break;
+  }
+  return found;
+}
+
+/**
+ * The words behind inline code that the program can still read as an option, as
+ * in `node -e 'code' "$X"`, where a text such as `--eval=...` runs. A `--` or
+ * any fixed word in front ends the options. lua runs its first operand as a
+ * script, also behind `--`.
+ */
+const READS_OPTIONS_BEHIND_CODE_RE = /^(?:(?:perl|ruby|php|lua)[\d.]*|node|nodejs|bun|osascript)$/;
+
+function optionOperands(words, codeOperands, baseName) {
+  const found = [];
+  if (codeOperands.length === 0 || !READS_OPTIONS_BEHIND_CODE_RE.test(baseName)) return found;
+  const { value } = INLINE_CODE.find(({ names }) => names.test(baseName));
+  const startsUnknown = (word) => word !== undefined && word.parts.length > 0 && word.parts[0].kind !== 'literal';
+  for (let index = codeOperands.at(-1) + 1; index < words.length; index += 1) {
+    const whole = staticWordText(words[index]);
+    if (whole === '--') {
+      if (baseName.startsWith('lua') && startsUnknown(words[index + 1])) found.push(index + 1);
+      break;
+    }
+    if (startsUnknown(words[index])) found.push(index);
+    else if (whole !== null && value?.test(whole)) index += 1;
+    else if (whole === '-' || !staticPrefix(words[index]).startsWith('-')) break;
   }
   return found;
 }
@@ -4228,10 +4255,15 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const commandWordIndexes = new Set(candidates.map((candidate) => candidate.effectiveIndex));
     const operandConsumers = new Map();
     const codeConsumers = new Map();
+    const optionConsumers = new Map();
     for (const candidate of candidates) {
       if (candidate.commandName !== null) {
-        for (const operand of inlineCodeOperands(words, candidate.effectiveIndex, candidate.baseName)) {
+        const operands = inlineCodeOperands(words, candidate.effectiveIndex, candidate.baseName);
+        for (const operand of operands) {
           if (!codeConsumers.has(operand)) codeConsumers.set(operand, candidate.baseName);
+        }
+        for (const operand of optionOperands(words, operands, candidate.baseName)) {
+          if (!codeConsumers.has(operand)) optionConsumers.set(operand, candidate.baseName);
         }
       }
       if (candidate.commandName === null || !POSIX_SHELLS.has(candidate.baseName)) continue;
@@ -4517,6 +4549,8 @@ function analyzeTokens(tokens, state, events, outerContext) {
           addEvent(events, part, provenance, 'dangerous-consumer', consumer);
         } else if (interpreter !== undefined && provenance.weak !== true && provenance.number !== true) {
           addEvent(events, part, provenance, 'interpreter-code', interpreter);
+        } else if (optionConsumers.has(wordIndex) && part === word.parts[0] && provenance.weak !== true && provenance.number !== true) {
+          addEvent(events, part, provenance, 'interpreter-option', optionConsumers.get(wordIndex));
         } else if (commandWordIndexes.has(wordIndex)) {
           addEvent(events, part, provenance, 'command-word');
         } else if (part.quoted === 'unquoted' && provenance.weak !== true && word.casePattern !== true && word.caseSubject !== true) {

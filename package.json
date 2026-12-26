@@ -1,6 +1,6 @@
 {
   "name": "sentinel-lint",
-  "version": "0.12.2",
+  "version": "0.13.0",
   "description": "Plugin-first, zero-dependency security policy linter and SARIF 2.1.0 scanner for repositories, GitHub Actions, MCP configurations, AI agent instructions and containers.",
   "repository": {
     "type": "git",

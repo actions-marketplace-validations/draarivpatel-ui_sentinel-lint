@@ -313,7 +313,11 @@ const expressionDataflow = defineRule({
         } else if (first.consumer === 'trap') {
           message = `Tainted step env variable "${sourceEnv}" is part of the command that trap runs later. Quoting does not make that safe. Put the trap command in single quotes and "$${sourceEnv}" inside it.`;
         } else if (first.kind === 'interpreter-code') {
-          message = `Tainted step env variable "${sourceEnv}" is part of the code that ${first.consumer} gets on its command line. Quoting does not make that safe. Keep the code fixed and read ${sourceEnv} from the environment inside it, or pass it as an argument behind the code.`;
+          message = `Tainted step env variable "${sourceEnv}" is part of the code that ${first.consumer} gets on its command line. Quoting does not make that safe. Keep the code fixed and read ${sourceEnv} from the environment inside it.`;
+        } else if (first.kind === 'interpreter-option') {
+          message = first.consumer.startsWith('lua')
+            ? `${first.consumer} runs the first argument behind its inline code as a script or reads it as an option, and here that is step env variable "${sourceEnv}". Read it with os.getenv in the code instead.`
+            : `${first.consumer} can read step env variable "${sourceEnv}" as one of its own options, so text that starts with a dash can change what runs. Put -- in front of the value, or read it from the environment in the code.`;
         } else if (first.kind === 'dangerous-consumer' || first.kind === 'shell-fed-heredoc') {
           message = `Tainted step env variable "${sourceEnv}" is passed to eval, source or a shell -c command. Quoting does not make that safe because the consumer interprets the value as code.`;
         } else {
