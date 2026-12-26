@@ -2794,15 +2794,16 @@ function arraySplitScopes(commands, blocks, state) {
       if (split) state.setArray(name, unknownArrayModel());
     }
     if (command.executionCertain) return;
-    // Plain braces run in the surrounding shell. Only an optional group,
-    // function body or separate process needs its own boundary.
+    // Plain groups and initial conditions run whenever their parent runs.
+    // An elif condition can be skipped, but its writes last through its body.
     let block = blocks?.[index];
-    for (let depth = 0; block?.statement?.kind === '{' && depth < MAX_FRAME_STACK; depth += 1) {
+    for (let depth = 0; block?.statement && depth < MAX_FRAME_STACK; depth += 1) {
+      if (!['{', 'if', 'while', 'until'].includes(block.word)) break;
       const first = commands[block.start];
-      if (first.conditional || first.frame?.ownShell || block.end === functionEnds.get(command.functionBody)) break;
+      if (first.conditional || first.frame?.ownShell || (block.word === '{' && block.end === functionEnds.get(command.functionBody))) break;
       block = block.statement.outer;
     }
-    if (block?.statement) save(block.end, name, split, false);
+    if (block?.statement) save(block.word === 'elif' ? block.statement.closed : block.end, name, split, false);
   }
   return { enter, write };
 }

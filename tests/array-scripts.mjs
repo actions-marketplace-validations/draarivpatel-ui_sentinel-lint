@@ -1,5 +1,9 @@
 // Run the same scripts through the workflow rule and Bash's argument stub.
 export const safeArrays = [
+  'files=($T); if files=(); then tar "${files[@]}"; fi; tar "${files[@]}"',
+  'files=($T); if mapfile -t files <<< fixed; then tar "${files[@]}"; fi; tar "${files[@]}"',
+  'files=($T); while read -ra files; do tar "${files[@]}"; done <<< fixed; tar "${files[@]}"',
+  'files=($T); if false; then :; elif files=(); then tar "${files[@]}"; fi',
   'files=($T); function f { local files=("$T"); tar "${files[@]}"; }; f',
   'function f { declare files=($T); }; f; tar "${files[@]}"',
   'files=($T); unset \'files[@]\'; tar "${files[@]}"',
@@ -28,6 +32,8 @@ export const safeArrays = [
 ];
 
 export const splitArrays = [
+  'files=($T); if true; then :; elif files=(); then :; fi; tar "${files[@]}"',
+  'files=($T); if false; then if files=(); then :; fi; fi; tar "${files[@]}"',
   'function log { echo "$1"; }; files=($T); if false; then files=("$T"); fi; tar "${files[@]}"',
   'files=($T); if false; then files=(); fi; tar "${files[@]}"; function log { echo "$1"; }',
   'case x in\n(if) :;; esac; files=($T); if false; then files=(); fi; tar "${files[@]}"',
