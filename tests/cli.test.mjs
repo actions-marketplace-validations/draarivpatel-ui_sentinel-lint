@@ -183,6 +183,16 @@ test('an invalid --max-findings value is rejected', async (t) => {
   assert.match(result.stderr, /positive integer/);
 });
 
+test('malformed command line globs are usage errors even in an empty folder', async (t) => {
+  const root = await makeTempDir(t);
+  for (const option of ['--include', '--exclude']) {
+    const result = await runCli(['scan', '.', option, 'src/[abc'], root);
+    assert.equal(result.code, EXIT_CODES.usage);
+    assert.match(result.stderr, new RegExp(`${option}.*invalid glob`));
+    assert.equal(result.stdout, '');
+  }
+});
+
 test('an unknown format is rejected', async (t) => {
   const root = await makeTempDir(t);
   const result = await runCli(['scan', '.', '--format', 'xml'], root);

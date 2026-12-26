@@ -20,6 +20,7 @@ import { explainRule, ExplainError } from './explain.mjs';
 import { serveMcp } from './mcp.mjs';
 import { ConfigError, CONFIG_FILE, DEFAULT_CONFIG, loadConfig } from './config.mjs';
 import { resolveRules, scan } from './engine.mjs';
+import { assertValidGlob } from './globs.mjs';
 import { formatReport, REPORTER_NAMES } from './reporters/index.mjs';
 import { applyFixes, formatFixDiff, formatFixSummary, planFixes } from './fix.mjs';
 import { PluginError, loadPluginRules } from './plugins.mjs';
@@ -252,10 +253,13 @@ export function parseArgv(argv) {
         throw new UsageError('--max-findings must be a positive integer');
       }
       options.maxFindings = parsed;
-    } else if (name === 'include') {
-      options.include.push(value);
-    } else if (name === 'exclude') {
-      options.exclude.push(value);
+    } else if (name === 'include' || name === 'exclude') {
+      try {
+        assertValidGlob(value);
+      } catch (error) {
+        throw new UsageError(`--${name} contains an invalid glob: ${singleLine(error.message)}`);
+      }
+      options[name].push(value);
     } else if (name === 'plugin') {
       options.plugins.push(value);
     } else if (name === 'baseline' || name === 'write-baseline') {
