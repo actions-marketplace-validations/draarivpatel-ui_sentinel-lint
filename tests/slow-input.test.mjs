@@ -67,6 +67,8 @@ const INPUTS = {
   ],
   'substitutions in a request that never close': ['CLAUDE.md', `curl -d $A_TOKEN ${fill('"$(`')}\n`],
   'substitutions that never close': ['.github/workflows/a.yml', shellStep(fill('x=$(echo "$T" '))],
+  'arithmetic in commands in parentheses': ['.github/workflows/a.yml', shellStep(fill('x=$((echo "$(echo $((1)))"); a) '))],
+  'copies in arithmetic': ['.github/workflows/a.yml', shellStep(fill('x=$(( $(echo "$T") + 1 )); '))],
   'parentheses that are no arithmetic': ['.github/workflows/a.yml', shellStep(fill('x=$((a) b '))],
   'uses behind here-documents without an end': ['.github/workflows/a.yml', shellStep(fill('bash <<E\n          $T\n          '))],
   'here-documents without an end': ['.github/workflows/a.yml', shellStep('cat <<EOF $T\n          '.repeat(10_000))],

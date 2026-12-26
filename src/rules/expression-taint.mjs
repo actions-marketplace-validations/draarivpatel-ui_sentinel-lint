@@ -148,6 +148,7 @@ function endOfPiece(text, index, reader, depth) {
   return endOfExpansion(text, index, reader, depth, false);
 }
 
+const DIGITS_ONLY_RE = /^\/\/\[[!^](?:0-9|\[:digit:\])\]\/?\}$/;
 const WORD_OPERATOR_RE = /[!#]?(?:\w+|[@*])(?:\[[@*\w]*\])?:?[-+=?]/y;
 
 /** From behind `${`. In double quotes, a single quote is an ordinary character unless a pattern follows. */
@@ -179,10 +180,11 @@ function endOfSubstitution(text, index, reader, depth) {
   if (depth > MAX_NESTING) return -1;
   const known = reader.documents?.found.length;
   const arithmeticEnd = text[index] === '(' ? endOfCommands(text, index, reader, depth, 'arithmetic') : -1;
+  if (reader.documents !== null && arithmeticEnd === -1) reader.documents.found.length = known;
+  const end = arithmeticEnd === -1 ? endOfCommands(text, index, reader, depth, 'substitution') : arithmeticEnd;
+  // Set at the end, because each substitution inside sets it as well.
   reader.arithmetic = arithmeticEnd !== -1;
-  if (arithmeticEnd !== -1) return arithmeticEnd;
-  if (reader.documents !== null) reader.documents.found.length = known;
-  return endOfCommands(text, index, reader, depth, 'substitution');
+  return end;
 }
 
 /** `place` is `script` for a whole script, which ends with its text, `substitution` or `arithmetic`. */
@@ -615,6 +617,8 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
           arraySubscriptStart: braced.arraySubscriptStart === null ? null : baseOffset + braced.arraySubscriptStart,
           arraySubscriptEnd: braced.arraySubscriptEnd === null ? null : baseOffset + braced.arraySubscriptEnd,
           arrayOperation: braced.arrayOperation,
+          // ${NAME//[!0-9]/} leaves only the digits.
+          digits: end !== -1 && DIGITS_ONLY_RE.test(text.slice(braced.operatorIndex, Math.min(end, braced.operatorIndex + 20))),
         });
         if (readsWord) addWordParts(wordStart, end - 1, operator === '/');
         index = end === -1 ? braced.nameEnd : end;
@@ -4100,7 +4104,13 @@ function analyzeArithmetic(tokens, state, events, context) {
       continue;
     }
     for (const part of token.parts) {
-      if (part.kind === 'substitution') analyzeSubstitution(part, state, events, context);
+      if (part.kind === 'substitution') {
+        const before = events.length;
+        analyzeSubstitution(part, state, events, context);
+        // A command such as echo copies the text as it is. Most others print a number.
+        const { found } = part.arithmetic === true ? { found: null } : outputTaint(part, state, context, 0);
+        if (useRank(found) === 3 && found.derived !== true && found.part.digits !== true && !events.slice(before).some((event) => event.start === found.part.start)) addEvent(events, found.part, found.provenance, 'test-expansion');
+      }
       if (part.name !== undefined) use(part);
       put(part.kind === 'literal' && part.name === undefined ? part.text : '$', part.start);
     }

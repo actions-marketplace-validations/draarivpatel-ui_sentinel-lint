@@ -707,6 +707,43 @@ test('actions/expression-dataflow reports attacker text in arithmetic', async (t
   ]);
 });
 
+test('actions/expression-dataflow tells a command substitution with arithmetic in it from arithmetic', async (t) => {
+  await accepts(t, [
+    'x=$(echo "$T" $((1+1)))\necho "$x"',
+    'x=$(echo "$T" | wc -c; echo "$((1+1))")\necho "$x"',
+    'x=$((echo "$(echo "$T")"; echo $((1+1))); (echo two))\necho "$x"',
+  ]);
+  await reports(t, [
+    'x=$((echo "$T" $((1+1))); (echo two))\neval "$x"',
+    'x=$((echo "$(tar $T)"); (echo $((1+1))))',
+    'x=$(( $T + $((1+1)) ))',
+  ]);
+  const { events } = analyzeShellTaint('x=$(eval "$T"; echo $((1+1)))', [{ name: 'T', sourceEnv: 'T' }]);
+  assert.deepEqual(events.map((event) => event.kind), ['dangerous-consumer']);
+});
+
+test('actions/expression-dataflow reports text that a command copies into arithmetic', async (t) => {
+  await reports(t, [
+    'x=$((echo "$(printf %s "$T")"))',
+    'x="$((echo "`printf %s "$T"`"))"',
+    'x=$(( $(echo "$T") + 1 ))',
+    'x=$(( $(echo $T) + 1 ))',
+    'x=$(( $(echo "$T" | cat) + 1 ))',
+    '(( $(cat <<< "$T") > 3 ))',
+  ]);
+  await accepts(t, [
+    'x=$(( $(echo "$T" | wc -c) + 1 ))',
+    'x=$(( $(echo "$T" | grep -oE "^[0-9]+") + 1 ))',
+    'x=$(( $(printf %d "$T") + 1 ))',
+    'x=$(( $(date -d "$T" +%s) - 60 ))',
+    'x=$(( $(gh pr view "$T" --json number --jq .number) + 1 ))',
+    'x=$(( $(echo "${#T}") + 1 ))',
+    'x=$(( $(echo "${T//[!0-9]/}") + 1 ))',
+    'x=$(( $(echo "${T//[^[:digit:]]/}") + 1 ))',
+    'x=$((echo "$(printf %s "$T")") )',
+  ]);
+});
+
 const NUMBER = '[[ $T =~ ^[0-9]+$ ]]';
 const USE = '[[ $(( $T )) -eq 1 ]]';
 
