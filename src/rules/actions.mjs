@@ -232,8 +232,8 @@ const expressionDataflow = defineRule({
   owasp: ['A03:2021-Injection'],
   docsUrl: DOCS + 'actionsexpression-dataflow',
   rationale:
-    'Assigning attacker controlled GitHub context to env is safe only while the shell keeps it as data. Unquoted expansion, command-position use, eval, source and shell -c turn that data back into shell syntax inside the same step.',
-  fix: 'Use the env variable only as a double-quoted data argument, or pass it to a non-shell API. Never use it as a command or feed it to eval, source or shell -c.',
+    'Assigning attacker controlled GitHub context to env is safe only while the shell keeps it as data. Unquoted expansion, command-position use, eval, source, shell -c and inline code such as python3 -c turn that data back into code inside the same step.',
+  fix: 'Use the env variable only as a double-quoted data argument, or pass it to a non-shell API. Never use it as a command or feed it to eval, source, shell -c or inline code such as python3 -c.',
   appliesTo: WORKFLOW_GLOBS,
   check(ctx) {
     const model = readWorkflow(ctx.text);
@@ -312,6 +312,8 @@ const expressionDataflow = defineRule({
           message = `Text from step env variable "${sourceEnv}" is in the output of a command that ${first.consumer} runs as code. Quoting does not make that safe. Pass the value to the script as an argument or in its environment.`;
         } else if (first.consumer === 'trap') {
           message = `Tainted step env variable "${sourceEnv}" is part of the command that trap runs later. Quoting does not make that safe. Put the trap command in single quotes and "$${sourceEnv}" inside it.`;
+        } else if (first.kind === 'interpreter-code') {
+          message = `Tainted step env variable "${sourceEnv}" is part of the code that ${first.consumer} gets on its command line. Quoting does not make that safe. Keep the code fixed and read ${sourceEnv} from the environment inside it, or pass it as an argument behind the code.`;
         } else if (first.kind === 'dangerous-consumer' || first.kind === 'shell-fed-heredoc') {
           message = `Tainted step env variable "${sourceEnv}" is passed to eval, source or a shell -c command. Quoting does not make that safe because the consumer interprets the value as code.`;
         } else {

@@ -111,6 +111,14 @@ for a shell to run, as in `echo "$NAME" | bash`, `eval "$(echo "$NAME")"` and
 `bash <(echo "$NAME")`. Text quoted with `printf %q` or `@sh` of `jq` is
 accepted there.
 
+Code on the command line of another program is reported in the same way:
+`python3 -c`, `perl -e`, `ruby -e`, `node -e` and `-p`, `bun -e`, `deno eval`,
+`php -r`, `Rscript -e`, `lua -e`, `osascript -e` and the program of `awk`.
+Keep that code fixed and read the value from the environment inside it, or pass
+it as an argument, as in `python3 -c 'import sys; print(sys.argv[1])' "$NAME"`
+or `awk -v name="$NAME" '{ print name }'`. Both are accepted. Programs that are
+started through another tool, such as `uv run python -c`, are not followed.
+
 The input of a command counts as well. A here-string such as `<<< "$NAME"` and
 text in a pipe are followed into shells, interpreters such as `python3`, `read`,
 loops, functions, files and the script of `bash -c`. A here-string is accepted

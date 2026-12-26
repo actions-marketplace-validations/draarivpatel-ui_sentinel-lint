@@ -857,3 +857,74 @@ test('actions/expression-dataflow says how the text reaches the shell', async (t
     assert.match(finding.message, message, script);
   }
 });
+
+test('actions/expression-dataflow reports untrusted text in inline code of other programs', async (t) => {
+  await reports(t, [
+    'python3 -c "$T"',
+    'python -c "print(\'$T\')"',
+    '/usr/bin/python3.12 -Ic "$T"',
+    'python3 -W ignore -X utf8 -c "$T"',
+    'python3 -c"$T"',
+    'python3 $OPTS -c "$T"',
+    'sudo env A=b python3 -c "$T"',
+    'x="$T"\npython3 -c "$x"',
+    'python3 -c "$(echo "$T")"',
+    'n=$(python3 -c "$T")',
+    'bash -c \'python3 -c "$T"\'',
+    'cmd=(python3 -c "$T")\n"${cmd[@]}"',
+    'perl -e "$T"',
+    'perl -lane "$T" file',
+    'perl -i.bak -pe "s/a/$T/" file',
+    'perl -e 1 -e "$T"',
+    'ruby -e "$T"',
+    'ruby -rjson -ne "$T"',
+    'node -e "$T"',
+    'node --eval "$T"',
+    'node --eval="$T"',
+    'node -r ./a.js -p "$T"',
+    'node --input-type=module -e "$T"',
+    'bun -e "$T"',
+    'deno eval "$T"',
+    'php -r "$T"',
+    'php -d a=b -r "$T"',
+    'Rscript -e "$T"',
+    'lua -e "$T"',
+    'osascript -l JavaScript -e "$T"',
+    'awk "$T" file',
+    'awk -F, "/$T/ { print }" file',
+    'awk -v a=b -- "$T" file',
+    'gawk -e "$T" file',
+  ]);
+  await accepts(t, [
+    'python3 script.py "$T"',
+    'python3 script.py -c "$T"',
+    'python3 "$DIR/script.py" -c "$T"',
+    'python3 -m tool -c "$T"',
+    'python3 -c "import sys; print(sys.argv[1])" "$T"',
+    'python3 -c \'import os; print(os.environ["T"])\'',
+    'python3 -c "print(1)" -c "$T"',
+    'perl -e "print 1" "$T"',
+    'perl script.pl -e "$T"',
+    'ruby script.rb -e "$T"',
+    'node script.js -e "$T"',
+    'node -e "console.log(process.argv[1])" "$T"',
+    'node -e "console.log(process.argv[1])" -- "$T"',
+    'deno run a.ts "$T"',
+    'php script.php -r "$T"',
+    'php -r "echo 1;" "$T"',
+    'awk -v a="$T" "{ print a }" file',
+    'awk "{ print }" "$T"',
+    'awk -f a.awk "$T"',
+    'gawk --file=a.awk "$T"',
+    'echo python3 -c "$T"',
+    // Only a number is left of the text.
+    'n=$(echo "$T" | wc -c)\npython3 -c "print($n)"',
+    '[[ $T =~ ^[0-9]+$ ]] || exit 1\npython3 -c "print($T)"',
+  ]);
+});
+
+test('actions/expression-dataflow names the program that runs the text', async (t) => {
+  const result = await scanTree(t, { [WORKFLOW]: workflow('python3 -c "$T"') });
+  const [finding] = byRule(result, 'actions/expression-dataflow');
+  assert.match(finding.message, /"T" is part of the code that python3 gets on its command line/);
+});

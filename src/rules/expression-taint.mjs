@@ -3127,6 +3127,7 @@ function reportExactArrayCommand(part, arrayProvenance, model, events) {
   const shellOperand = candidate.commandName !== null && POSIX_SHELLS.has(candidate.baseName)
     ? shellCodeOperand(arrayWords, candidate.effectiveIndex)
     : -1;
+  const codeOperands = candidate.commandName === null ? [] : inlineCodeOperands(arrayWords, candidate.effectiveIndex, candidate.baseName);
   const trapped = candidate.commandName === 'trap' ? trapOperand(arrayWords, candidate.effectiveIndex) : -1;
   const runsOperands = candidate.commandName === 'eval' || candidate.commandName === 'source' || candidate.commandName === '.';
   const reported = new Set();
@@ -3140,6 +3141,9 @@ function reportExactArrayCommand(part, arrayProvenance, model, events) {
     } else if (index === shellOperand) {
       kind = 'dangerous-consumer';
       consumer = candidate.commandName;
+    } else if (codeOperands.includes(index) && element.use.level !== 'weak' && element.use.provenance?.number !== true) {
+      kind = 'interpreter-code';
+      consumer = candidate.baseName;
     } else if (index === trapped && index !== -1) {
       kind = 'dangerous-consumer';
       consumer = 'trap';
@@ -3168,6 +3172,93 @@ function shellCodeOperand(words, commandIndex) {
     return -1;
   }
   return -1;
+}
+
+/**
+ * How programs other than shells take code on the command line. `code` matches
+ * an option whose value is code. With `cluster`, that is the last letter of a
+ * group such as `-lane`, and the value can follow in the same word. `value`
+ * matches an option that takes the next word, and `last` one that ends the options.
+ */
+const INLINE_CODE = [
+  { names: /^(?:python|pypy)[\d.]*$/, code: /^-[bBdEhiIOPqRsSuvVx]*c/, cluster: true, value: /^(?:-[bBdEhiIOPqRsSuvVx]*[WX]|--check-hash-based-pycs)$/, last: /^-[A-Za-z]*[cm]/ },
+  { names: /^perl[\d.]*$/, code: /^-(?:[acfgnpsStTuUwWX]|[0l][0-7]*)*[eE]/, cluster: true, value: /^-I$/ },
+  { names: /^ruby[\d.]*$/, code: /^-(?:[alnpsSvwWU]|0[0-7]*)*e/, cluster: true, value: /^(?:-[ICErX]|--(?:encoding|external-encoding|internal-encoding))$/ },
+  { names: /^(?:node|nodejs|bun)$/, code: /^(?:-e|-p|-pe|--eval|--print)$/, value: /^(?:-[rC]|--(?:require|import|loader|experimental-loader|conditions|env-file|input-type|preload|cwd|config))$/ },
+  { names: /^php[\d.]*$/, code: /^-[nqC]*[rBRE]/, cluster: true, value: /^-[cdz]$/, last: /^-[fFS]/ },
+  { names: /^rscript$/, code: /^-e$/ },
+  { names: /^lua[\d.]*$/, code: /^-e/, cluster: true, value: /^-l$/ },
+  { names: /^osascript$/, code: /^-e/, cluster: true, value: /^-[ls]$/ },
+];
+const AWK_RE = /^(?:[gmn]?awk)$/;
+
+/** The text a word surely starts with. */
+function staticPrefix(word) {
+  const end = word.parts.findIndex((part) => part.kind !== 'literal');
+  return end === -1 ? renderedWord(word) : renderedWord({ ...word, parts: word.parts.slice(0, end) });
+}
+
+/** The words that a program other than a shell runs as code, as in `python3 -c "$X"`. */
+function inlineCodeOperands(words, commandIndex, baseName) {
+  const found = [];
+  if (AWK_RE.test(baseName)) {
+    // The first operand is the program, unless an option names one.
+    let named = false;
+    for (let index = commandIndex + 1; index < words.length; index += 1) {
+      const text = staticPrefix(words[index]);
+      const whole = staticWordText(words[index]) !== null;
+      if (text === '--' && whole) {
+        if (!named && index + 1 < words.length) found.push(index + 1);
+        break;
+      }
+      if (/^(?:-e|--source$|--source=)/.test(text)) {
+        named = true;
+        if (/^(?:-e|--source)$/.test(text) && whole) index += 1;
+        if (index < words.length) found.push(index);
+      } else if (/^(?:-[fE]|--(?:file|exec)(?:=|$))/.test(text)) {
+        named = true;
+        if (/^(?:-[fE]|--(?:file|exec))$/.test(text) && whole) index += 1;
+      } else if (/^(?:-[Fvi]|--(?:field-separator|assign|include))$/.test(text) && whole) {
+        index += 1;
+      } else if (!text.startsWith('-')) {
+        if (!named) found.push(index);
+        break;
+      }
+    }
+    return found;
+  }
+  const form = INLINE_CODE.find(({ names }) => names.test(baseName));
+  if (form === undefined && baseName !== 'deno') return found;
+  let start = commandIndex + 1;
+  if (baseName === 'deno') {
+    if (staticWordText(words[start]) !== 'eval') return found;
+    for (start += 1; start < words.length; start += 1) {
+      if (!staticPrefix(words[start]).startsWith('-')) return [start];
+    }
+    return found;
+  }
+  for (let index = start; index < words.length; index += 1) {
+    const text = staticPrefix(words[index]);
+    const whole = staticWordText(words[index]) !== null;
+    const match = form.code.exec(text);
+    if (match !== null) {
+      if (form.cluster !== true || (whole && match[0] === text)) index += 1;
+      if (index < words.length) found.push(index);
+    } else if (/^--(?:eval|print)=/.test(text)) {
+      found.push(index);
+    } else if (whole && form.value?.test(text)) {
+      index += 1;
+      continue;
+    } else if (!text.startsWith('-')) {
+      // An unquoted variable can hold options. Any other word is a script, and
+      // the words behind a script are its arguments.
+      const [part] = words[index].parts;
+      if (words[index].parts.length === 1 && part.kind === 'var' && part.quoted === 'unquoted') continue;
+      break;
+    }
+    if (text === '--' || form.last?.test(text)) break;
+  }
+  return found;
 }
 
 /** The words that `set` makes the arguments of the script, or null when it only sets options. */
@@ -4110,7 +4201,13 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const candidates = classification.candidates;
     const commandWordIndexes = new Set(candidates.map((candidate) => candidate.effectiveIndex));
     const operandConsumers = new Map();
+    const codeConsumers = new Map();
     for (const candidate of candidates) {
+      if (candidate.commandName !== null) {
+        for (const operand of inlineCodeOperands(words, candidate.effectiveIndex, candidate.baseName)) {
+          if (!codeConsumers.has(operand)) codeConsumers.set(operand, candidate.baseName);
+        }
+      }
       if (candidate.commandName === null || !POSIX_SHELLS.has(candidate.baseName)) continue;
       const operand = shellCodeOperand(words, candidate.effectiveIndex);
       if (operand !== -1 && !operandConsumers.has(operand)) operandConsumers.set(operand, candidate);
@@ -4335,13 +4432,14 @@ function analyzeTokens(tokens, state, events, outerContext) {
         (candidate.commandName === 'eval' || candidate.commandName === 'source' || candidate.commandName === '.')
       ));
       const consumer = dangerousEval?.commandName ?? operandConsumers.get(wordIndex)?.commandName ?? (wordIndex === trapped ? 'trap' : undefined);
+      const interpreter = codeConsumers.get(wordIndex);
 
       for (const written of word.parts) {
         // Text from a here-document in a substitution is used like a variable.
         const use = written.kind === 'substitution' && !assignmentContext ? printedHeredocUse(written, preCommandState, context) : null;
         const part = use === null ? written : { ...written, kind: 'var', name: use.part.name };
-        if (part.kind === 'substitution' && part.arithmetic !== true && consumer !== undefined && !assignmentContext) {
-          reportOutput(part, preCommandState, events, context, consumer);
+        if (part.kind === 'substitution' && part.arithmetic !== true && (consumer ?? interpreter) !== undefined && !assignmentContext) {
+          reportOutput(part, preCommandState, events, context, consumer ?? interpreter);
         }
         if (part.name === undefined) continue;
         let provenance = use === null ? preCommandState.get(part.name) : use.provenance;
@@ -4387,6 +4485,8 @@ function analyzeTokens(tokens, state, events, outerContext) {
         }
         if (consumer !== undefined) {
           addEvent(events, part, provenance, 'dangerous-consumer', consumer);
+        } else if (interpreter !== undefined && provenance.weak !== true && provenance.number !== true) {
+          addEvent(events, part, provenance, 'interpreter-code', interpreter);
         } else if (commandWordIndexes.has(wordIndex)) {
           addEvent(events, part, provenance, 'command-word');
         } else if (part.quoted === 'unquoted' && provenance.weak !== true && word.casePattern !== true && word.caseSubject !== true) {
