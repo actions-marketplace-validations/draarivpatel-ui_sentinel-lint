@@ -1078,3 +1078,45 @@ test('actions/self-hosted-runner-on-pr reads what a job condition compares', asy
   assert.equal(await scan(notPullRequest, both), 1);
   assert.equal(await scan(`${notPullRequest} && github.event_name != 'pull_request_target'`, both), 0);
 });
+
+test('env and with values named run or uses are data, including reusable workflow inputs', async (t) => {
+  const result = await scanTree(t, workflow([
+    'on: pull_request',
+    'permissions: {}',
+    'env:',
+    '  RUN: ${{ github.head_ref }}',
+    'jobs:',
+    '  publish:',
+    '    uses: acme/ci/.github/workflows/publish.yml@v2',
+    '    with:',
+    '      run: ${{ github.head_ref }}',
+    '  build:',
+    '    runs-on: ubuntu-latest',
+    '    env: { USES: acme/tool@v1 }',
+    '    steps:',
+    '      - uses: ./local',
+    '        with:',
+    '          uses: acme/tool@v1',
+    '      - env:',
+    '          RUN: ${{ github.head_ref }}',
+    '        run: echo "$RUN"',
+    '      - run: echo "${{ github.head_ref }}"',
+  ]));
+  assert.deepEqual(byRule(result, 'actions/script-injection').map((hit) => hit.line), [20]);
+  assert.deepEqual(byRule(result, 'actions/unpinned-action').map((hit) => hit.line), [7]);
+});
+
+test('an input mapping reused as a step still contains an action reference', async (t) => {
+  const result = await scanTree(t, workflow([
+    'on: push',
+    'permissions: {}',
+    'jobs:',
+    '  build:',
+    '    runs-on: ubuntu-latest',
+    '    steps:',
+    '      - uses: ./local',
+    '        with: &action { uses: acme/tool@v1 }',
+    '      - *action',
+  ]));
+  assert.deepEqual(byRule(result, 'actions/unpinned-action').map((hit) => hit.line), [8]);
+});

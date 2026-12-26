@@ -34,6 +34,12 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - Kubernetes rules follow YAML merge order, so a value that an earlier mapping overrides is no longer reported.
 - SARIF names the reason for an incomplete scan also after 100 warnings.
 - A baseline entry is no longer called out of date when its file was not read.
+- `--fix` reuses an existing `env` entry only when its value is exactly the expression. Before, extra spaces or a line break in it could change what the script prints.
+- Workflow rules no longer read an `env` variable or a `with:` input named `run` or `uses` as a script or an action.
+- Findings in agent instruction files point at the right line and column after an instruction that goes on over several lines.
+- The MCP package rule reads the package name behind `npx --loglevel <level>` and `npx --registry <url>` instead of the value of the option.
+- JavaScript and Python strings that go on over a line are read to their end in files with Windows line endings.
+- `word => /^eval/.test(word)` is no longer reported as a call of `eval`.
 
 ## [0.12.2] - 2026-12-25
 

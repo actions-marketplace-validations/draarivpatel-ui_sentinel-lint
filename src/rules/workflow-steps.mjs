@@ -303,12 +303,18 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
   const ofEntries = (node) => (node.entries ?? node.items ?? []).length * REPEATED_ENTRY_COST;
   const ofBlock = (node) => REPEATED_BLOCK_COST + ofEntries(node);
 
+  // A key named run or uses inside env or with is data. Keep a mapping
+  // that is also used as a job or step through a YAML alias.
+  const dataMaps = new Set();
+  const executableMaps = new Set();
+
   /** Count the env, with and other mappings called `name` before they are read. */
   function chargeNamedValues(parent, name) {
     for (const entry of mapEntries(parent, name)) {
       if (repeatBudget < 0) return;
       const map = resolveNode(entry.value);
       if (map === null || map.kind !== 'map') continue;
+      dataMaps.add(map);
       charge(map, () => {
         let cost = 0;
         for (const item of map.entries) {
@@ -341,6 +347,7 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
   function chargeStep(item) {
     const step = resolveNode(item);
     if (step === null || step.kind !== 'map') return;
+    executableMaps.add(step);
     charge(step, ofBlock);
     if (repeatBudget < 0) return;
     chargeNamedValues(step, 'env');
@@ -357,7 +364,9 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
     if (body === null || body.kind !== 'map') return;
     charge(body, ofEntries);
     if (repeatBudget < 0) return;
+    executableMaps.add(body);
     chargeNamedValues(body, 'env');
+    for (const entry of mapEntries(body, 'with')) dataMaps.add(resolveNode(entry.value));
     chargeScalars(body, 'permissions');
     chargeDefaults(body);
     chargeMaps(body, 'steps');
@@ -452,7 +461,8 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
   const runs = [];
   const uses = [];
   const seenUses = new Set();
-  visitEntries(yaml, (entry) => {
+  visitEntries(yaml, (entry, map) => {
+    if (dataMaps.has(map) && !executableMaps.has(map)) return;
     const key = lowerText(scalarNode(entry.key));
     if (key !== 'run' && key !== 'uses') return;
     const node = scalarNode(entry.value);

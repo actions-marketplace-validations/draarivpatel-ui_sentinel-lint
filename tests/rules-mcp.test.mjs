@@ -363,3 +363,16 @@ test('mcp/plaintext-secret looks for a token before it accepts a placeholder', a
   const header = await scanTree(t, manifest(`"url": "https://a.example/mcp", "headers": {"Authorization": "your-key-${accessKey}"}`));
   assert.equal(byRule(header, 'mcp/plaintext-secret').length, 1);
 });
+
+test('npx option values are not package names', async (t) => {
+  for (const spec of ['@acme/server@1.2.3', '@acme/server']) {
+    const result = await scanTree(t, manifest(`      "command": "npx",
+      "args": [
+        "--loglevel", "warn",
+        "--registry", "https://registry.example.org",
+        "${spec}"
+      ]`));
+    const hits = byRule(result, 'mcp/unpinned-npx-package');
+    assert.deepEqual(hits.map((hit) => hit.line), spec.endsWith('1.2.3') ? [] : [8]);
+  }
+});

@@ -870,3 +870,11 @@ test('a value fed through a dynamic read target or a file descriptor is skipped'
     `exec {fd}<<< "${V}"\nbash <&$fd`,
   ], /later uses|as code|written to a file|not a fixed name|numbered file descriptor/);
 });
+
+test('an env value with padding or a final newline is not the expression alone', async (t) => {
+  for (const value of [`" ${TITLE} "`, `|\n            ${TITLE}`]) {
+    const result = await fixScript(t, `echo "${TITLE}"`, `        env:\n          LABEL: ${value}\n`);
+    assert.equal(result.run, 'echo "$PR_TITLE"');
+    assert.equal(result.env.PR_TITLE, TITLE);
+  }
+});

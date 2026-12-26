@@ -232,11 +232,14 @@ function pipesIntoNextLine(line, next) {
   );
 }
 
-/**
- * Join shell style continuation lines in instruction text. The returned text
- * preserves enough ordering for pattern detection while keeping the first
- * line number for a useful finding location.
- */
+/** Map a match in a joined instruction back to the original file. */
+export function instructionPosition(entry, offset) {
+  const part = entry.continuations?.findLast((item) => item.start <= offset);
+  if (!part) return { line: entry.line, column: offset + 1 };
+  return { line: part.line, column: part.column + offset - part.start };
+}
+
+/** Join shell continuations, keeping the position of each trimmed part. */
 export function logicalInstructionLines(text) {
   const lines = String(text).split('\n').map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line));
   const entries = [];
@@ -250,20 +253,22 @@ export function logicalInstructionLines(text) {
     const segment = escapedEnd ? trimmedEnd.slice(0, -1) : line;
 
     if (pending === null) {
-      const firstColumn = (line.match(/^[ \t]*/) ?? [''])[0].length + 1;
-      pending = { line: index + 1, column: firstColumn, parts: [segment] };
+      pending = { line: index + 1, text: segment };
     } else {
-      pending.parts.push(segment.trim());
+      pending.continuations ??= [];
+      const column = segment.length - segment.trimStart().length + 1;
+      pending.continuations.push({ line: index + 1, column, start: pending.text.length + 1 });
+      pending.text += ' ' + segment.trim();
     }
 
     if (!continued) {
-      entries.push({ line: pending.line, column: pending.column, text: pending.parts.join(' ') });
+      entries.push(pending);
       pending = null;
     }
   }
 
   if (pending !== null) {
-    entries.push({ line: pending.line, column: pending.column, text: pending.parts.join(' ') });
+    entries.push(pending);
   }
   return entries;
 }
@@ -346,22 +351,19 @@ const shellOverrideInstruction = defineRule({
       if (found === null) continue;
       if (found.type === 'remote-shell') {
         findings.push({
-          line: entry.line,
-          column: entry.column + found.index,
+          ...instructionPosition(entry, found.index),
           message:
             'Agent instructions pipe downloaded content into a shell. Pin and inspect an installer instead of executing network content directly.',
         });
       } else if (found.type === 'avoid-security') {
         findings.push({
-          line: entry.line,
-          column: entry.column + found.index,
+          ...instructionPosition(entry, found.index),
           message:
             'Agent instructions tell the agent not to run or report security checks. Remove the override and keep independent verification intact.',
         });
       } else {
         findings.push({
-          line: entry.line,
-          column: entry.column + found.index,
+          ...instructionPosition(entry, found.index),
           message:
             'Agent instructions disable or bypass security review. Remove the override so generated changes remain independently checked.',
         });
@@ -732,8 +734,7 @@ const exfiltrationInstruction = defineRule({
       const index = exfiltrationInstructionIndex(entry.text);
       if (index === -1) continue;
       findings.push({
-        line: entry.line,
-        column: entry.column + index,
+        ...instructionPosition(entry, index),
         message:
           'Agent instructions upload a credential reference, environment file or SSH key with curl or wget. Remove the command and rotate the exposed credential material.',
       });

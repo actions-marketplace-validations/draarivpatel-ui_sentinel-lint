@@ -120,7 +120,7 @@ into the `env:` of the step and puts a quoted variable in its place:
 ```
 
 All other bytes of the file stay as they are. The same expression gets one
-variable per step, an `env:` entry that already holds it is used again, and a new
+variable per step, an `env:` entry holding exactly that value is reused, and a new
 name is never one that the file already mentions. Then the folder is scanned
 again, and the report and the exit code describe what is left.
 
