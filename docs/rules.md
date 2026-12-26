@@ -117,6 +117,16 @@ for a shell to run, as in `echo "$NAME" | bash`, `eval "$(echo "$NAME")"` and
 `bash <(echo "$NAME")`. Text quoted with `printf %q` or `@sh` of `jq` is
 accepted there.
 
+In Bash, `files=($CHANGED_FILES)` splits the value into words and expands
+filename patterns before storing the elements. The rule reports the use in
+`tar "${files[@]}"` and points back to the assignment. The quotes around the
+array cannot put a file name with spaces back together. For a single value,
+use `files=("$CHANGED_FILES")`. To replace the entire array with one file name
+per line in Bash 4 or later, use `mapfile -t files <<< "$CHANGED_FILES"`.
+This gives one empty element for empty input. To keep other arguments, quote
+the value in place or read the lines into a separate array and append them
+with `files+=("${extra[@]}")`. Keep the quotes around `"${files[@]}"`.
+
 Code on the command line of another program is reported in the same way:
 `python3 -c`, `perl -e`, `ruby -e`, `node -e` and `-p`, `bun -e`, `deno eval`,
 `php -r`, `Rscript -e`, `lua -e`, `osascript -e` and the program of `awk`.
@@ -2012,6 +2022,39 @@ Terraform reads it as `false`. Comments, strings and heredoc text are skipped.
 Only direct attributes of the resource are checked, and variables are not
 resolved. Findings are capped at 100 per file.
 
+## terraform/docdb-unencrypted-cluster
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags `aws_docdb_cluster` resources that explicitly set
+`storage_encrypted = false`. The cluster data and snapshots are then stored
+without encryption at rest.
+
+```hcl
+# finding
+resource "aws_docdb_cluster" "example" {
+  storage_encrypted = false
+}
+
+# safe
+resource "aws_docdb_cluster" "example" {
+  storage_encrypted = true
+}
+```
+
+Set `storage_encrypted = true` when creating the cluster. An existing
+unencrypted cluster cannot be encrypted in place; create an encrypted
+replacement and migrate its data. When the setting changes on an existing
+cluster, Terraform plans to delete the cluster and create a new one, so read the
+plan before you apply it. The string `"false"` counts too, because Terraform
+reads it as `false`. Comments, strings and heredoc text are skipped. Only direct
+attributes of `aws_docdb_cluster` resources are checked, and variables are not
+resolved. Findings are capped at 100 per file.
+
+A new cluster without the setting is not encrypted either, because the default of
+the AWS provider is `false`. This rule does not report that, so write the setting
+down there.
+
 ## terraform/rds-publicly-accessible
 
 Severity: `error` | CWE: CWE-284 | Applies to: `**/*.tf`
@@ -2129,9 +2172,10 @@ resource "aws_security_group" "ssh" {
 Restrict CIDR blocks to trusted networks and narrow the port range. Egress
 blocks and `type = "egress"` rules, private CIDRs and ports such as 443 are not
 reported, and neither is port 22 or 3389 for UDP or ICMP only. Variables and
-the results of functions are not resolved, and `ingress = [...]` as an attribute
-is not read. Comments, strings and heredocs are skipped, and findings are capped
-at 100 per file.
+the results of functions are not resolved. In `ingress = [...]` each plain
+object is read, and one that has to be worked out first, such as in a `for`, a
+conditional or a function, is not. Comments, strings and
+heredocs are skipped, and findings are capped at 100 per file.
 
 ## Adding a rule
 

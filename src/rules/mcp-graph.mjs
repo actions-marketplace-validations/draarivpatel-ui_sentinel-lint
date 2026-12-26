@@ -7,19 +7,20 @@
 import path from 'node:path';
 import { getEntries, getMember, stringValue } from '../json-pos.mjs';
 import { arrayStrings, getMcpServers } from './helpers.mjs';
+import { compareText } from '../text.mjs';
 
-export const SOURCE_TOKENS = Object.freeze(new Set([
+const SOURCE_TOKENS = Object.freeze(new Set([
   'fetch', 'browser', 'playwright', 'puppeteer', 'selenium', 'search', 'websearch', 'brave', 'tavily', 'exa',
   'crawl', 'crawler', 'scrape', 'scraper', 'firecrawl', 'browserbase', 'internet', 'web',
 ]));
-export const FILESYSTEM_TOKENS = Object.freeze(new Set(['filesystem', 'files', 'file', 'fs']));
-export const SHELL_TOKENS = Object.freeze(new Set([
+const FILESYSTEM_TOKENS = Object.freeze(new Set(['filesystem', 'files', 'file', 'fs']));
+const SHELL_TOKENS = Object.freeze(new Set([
   'shell', 'terminal', 'exec', 'execute', 'command', 'process', 'bash', 'zsh', 'powershell', 'pwsh', 'cmd',
 ]));
-export const GIT_TOKENS = Object.freeze(new Set(['git', 'github', 'gitlab']));
+const GIT_TOKENS = Object.freeze(new Set(['git', 'github', 'gitlab']));
 
-export const MAX_TOXIC_SINKS_PER_RESULT = 8;
-export const MAX_TOXIC_SINK_EVIDENCE_PER_MANIFEST = 64;
+const MAX_TOXIC_SINKS_PER_RESULT = 8;
+const MAX_TOXIC_SINK_EVIDENCE_PER_MANIFEST = 64;
 
 const GENERIC_RUNTIMES = new Set(['node', 'python', 'python3', 'uv', 'uvx', 'npx', 'npx.cmd', 'npm', 'pipx', 'docker', 'podman']);
 const TRUTHY = new Set(['true', '1', 'yes', 'on']);
@@ -47,10 +48,6 @@ const VERIFIED_IMAGE_EXECUTABLES = new Map([
   ['mcp-server-filesystem', new Set(['mcp-server-filesystem'])],
   ['git-mcp-server', new Set(['git-mcp-server'])],
 ]);
-
-function compareText(left, right) {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
 
 export function packageNameOf(spec) {
   const value = String(spec ?? '');
@@ -120,22 +117,6 @@ function argValue(arg) {
   return arg !== undefined && arg !== null && typeof arg.value === 'string' ? arg.value : null;
 }
 
-export function findNpxPackage(args) {
-  for (let index = 0; index < args.length; index += 1) {
-    const value = argValue(args[index]);
-    if (value === null) continue;
-    if (value === '-p' || value === '--package') {
-      const next = args[index + 1];
-      return next !== undefined && next.value !== null ? { ...next, value: next.value, node: next.node ?? next } : null;
-    }
-    if (value.startsWith('--package=')) return { ...args[index], value: value.slice('--package='.length), node: args[index].node ?? args[index] };
-    if (value === '-c' || value === '--call') return null;
-    if (value.startsWith('-')) continue;
-    return args[index];
-  }
-  return null;
-}
-
 function stripUvxPackage(spec) {
   let value = String(spec);
   const extras = value.indexOf('[');
@@ -147,14 +128,6 @@ function stripUvxPackage(spec) {
 
 function positionalArgs(args) {
   return args.filter((arg) => arg.value !== null && !arg.value.startsWith('-'));
-}
-
-function firstPositional(args, startIndex = 0) {
-  for (let index = startIndex; index < args.length; index += 1) {
-    const value = argValue(args[index]);
-    if (value !== null && !value.startsWith('-')) return args[index];
-  }
-  return null;
 }
 
 const DOCKER_VALUE_OPTIONS = new Set([
@@ -466,7 +439,6 @@ function finalizeDockerRunState(state, args) {
     ...image,
     name: executable,
     node: programNode,
-    executable,
     packageSpec: imageName,
     packageSpecNode: imageNode,
     packageExecutableVerified: verified,
@@ -551,9 +523,7 @@ function dockerImageDetails(args) {
       identityCandidates: fallback,
       serverArgsIndex: first.serverArgsIndex,
       serverArgs: args.slice(first.serverArgsIndex),
-      envScanIndex: first.imageIndex,
       envForwardings: new Map(),
-      envForwardingsAmbiguous: true,
       dockerTransitions: parsed.transitions,
     };
   }
@@ -572,37 +542,15 @@ function dockerImageDetails(args) {
     identityCandidates: parsed.truncated ? mergeTruncatedIdentityCandidates(details, args) : details,
     serverArgsIndex,
     serverArgs: args.slice(serverArgsIndex),
-    envScanIndex: Math.min(...details.map((detail) => detail.imageIndex)),
     envForwardings: stableEnvForwardings ? new Map(primary.envForwardings) : new Map(),
-    envForwardingsAmbiguous: !stableEnvForwardings,
     dockerTransitions: parsed.transitions,
   };
-}
-
-function dockerImageIdentity(args) {
-  const details = dockerImageDetails(args);
-  return details === null ? null : { name: details.name, node: details.node };
 }
 
 function positionalIndex(args, startIndex = 0) {
   for (let index = startIndex; index < args.length; index += 1) {
     const value = argValue(args[index]);
     if (value !== null && !value.startsWith('-')) return index;
-  }
-  return -1;
-}
-
-function findNpxPackageIndex(args) {
-  for (let index = 0; index < args.length; index += 1) {
-    const value = argValue(args[index]);
-    if (value === null) continue;
-    if (value === '-p' || value === '--package') {
-      return index + 1 < args.length && argValue(args[index + 1]) !== null ? index + 1 : -1;
-    }
-    if (value.startsWith('--package=')) return index;
-    if (value === '-c' || value === '--call') return -1;
-    if (value.startsWith('-')) continue;
-    return index;
   }
   return -1;
 }
@@ -644,7 +592,6 @@ function parseNpxLaunch(args) {
         name: packageNameOf(executable),
         node: args[nextIndex].node ?? args[nextIndex],
         serverArgs: args.slice(nextIndex + 1),
-        executable,
         packageSpec: installedPackage?.value ?? null,
         packageSpecNode: installedPackage?.node ?? null,
         packageExecutableVerified: installedPackage !== null && verifiedPackage !== null &&
@@ -661,10 +608,8 @@ function parseNpxLaunch(args) {
       name: packageNameOf(value),
       node: args[index].node ?? args[index],
       serverArgs: args.slice(index + 1),
-      executable: value,
       packageSpec,
       packageSpecNode: positionalPackage ? (args[index].node ?? args[index]) : installedPackage.node,
-      positionalPackage,
       packageExecutableVerified: verifiedPackage !== null &&
         (positionalPackage || verifiedExecutable(VERIFIED_PACKAGE_EXECUTABLES.get(verifiedPackage), value)),
       registryOverride,
@@ -887,7 +832,7 @@ function launchDetails(command, args) {
   }
   if (base.length === 0) return null;
   if (GENERIC_RUNTIMES.has(base)) {
-    return { name: '', node: null, serverArgs: args, runtime: base, provenance: { kind: 'unsupported' }, interpretations: [], complete: false };
+    return { name: '', node: null, serverArgs: args, runtime: base, provenance: { kind: 'unsupported' }, complete: false };
   }
   return { name: base, node: null, serverArgs: args, runtime: 'direct', provenance: { kind: 'direct' }, complete: true };
 }
@@ -1020,20 +965,9 @@ function launchIdentity(server) {
   return launchDetails(command, args);
 }
 
-function launchIdentityNames(server) {
-  const launch = launchIdentity(server);
-  return launch === null ? [] : launchDetailNames(launch);
-}
-
-function forwardedServerArgs(server) {
-  const launch = launchIdentity(server);
-  return launch === null ? [] : launch.serverArgs;
-}
-
 function launchInterpretations(server) {
   const launch = launchIdentity(server);
-  if (launch === null) return { launch: null, interpretations: [], complete: false };
-  if (launch.provenance?.kind === 'unsupported') return { launch, interpretations: [], complete: false };
+  if (launch === null || launch.provenance?.kind === 'unsupported') return { interpretations: [], complete: false };
   if (launch.runtime === 'docker' || launch.runtime === 'podman') {
     const candidates = Array.isArray(launch.identityCandidates) ? launch.identityCandidates : [];
     const interpretations = candidates.map((candidate) => ({
@@ -1042,11 +976,11 @@ function launchInterpretations(server) {
       provenance: { kind: 'container-image' },
       serverArgs: candidate.serverArgs ?? [],
     }));
-    return { launch, interpretations, complete: launch.complete === true && interpretations.length > 0 };
+    return { interpretations, complete: launch.complete === true && interpretations.length > 0 };
   }
   const registryEnvironmentOverride = launch.provenance?.kind === 'npm-registry' && npmRegistryEnvironmentOverride(server);
   const interpretation = registryEnvironmentOverride ? { ...launch, provenance: { kind: 'unresolved-registry' } } : launch;
-  return { launch, interpretations: [interpretation], complete: launch.complete !== false };
+  return { interpretations: [interpretation], complete: launch.complete !== false };
 }
 
 function npmRegistryEnvironmentOverride(server) {
@@ -1101,10 +1035,6 @@ function applyBooleanEvidence(target, value, unverified = false) {
 
 function evidenceAccepted(target) {
   return target.positive > 0 && target.negative === 0;
-}
-
-function highConfidenceIdentityNames(server) {
-  return launchIdentityNames(server);
 }
 
 function manifestEnvironment(server) {
@@ -1217,11 +1147,6 @@ export function mitigationFor(server) {
     filesystemReadOnlyState: { ...totals.filesystemReadOnly },
     gitReadOnlyState: { ...totals.gitReadOnly },
     shellSandboxState: { ...totals.shellSandbox },
-    readOnlyState: {
-      positive: totals.filesystemReadOnly.positive + totals.gitReadOnly.positive,
-      negative: totals.filesystemReadOnly.negative + totals.gitReadOnly.negative,
-    },
-    sandboxState: { ...totals.shellSandbox },
   };
 }
 
@@ -1268,7 +1193,7 @@ export function filesystemServerArgumentScope(server, options = {}) {
   const names = launchDetailNames(launch);
   const highConfidenceFilesystem = names.some((name) => tokenize(name).some((token) => FILESYSTEM_TOKENS.has(token)));
   if (highConfidenceFilesystem) {
-    return { args: launch.serverArgs, highConfidence: true, launch };
+    return { args: launch.serverArgs, highConfidence: true };
   }
   if (options.positionalFallback !== true || launch.runtime !== 'direct') return null;
   const scanWithUnknownOptions = (unknownConsumesOperand) => {
@@ -1293,14 +1218,14 @@ export function filesystemServerArgumentScope(server, options = {}) {
       }
       if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(candidate)) continue;
       if (!isFilesystemExecutableCandidate(candidate)) continue;
-      return { args: args.slice(index + 1), highConfidence: false, launch };
+      return { args: args.slice(index + 1), highConfidence: false };
     }
     return null;
   };
   return scanWithUnknownOptions(false);
 }
 
-export function analyzeMcpServer(server) {
+function analyzeMcpServer(server) {
   const capabilities = { source: [], filesystem: [], shell: [], git: [] };
   for (const piece of capabilityIdentityPieces(server)) {
     const tokens = new Set(tokenize(piece.text));
@@ -1452,9 +1377,5 @@ export function buildMcpToxicGraph(rootNode) {
 }
 
 export const internals = Object.freeze({
-  identityPieces,
-  capabilityIdentityPieces,
   launchDetails,
-  forwardedServerArgs,
-  sinkMitigated,
 });

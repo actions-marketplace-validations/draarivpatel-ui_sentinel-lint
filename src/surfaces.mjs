@@ -6,7 +6,7 @@
  */
 
 const AGENT_NAMES = new Set(['.cursorrules', 'claude.md', 'agents.md', 'skill.md', 't3.json']);
-const MCP_NAMES = new Set(['mcp.json', '.mcp.json', 'claude_desktop_config.json', 'mcp-config.json', 'mcp_servers.json']);
+export const MCP_NAMES = new Set(['mcp.json', '.mcp.json', 'claude_desktop_config.json', 'mcp-config.json', 'mcp_servers.json']);
 
 /** Extensions that make a lower case dockerfile.* name source code, not a Dockerfile. */
 const SOURCE_CODE_EXTENSIONS = new Set([

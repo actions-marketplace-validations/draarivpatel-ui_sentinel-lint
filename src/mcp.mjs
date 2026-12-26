@@ -9,6 +9,7 @@
  */
 
 import { once } from 'node:events';
+import { isPlainObject } from './config.mjs';
 import { callTool, TOOLS, ToolArgumentsError, validateToolArguments } from './mcp-tools.mjs';
 import { VERSION } from './version.mjs';
 
@@ -36,10 +37,6 @@ function capabilities() {
 
 function isValidId(id) {
   return typeof id === 'string' || (typeof id === 'number' && Number.isInteger(id));
-}
-
-function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function errorMessage(id, code, message, data) {

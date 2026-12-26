@@ -20,6 +20,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { matchesAnyGlob } from './globs.mjs';
 import { isDockerfile, securitySurface } from './surfaces.mjs';
+import { compareText as compareStrings } from './text.mjs';
 
 export const DEFAULT_SKIP_DIRS = Object.freeze([
   '.git',
@@ -62,10 +63,6 @@ const DOCKERFILE_ONLY_DIR = 'build';
 const POLICY_FILE = /^(?:\.github\/|docs\/)?security\.md$/i;
 const MAX_ENTRIES = 1_000_000;
 const SAMPLE_BYTES = 8192;
-
-function compareStrings(left, right) {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
 
 function stripBom(text) {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;

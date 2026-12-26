@@ -2,6 +2,7 @@
 
 import { assessUnpinnedActionReference, collectPullRequestTargetCheckoutEvidence, parseActionsLock } from './actions.mjs';
 import { readWorkflow, reportWorkflowDiagnostics } from './workflow-steps.mjs';
+import { compareText } from '../text.mjs';
 
 function readActionsLockForEvidence(ctx) {
   if (typeof ctx.read !== 'function' || ctx.config.trustedActionsLockEnforcement !== true) return null;
@@ -14,10 +15,6 @@ function readActionsLockForEvidence(ctx) {
   } catch {
     return null;
   }
-}
-
-function compareText(left, right) {
-  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function add(entries, type, className, file, line, column, message, extra = {}) {

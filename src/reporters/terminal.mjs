@@ -6,7 +6,7 @@
  * a string so the CLI owns the stream and the tests can assert on the text.
  */
 
-import { singleLine } from '../text.mjs';
+import { plural, singleLine } from '../text.mjs';
 import { VERSION } from '../version.mjs';
 
 const ANSI = Object.freeze({
@@ -44,10 +44,6 @@ const MAX_STALE_SHOWN = 100;
 function cleanPath(filePath) {
   const text = clean(filePath);
   return text.trimStart().startsWith('::') ? `./${text}` : text;
-}
-
-function plural(count, singular, pluralForm) {
-  return count === 1 ? singular : pluralForm ?? `${singular}s`;
 }
 
 export function formatOmissions({ omittedUnchanged, omittedRepository = 0 }) {

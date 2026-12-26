@@ -3394,6 +3394,53 @@ test('stdout can copy a file descriptor opened earlier in the same command', () 
   }
 });
 
+test('stdout follows a shell-allocated descriptor from earlier in the same command', () => {
+  const run = (command) => events('printf "%s" "$TAINTED" | ' + command + '\nbash fixture.sh');
+  for (const command of [
+    'cat {fd}>fixture.sh >&$fd',
+    'cat {script_fd}>>fixture.sh 1>& "${script_fd}"',
+    'cat {fd}>|fixture.sh 3>&"$fd" >&3',
+    'cat {fd}>fixture.sh {copy}>&$fd >&$copy',
+    'cat {fd}>fixture.sh 3>&"${fd}"- >&3',
+    'cat {fd}>fixture.sh 3>&$fd- >&3',
+    'cat {fd}>fixture.sh 3>&$fd {fd}>other.txt >&3',
+    '{ cat; } {fd}>fixture.sh >&$fd',
+  ]) assert.deepEqual(run(command).map(({ kind, consumer }) => [kind, consumer]), [['shell-input', 'bash']], command);
+
+  for (const command of [
+    'cat >&$fd {fd}>fixture.sh',
+    'cat {fd}>fixture.sh >&$other',
+    'cat {fd}>fixture.sh {fd}>&- >&$fd',
+    'cat {fd}>fixture.sh 3>&$fd- >&$fd',
+    'cat {fd}>fixture.sh 3>&"$fd-" >&3',
+    'cat {fd}>fixture.sh {fd}>other.txt >&$fd',
+    'cat {fd}>fixture.sh {fd}<other.txt >&$fd',
+    'cat {fd}>fixture.sh {fd}<<< fixed >&$fd',
+    'cat {fd}>fixture.sh >&"${fd#1}"',
+    'cat {fd}>fixture.sh >&"${fd[1]}"',
+    'cat {fd}>fixture.sh >&"${fd}0"',
+    'cat "{fd}">fixture.sh >&$fd',
+    'cat {fd}>fixture.sh >&$fd >other.txt',
+  ]) assert.deepEqual(run(command), [], command);
+
+  assert.deepEqual(events('exec {fd}>fixture.sh\necho "$TAINTED" >&$fd\nbash fixture.sh'), []);
+});
+
+test('an unknown stdout descriptor keeps the file from before it', () => {
+  for (const script of [
+    'echo "$TAINTED" >fixture.sh >&$out',
+    '{ echo "$TAINTED" >&$out; } >fixture.sh',
+    '(echo "$TAINTED" >&"$out") >fixture.sh',
+    '{ echo "$TAINTED" >&${out:-1}; } >fixture.sh',
+    'for i in 1; do echo "$TAINTED" >&$out; done >fixture.sh',
+    'exec >fixture.sh\necho "$TAINTED" >&$out',
+    '{ printf "%s" "$TAINTED" | grep -v exec >&$out; } >fixture.sh',
+  ]) assert.deepEqual(events(script + '\nbash fixture.sh').map(({ kind, consumer }) => [kind, consumer]), [['shell-input', 'bash']], script);
+
+  // The usual way to put stdout back.
+  assert.deepEqual(events('exec {saved}>&1 >fixture.sh\necho fixed\nexec >&$saved\necho "$TAINTED"\nbash fixture.sh'), []);
+});
+
 test('group stdout redirections take precedence over a bare exec outside', () => {
   for (const body of [
     '{ echo "$TAINTED"; } > title.txt',

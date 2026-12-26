@@ -6,13 +6,13 @@
  * points outside the repository produces a diagnostic and the scan continues.
  */
 
-import path from 'node:path';
-import { DEFAULT_CONFIG } from './config.mjs';
+import { DEFAULT_CONFIG, isPlainObject } from './config.mjs';
 import { matchesAnyGlob } from './globs.mjs';
 import { buildIgnoreMap, hasIgnoreMarkers } from './ignore.mjs';
 import { withLimits } from './limits.mjs';
 import { loadBuiltinRules } from './rules/index.mjs';
 import { endWorkflowScan, startWorkflowScan } from './rules/workflow-steps.mjs';
+import { compareText as compareStrings } from './text.mjs';
 import { walkRepository } from './walk.mjs';
 
 const MAX_DIAGNOSTICS = 100;
@@ -38,14 +38,6 @@ const INCOMPLETE_CODES = new Set([
 const MAX_RELATED_EVIDENCE_PER_FINDING = 64;
 const MAX_RELATED_EVIDENCE_PER_SCAN = 512;
 const RELATED_KIND_PATTERN = /^[a-z0-9/-]+$/;
-
-function compareStrings(left, right) {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
-function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
 
 function normalizeRepoRelative(filePath) {
   if (typeof filePath !== 'string' || filePath.length === 0) return null;

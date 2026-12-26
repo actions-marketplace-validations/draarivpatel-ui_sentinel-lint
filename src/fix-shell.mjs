@@ -11,7 +11,7 @@
 const MAX_DEPTH = 32;
 const HOLE = '\u0000';
 
-export const REASONS = Object.freeze({
+const REASONS = Object.freeze({
   unreadable: 'the shell quoting of the script could not be read',
   comment: 'it is in a shell comment, so remove it by hand',
   ansi: "it is inside a $'...' string",

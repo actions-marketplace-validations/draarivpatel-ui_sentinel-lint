@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeShellTaint } from '../src/rules/expression-taint.mjs';
+import { safeArrays, splitArrays } from './array-scripts.mjs';
 import { byRule, scanTree } from './helpers.mjs';
 
 const WORKFLOW = '.github/workflows/a.yml';
@@ -103,6 +104,109 @@ test('actions/expression-dataflow does not widen typed input suppression beyond 
   ].join('\n');
   const result = await scanTree(t, { [WORKFLOW]: mixed });
   assert.equal(byRule(result, 'actions/expression-dataflow').length, 1);
+});
+
+test('actions/expression-dataflow points from whole array arguments to the split assignment', async (t) => {
+  const script = 'files=($CHANGED_FILES)\ntar "${files[@]}"';
+  const result = await scanTree(t, { [WORKFLOW]: workflow(script).replace('T:', 'CHANGED_FILES:') });
+  const findings = byRule(result, 'actions/expression-dataflow');
+  assert.equal(findings.length, 1);
+  const [finding] = findings;
+  assert.equal(finding.line, 11);
+  assert.match(finding.message, /files/);
+  assert.match(finding.message, /mapfile -t files <<< "\$CHANGED_FILES"/);
+  assert.deepEqual(finding.related.map(({ line }) => line), [8, 10, 11]);
+});
+
+test('actions/expression-dataflow limits mapfile advice to a single unchanged value', async (t) => {
+  for (const assignment of [
+    'args=(--label bot $T)', 'args+=($T)', 'args=(prefix$T)', 'x="prefix$T"; args=($x)',
+    'readonly args=($T)', 'declare -a args=($T)', 'typeset -a args=($T)', 'local args=($T)',
+  ]) {
+    const result = await scanTree(t, { [WORKFLOW]: workflow('f() { ' + assignment + '; gh pr edit 1 "${args[@]}"; }; f') });
+    const [finding] = byRule(result, 'actions/expression-dataflow');
+    assert.match(finding.message, /Quote the value in the assignment/, assignment);
+    assert.doesNotMatch(finding.message, /mapfile/, assignment);
+  }
+});
+
+test('actions/expression-dataflow distinguishes split array arguments from stored data', async (t) => {
+  await reports(t, [
+    'x="$T"; y=($x); tar "${y[@]}"',
+    'files=(fixed "$T" ${T}); tar "${files[@]}"',
+    'files+=($T); tar "${files[@]}"',
+    'files=($T); files+=(fixed); tar "${files[@]}"',
+    'files=($T); args=("${files[@]}"); tar "${args[@]}"',
+    'files=($T); mapfile -O 1 files <<< fixed; tar "${files[@]}"',
+    'IFS=,; files=($T); tar "${files[@]}"',
+  ]);
+  await accepts(t, [
+    'files=($T)',
+    'files=("$T"); tar "${files[@]}"',
+    'files=($T); files=(fixed); tar "${files[@]}"',
+    'files=($T); files=("$T"); tar "${files[@]}"',
+    'files=($T); tar "${files[0]}" "${files[*]}"',
+    'files=([0]=$T); tar "${files[@]}"',
+    'IFS=""; files=($T); tar "${files[@]}"',
+    '[[ $T =~ ^[0-9]+$ ]] || exit 1\nfiles=($T); tar "${files[@]}"',
+    'n=$(gh api "x/$T" --jq .id); files=($n); tar "${files[@]}"',
+    'read -ra files <<< "$T"; tar "${files[@]}"',
+    'files=($T); read -ra files <<< "$T"; tar "${files[@]}"',
+    'mapfile -t files <<< "$T"; tar "${files[@]}"',
+    'files=($T); mapfile -t files <<< "$T"; tar "${files[@]}"',
+  ]);
+  await accepts(t, ['files=($T); tar "${files[@]}"'], { shell: 'zsh' });
+});
+
+test('actions/expression-dataflow clears split arrays in the block that replaces them', async (t) => {
+  await accepts(t, safeArrays);
+});
+
+test('actions/expression-dataflow keeps split arrays across optional or isolated replacements', async (t) => {
+  await reports(t, splitArrays);
+});
+
+test('actions/expression-dataflow keeps scalar typeset handling outside Bash arrays', () => {
+  const script = 'f() { typeset x=$T; echo "$x"; }; f';
+  const { events } = analyzeShellTaint(script, [{ name: 'T', sourceEnv: 'T' }]);
+  assert.deepEqual(events.map(({ kind, start }) => [kind, start]), [['unquoted', script.indexOf('$T')]]);
+});
+
+test('actions/expression-dataflow follows the split element rather than a quoted neighbor', () => {
+  const script = 'files=("$A" $B); tar "${files[@]}"';
+  const { events } = analyzeShellTaint(script, ['A', 'B'].map((name) => ({ name, sourceEnv: name })));
+  assert.deepEqual(events.map((event) => event.sourceEnv), ['B']);
+});
+
+test('actions/expression-dataflow keeps the array source when only one element changes', () => {
+  const script = 'files=($T); files[0]="$U"; tar "${files[@]}"';
+  const { events } = analyzeShellTaint(script, ['T', 'U'].map((name) => ({ name, sourceEnv: name })));
+  assert.deepEqual(events.map((event) => event.sourceEnv), ['T']);
+});
+
+test('actions/expression-dataflow reports each split array source once', async (t) => {
+  const script = 'files=($T $U); tar "${files[@]}"';
+  const yaml = workflow(script).replace('        run:', '          U: ${{ github.event.pull_request.body }}\n        run:');
+  const result = await scanTree(t, { [WORKFLOW]: yaml });
+  const findings = byRule(result, 'actions/expression-dataflow');
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings.map((finding) => finding.related[0].line).sort(), [8, 9]);
+  for (const finding of findings) assert.doesNotMatch(finding.message, /mapfile/);
+
+  const copied = 'files=("$A" $T $U $T); args=("${files[@]}"); tar "${args[@]}"';
+  const { events } = analyzeShellTaint(copied, ['A', 'T', 'U'].map((name) => ({ name, sourceEnv: name })));
+  assert.deepEqual(events.map((event) => event.sourceEnv), ['T', 'U']);
+});
+
+test('actions/expression-dataflow keeps one report for an already unsafe array use', () => {
+  for (const [use, kind] of [
+    ['"${files[@]}"', 'command-word'],
+    ['tar ${files[@]}', 'unquoted'],
+    ['eval "${files[@]}"', 'dangerous-consumer'],
+  ]) {
+    const { events } = analyzeShellTaint(`files=($T); ${use}`, [{ name: 'T', sourceEnv: 'T' }]);
+    assert.deepEqual(events.map((event) => event.kind), [kind], use);
+  }
 });
 
 test('actions/expression-dataflow keeps the strongest of several uses in a copy', async (t) => {
@@ -600,6 +704,130 @@ test('actions/expression-dataflow reports attacker text in arithmetic', async (t
     '((echo "$T"); (echo a))',
     'echo "(( T ))"',
     '(( n > 3 )) && echo "$T"',
+  ]);
+});
+
+test('actions/expression-dataflow tells a command substitution with arithmetic in it from arithmetic', async (t) => {
+  await accepts(t, [
+    'x=$(echo "$T" $((1+1)))\necho "$x"',
+    'x=$(echo "$T" | wc -c; echo "$((1+1))")\necho "$x"',
+    'x=$((echo "$(echo "$T")"; echo $((1+1))); (echo two))\necho "$x"',
+  ]);
+  await reports(t, [
+    'x=$((echo "$T" $((1+1))); (echo two))\neval "$x"',
+    'x=$((echo "$(tar $T)"); (echo $((1+1))))',
+    'x=$(( $T + $((1+1)) ))',
+  ]);
+  const { events } = analyzeShellTaint('x=$(eval "$T"; echo $((1+1)))', [{ name: 'T', sourceEnv: 'T' }]);
+  assert.deepEqual(events.map((event) => event.kind), ['dangerous-consumer']);
+});
+
+test('actions/expression-dataflow reports text that a command copies into arithmetic', async (t) => {
+  await reports(t, [
+    'x=$((echo "$(printf %s "$T")"))',
+    'x="$((echo "`printf %s "$T"`"))"',
+    'x=$(( $(echo "$T") + 1 ))',
+    'x=$(( $(echo $T) + 1 ))',
+    'x=$(( $(echo "$T" | cat) + 1 ))',
+    '(( $(cat <<< "$T") > 3 ))',
+  ]);
+  await accepts(t, [
+    'x=$(( $(echo "$T" | wc -c) + 1 ))',
+    'x=$(( $(echo "$T" | grep -oE "^[0-9]+") + 1 ))',
+    'x=$(( $(printf %d "$T") + 1 ))',
+    'x=$(( $(printf "%.0f" "$T") + 1 ))',
+    'x=$(printf %.0f "$T")\ny=$(( x + 1 ))',
+    'x=$(( $(date -d "$T" +%s) - 60 ))',
+    'x=$(( $(gh pr view "$T" --json number --jq .number) + 1 ))',
+    'x=$(( $(echo "${#T}") + 1 ))',
+    'x=$(( $(echo "${T//[!0-9]/}") + 1 ))',
+    'x=$(( $(echo "${T//[^[:digit:]]/}") + 1 ))',
+    'x=$((echo "$(printf %s "$T")") )',
+  ]);
+});
+
+test('actions/expression-dataflow follows the last word of a command into $_', async (t) => {
+  await reports(t, [
+    ': "$T"; eval "$_"',
+    ': a "$T"\ntar $_',
+    'mkdir -p "$T" && cd $_',
+    ': "$T"; x=$_\neval "$x"',
+    ': "$T"; x=$(echo "$_")\ntar ${x}',
+    ': "$T"; [[ -n a ]]; tar ${_}',
+    ': "$T"; if [[ -n a ]]; then tar $_; fi',
+    ': "$T"; : a | cat; tar $_',
+    ': "$T"; (: a); tar $_',
+    ': "$T"; f() { : a; }\ntar $_',
+    ': "$T" || : a; tar $_',
+    // Bash 5.2 keeps the whole x=... of a declaration.
+    'export x="$T"; tar $_',
+    'declare x="$T"\neval "$_"',
+    'f() { local x="$T"; tar $_; }\nf',
+    'f() { : a "$1"; }\nf "$T"\ntar $_',
+    'f() { set -- "$T"; : "$1"; tar $_; }\nf',
+  ]);
+  await accepts(t, [
+    'mkdir -p "$T" && cd "$_"',
+    ': "$T"; : a; eval "$_"',
+    ': "$T" a; tar $_',
+    ': "$T"; y=1; tar $_',
+    'x="$T"; tar $_',
+    ': "$T"; export y=1; tar $_',
+    'export x="$T" y; tar $_',
+    'declare -a x=("$T"); tar $_',
+    'export x="$T"; cd "$_"',
+    ': "$T"; true; tar $_',
+    ': "$T" | cat; tar $_',
+    '(: "$T"); tar $_',
+    '(: "$T"; : b); tar $_',
+    'x=$(: "$T"); tar $_',
+    'f() { : "$T"; }\nf a; tar $_',
+    ': "$T"; bash -c \'tar $_\'',
+    'x=$(echo "$T" | wc -c); : "$x"; tar $_',
+    'read -r x _ <<< "$T"\n: a; tar $_',
+    ': "$T"; for i in a b; do : "$i"; tar $_; done',
+  ]);
+  // dash does not set $_.
+  await accepts(t, [': "$T"; tar $_'], { shell: 'dash {0}' });
+});
+
+test('actions/expression-dataflow reads the body of a function with any name that Bash takes', async (t) => {
+  for (const name of ['my_f', 'my-f', 'ns::f', 'a.b-c', 'a:b', '1x', 'a+b', 'a/b']) {
+    await reports(t, [
+      `x="$T"\n${name}() { x=a; }\neval "$x"`,
+      `x="$T"\n${name} ()\n{\n  x=a\n}\neval "$x"`,
+      `x="$T"\nfunction ${name} { x=a; }\neval "$x"`,
+      `${name}() { bash; }\necho "$T" | ${name}`,
+    ]);
+    await accepts(t, [
+      `${name}() { tar $1; }\nset -- "$T"\n${name} a`,
+      `${name}() { cat; }\necho "$T" | ${name}`,
+      `x="$T"\n${name}() { :; }\nx=a\ntar $x`,
+    ]);
+  }
+  // An empty array and a group behind it are no function.
+  await accepts(t, ['x="$T"\ny=()\n{ x=a; }\ntar $x']);
+});
+
+test('actions/expression-dataflow reads function as a keyword only where a command starts', async (t) => {
+  await accepts(t, [
+    'x="$T"\necho function main {\nx=a\ntar $x',
+    'x="$T"\necho a function main { b\nx=a\ntar $x',
+    'x="$T"\n"function" main {\nx=a\ntar $x',
+    'x="$T"\necho a > function main {\nx=a\ntar $x',
+    'x="$T"\nfiles=(function main {)\nx=a\ntar $x',
+    'echo function cat\nx=$(echo "$T" | wc -c)\ntar $x',
+    'echo function wc\nx=$(echo "$T" | wc -c)\ntar $x',
+  ]);
+  await reports(t, [
+    'x="$T"\nfunction main {\nx=a\n}\neval "$x"',
+    'x="$T"\nif true; then function main { x=a; }; fi\neval "$x"',
+    'x="$T"\ntrue && function main { x=a; }\neval "$x"',
+    'x="$T"\n{ function main { x=a; }; }\neval "$x"',
+    'x="$T"\ncase a in a) function main { x=a; };; esac\neval "$x"',
+    'x="$T"\nf() { function main { x=a; }; }\neval "$x"',
+    'function wc { cat; }\nx=$(echo "$T" | wc -c)\ntar $x',
+    'if true; then function wc { cat; }; fi\nx=$(echo "$T" | wc -c)\ntar $x',
   ]);
 });
 
