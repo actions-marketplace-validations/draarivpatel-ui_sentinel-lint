@@ -39,6 +39,8 @@ const INERT = new Set(['echo', 'printf', 'mkdir', 'rm', 'chmod', 'chown', 'test'
 const PACKAGE_MANAGERS = new Set(['apt-get', 'apt', 'apk', 'yum', 'dnf']);
 // Next to a download with a printed address, these start nothing either.
 const FILE_COMMANDS = new Set(['cd', 'set', 'mv', 'cp', 'ln', 'install']);
+// Options with which tar, sort or install start a program.
+const STARTS_A_PROGRAM = /^-(?:I|-[\w-]*(?:program|command|action))/;
 const SYSTEM_PROGRAM = /^(?:\/usr(?:\/local)?)?\/s?bin\/[^/]+$/;
 // A path, pattern, package file, config file or setting can hand them a download.
 const OWN_INPUT = /[/*?[\]~]|\.(?:deb|rpm|apk)$|^-(?:[A-Za-z]*[co]|-(?:con|opt|repo|setopt))/;
@@ -106,6 +108,11 @@ function isPlainCommand(words, piped, state, depth) {
     for (const part of word.text.split(/\s+/)) state.names.set(baseName(part), (state.names.get(baseName(part)) ?? 0) + 1);
   }
 
+  // Written as a path it can be a downloaded file with the name of a known tool.
+  const asPath = program.text.includes('/') && !SYSTEM_PROGRAM.test(program.text);
+  if (asPath || args.some((word) => STARTS_A_PROGRAM.test(word.text))) state.runsOther = true;
+  if (name === 'curl' || name === 'wget' || FILTERS.has(name)) state.tools.set(name, (state.tools.get(name) ?? 0) + 1);
+
   if (SHELLS.has(name)) {
     if (piped) return false;
     let index = 0;
@@ -126,19 +133,19 @@ function isPlainCommand(words, piped, state, depth) {
   // An argument can name a shell, or be a command for something else. A
   // substitution is judged by reading what is inside it, not by its text.
   if (args.some((word) => !word.substitution && (NAMES_A_SHELL.test(word.text) || (word.text.includes('|') && DOWNLOADER.test(word.text))))) return false;
-  // Written as a path it can be a downloaded file with the name of a known tool.
-  const asPath = program.text.includes('/');
-  if (asPath) state.runsOther = true;
   if (name === 'command' && args.length === 2 && args[0].text === '-v') return true;
   if (RUNNERS.has(name)) return false;
   if (FILTERS.has(name)) {
-    if (asPath && !SYSTEM_PROGRAM.test(program.text)) state.started.push(name);
+    if (asPath) state.started.push(name);
     return true;
   }
   if (piped) return false;
   const repeatable = INERT.has(program.text) || (PACKAGE_MANAGERS.has(program.text) && !args.some((word) => OWN_INPUT.test(word.text)));
   if (repeatable) state.repeatable.set(name, (state.repeatable.get(name) ?? 0) + 1);
-  else if (name !== 'curl' && name !== 'wget') {
+  if (PACKAGE_MANAGERS.has(program.text)) {
+    for (const word of args) state.packages.set(word.text, (state.packages.get(word.text) ?? 0) + 1);
+  }
+  if (!repeatable && name !== 'curl' && name !== 'wget') {
     state.started.push(name);
     if (!FILE_COMMANDS.has(program.text)) state.runsOther = true;
   }
@@ -227,7 +234,7 @@ function isPlainScript(text, state, depth) {
 
 /** True when the whole command is understood and no shell gets a download. */
 function isPlain(text) {
-  const state = { names: new Map(), started: [], repeatable: new Map(), runsFile: false, runsOther: false, substitution: false };
+  const state = { names: new Map(), started: [], repeatable: new Map(), tools: new Map(), packages: new Map(), runsFile: false, runsOther: false, substitution: false };
   // A file that is named twice can be a download that is started afterwards.
   if (!isPlainScript(text, state, 0) || state.started.some((name) => state.names.get(name) !== 1)) return false;
   // Such a command may repeat, but a download saved under its name is still noticed.
@@ -236,6 +243,9 @@ function isPlain(text) {
   // to one, any program that is not known here can start that download, such as
   // `./go`, `/tmp/unzip` or `gosu nobody ./go`.
   if (state.substitution && (state.runsFile || state.runsOther)) return false;
+  // A known tool that is also named elsewhere, other than as a package, can be
+  // the download too: `curl -Lo /usr/local/bin/jq $(...) && jq --version`.
+  if (state.substitution && [...state.tools].some(([name, uses]) => state.names.get(name) !== uses + (state.packages.get(name) ?? 0))) return false;
   // Wget picks the name of the file itself.
   return !(state.runsFile && state.names.has('wget'));
 }

