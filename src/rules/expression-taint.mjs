@@ -3920,8 +3920,8 @@ function expandedOutputFd(word) {
  */
 function stdoutFileTarget(command) {
   let descriptors;
-  const lastWord = command.findLast((item) => item.type === 'word')?.word;
-  const bareExec = lastWord !== undefined && staticWordText(lastWord) === 'exec';
+  const words = command.filter((item) => item.type === 'word').map((item) => item.word);
+  const bareExec = bareExecCommand(words, command.classification);
   for (const [index, item] of command.entries()) {
     if (item.type !== 'redirection-target') continue;
     if (item.operator === '>&') {

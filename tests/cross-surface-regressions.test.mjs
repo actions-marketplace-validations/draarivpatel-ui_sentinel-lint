@@ -3434,6 +3434,7 @@ test('an unknown stdout descriptor keeps the file from before it', () => {
     '{ echo "$TAINTED" >&${out:-1}; } >fixture.sh',
     'for i in 1; do echo "$TAINTED" >&$out; done >fixture.sh',
     'exec >fixture.sh\necho "$TAINTED" >&$out',
+    '{ printf "%s" "$TAINTED" | grep -v exec >&$out; } >fixture.sh',
   ]) assert.deepEqual(events(script + '\nbash fixture.sh').map(({ kind, consumer }) => [kind, consumer]), [['shell-input', 'bash']], script);
 
   // The usual way to put stdout back.
