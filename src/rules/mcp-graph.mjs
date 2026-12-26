@@ -8,18 +8,18 @@ import path from 'node:path';
 import { getEntries, getMember, stringValue } from '../json-pos.mjs';
 import { arrayStrings, getMcpServers } from './helpers.mjs';
 
-export const SOURCE_TOKENS = Object.freeze(new Set([
+const SOURCE_TOKENS = Object.freeze(new Set([
   'fetch', 'browser', 'playwright', 'puppeteer', 'selenium', 'search', 'websearch', 'brave', 'tavily', 'exa',
   'crawl', 'crawler', 'scrape', 'scraper', 'firecrawl', 'browserbase', 'internet', 'web',
 ]));
-export const FILESYSTEM_TOKENS = Object.freeze(new Set(['filesystem', 'files', 'file', 'fs']));
-export const SHELL_TOKENS = Object.freeze(new Set([
+const FILESYSTEM_TOKENS = Object.freeze(new Set(['filesystem', 'files', 'file', 'fs']));
+const SHELL_TOKENS = Object.freeze(new Set([
   'shell', 'terminal', 'exec', 'execute', 'command', 'process', 'bash', 'zsh', 'powershell', 'pwsh', 'cmd',
 ]));
-export const GIT_TOKENS = Object.freeze(new Set(['git', 'github', 'gitlab']));
+const GIT_TOKENS = Object.freeze(new Set(['git', 'github', 'gitlab']));
 
-export const MAX_TOXIC_SINKS_PER_RESULT = 8;
-export const MAX_TOXIC_SINK_EVIDENCE_PER_MANIFEST = 64;
+const MAX_TOXIC_SINKS_PER_RESULT = 8;
+const MAX_TOXIC_SINK_EVIDENCE_PER_MANIFEST = 64;
 
 const GENERIC_RUNTIMES = new Set(['node', 'python', 'python3', 'uv', 'uvx', 'npx', 'npx.cmd', 'npm', 'pipx', 'docker', 'podman']);
 const TRUTHY = new Set(['true', '1', 'yes', 'on']);
@@ -1228,7 +1228,7 @@ export function filesystemServerArgumentScope(server, options = {}) {
   return scanWithUnknownOptions(false);
 }
 
-export function analyzeMcpServer(server) {
+function analyzeMcpServer(server) {
   const capabilities = { source: [], filesystem: [], shell: [], git: [] };
   for (const piece of capabilityIdentityPieces(server)) {
     const tokens = new Set(tokenize(piece.text));

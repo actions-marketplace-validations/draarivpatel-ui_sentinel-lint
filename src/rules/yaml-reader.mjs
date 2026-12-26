@@ -97,7 +97,7 @@ export function expressionEnds(text) {
 }
 
 /** Offset to 1-based line and column lookup. Lines end at "\n", as in git. */
-export function createLineIndex(text) {
+function createLineIndex(text) {
   const starts = [0];
   for (let index = text.indexOf('\n'); index !== -1; index = text.indexOf('\n', index + 1)) starts.push(index + 1);
   return (offset) => {

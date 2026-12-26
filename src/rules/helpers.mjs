@@ -273,7 +273,7 @@ const PRIVATE_KEY_KIND = 'private key block';
  * Vendor token shapes. These are regexes over synthetic formats only; no real
  * credential is embedded anywhere in this package.
  */
-export const TOKEN_PATTERNS = Object.freeze([
+const TOKEN_PATTERNS = Object.freeze([
   {
     kind: 'AWS access key id',
     regex: /\bAKIA[0-9A-Z]{16}\b/g,

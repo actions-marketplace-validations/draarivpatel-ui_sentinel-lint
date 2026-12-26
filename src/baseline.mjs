@@ -12,7 +12,7 @@ import { promises as fs } from 'node:fs';
 import { fingerprintFor } from './reporters/sarif.mjs';
 import { RULE_ID_PATTERN } from './rule-api.mjs';
 
-export const BASELINE_VERSION = 1;
+const BASELINE_VERSION = 1;
 // Far above any real baseline: 100,000 entries take about 20 MB.
 export const MAX_BASELINE_BYTES = 50 * 1024 * 1024;
 

@@ -16,7 +16,7 @@ import { VERSION } from '../version.mjs';
 
 export const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
 export const SARIF_VERSION = '2.1.0';
-export const INFORMATION_URI = 'https://github.com/draarivpatel-ui/sentinel-lint';
+const INFORMATION_URI = 'https://github.com/draarivpatel-ui/sentinel-lint';
 
 const LEVEL_BY_SEVERITY = Object.freeze({
   info: 'note',

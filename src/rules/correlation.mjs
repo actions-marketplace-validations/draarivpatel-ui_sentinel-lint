@@ -2,7 +2,7 @@
 
 import { safeEvidenceLabel } from './helpers.mjs';
 
-export const CHAIN_KINDS = Object.freeze([
+const CHAIN_KINDS = Object.freeze([
   'privileged-ci-agent-control',
   'privileged-ci-mcp-exposure',
   'supply-chain-ci-agent-control',
@@ -11,7 +11,7 @@ export const CHAIN_KINDS = Object.freeze([
 
 const KIND_RANK = new Map(CHAIN_KINDS.map((kind, index) => [kind, index]));
 
-export const MAX_CHAIN_EVIDENCE_PER_RESULT = 24;
+const MAX_CHAIN_EVIDENCE_PER_RESULT = 24;
 const WORKFLOW_EVIDENCE_QUOTA = 12;
 const SURFACE_EVIDENCE_QUOTA = MAX_CHAIN_EVIDENCE_PER_RESULT - WORKFLOW_EVIDENCE_QUOTA;
 

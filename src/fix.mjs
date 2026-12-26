@@ -23,7 +23,7 @@ import { lowerText, mapEntries, scalarNode, scalarOffset, visitEntries } from '.
 import { singleLine } from './text.mjs';
 import { writeTarget } from './write-target.mjs';
 
-export const FIXABLE_RULE = 'actions/script-injection';
+const FIXABLE_RULE = 'actions/script-injection';
 
 // The dataflow rule stops reading a script at 50,000 characters.
 const MAX_SCRIPT = 50000;
