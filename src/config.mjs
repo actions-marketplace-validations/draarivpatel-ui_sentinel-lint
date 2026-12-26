@@ -237,6 +237,18 @@ export function validateConfig(raw) {
   return { config, warnings };
 }
 
+/** Parse config text without discovering files or loading plugins. */
+export function parseConfigText(text, name = CONFIG_FILE) {
+  try {
+    return jsonToValue(parseJsonDocument(text, { maxDepth: 64 }));
+  } catch (error) {
+    if (error instanceof JsonDocumentError) {
+      throw new ConfigError(`invalid JSON in config file ${name}: ${error.message}`);
+    }
+    throw error;
+  }
+}
+
 /**
  * Load the effective configuration.
  *
@@ -302,16 +314,7 @@ export async function loadConfig(options = {}) {
     throw new ConfigError(`could not read config file ${path.basename(configPath)}: ${error.code ?? error.message}`);
   }
 
-  let raw;
-  try {
-    raw = jsonToValue(parseJsonDocument(text, { maxDepth: 64 }));
-  } catch (error) {
-    if (error instanceof JsonDocumentError) {
-      throw new ConfigError(`invalid JSON in config file ${path.basename(configPath)}: ${error.message}`);
-    }
-    throw error;
-  }
-
+  const raw = parseConfigText(text, path.basename(configPath));
   const { config, warnings } = validateConfig(raw);
   if (config.trustedActionsLockEnforcement === true) {
     if (provenance === null) {

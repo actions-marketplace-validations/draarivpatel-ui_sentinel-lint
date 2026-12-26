@@ -300,6 +300,21 @@ test('scan reports findings, the threshold note and the plugin note', async (t) 
   assert.doesNotMatch(text, /check again/);
 });
 
+test('scan and preview accept the same commented project config as the CLI', async (t) => {
+  const root = await makeTree(t, {
+    ...CLEAN_TREE,
+    '.sentinelrc.json': '\uFEFF{\n  // Team defaults\n  "failOn": "error",\n  "plugins": ["./team.mjs",],\n}\n',
+  });
+  const session = await mcpSession(root, [modernCall(1, 'scan'), modernCall(2, 'preview_fix')]);
+  assert.equal(session.messages.length, 2);
+  for (const { result } of session.messages) {
+    const text = result.content[0].text;
+    assert.match(text, /server note: fail threshold: error/);
+    assert.match(text, /the project names 1 plugin/);
+    assert.match(text, /plugins are never loaded/);
+  }
+});
+
 test('a project config is applied, named, and its plugin never runs', async (t) => {
   const marker = 'PLUGIN-WAS-HERE';
   const root = await makeTree(t, {

@@ -53,8 +53,14 @@ it is reported. So is `${{ secrets[inputs.name] }}`, where the input picks the v
 An input that only chooses between values you named, such as
 `${{ inputs.prod && secrets.LIVE || secrets.TEST }}`, is not reported.
 
-Not covered: `defaults.run.shell`, and untrusted text that arrives through a step output or a matrix
-value. The `script:` input of `actions/github-script` has its own rule, below.
+A named matrix key in a job can carry untrusted text when an axis value or
+an entry under `strategy.matrix.include` can print that text. Accessing a
+specific property keeps fixed sibling properties clean. The same key in
+another job is checked with that job's own matrix.
+
+Not covered: `defaults.run.shell`, step outputs, and a whole matrix or
+`include` list built by an expression. The `script:` input of
+`actions/github-script` has its own rule, below.
 
 [`--fix`](configuration.md#fixing-findings) can repair many findings of this rule.
 
@@ -331,7 +337,8 @@ prints untrusted text to stdout. `${{ github.env }}`, `$env:GITHUB_ENV`,
 multiline GitHub expressions are followed.
 
 An expression that can only be fixed text, true or false, such as
-`${{ inputs.beta && 'beta' || 'latest' }}`, is not reported.
+`${{ inputs.beta && 'beta' || 'latest' }}`, is not reported. A matrix key can
+carry untrusted text from an axis or an `include` entry in the same job.
 
 ## actions/self-hosted-runner-on-pr
 

@@ -224,8 +224,8 @@ function usedNames(text) {
 function existingName(step, expression, script) {
   const entry = step.env.find(({ name, value }) => {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return false;
-    const [only, ...others] = findExpressions(value.trim());
-    return only !== undefined && others.length === 0 && only.start === 0 && only.end === value.trim().length && only.text.trim() === expression;
+    const [only, ...others] = findExpressions(value);
+    return only !== undefined && others.length === 0 && only.start === 0 && only.end === value.length && only.text.trim() === expression;
   });
   if (entry === undefined) return null;
   // The script must only ever read it: "$NAME" or "${NAME}".

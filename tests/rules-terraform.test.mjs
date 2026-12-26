@@ -768,3 +768,63 @@ test('stops after 100 open ingress rules in one file', async (t) => {
   assert.equal(byRule(result, OPEN_SECURITY_GROUP_RULE_ID).length, 100);
   assert.ok(result.diagnostics.some((entry) => entry.code === 'finding-limit'));
 });
+
+test('a literal at the start of an expression is not the assigned value', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': [
+      'resource "aws_s3_bucket" "logs" {',
+      '  acl = "public-read" /* compare */ == var.acl ? "private" : var.acl',
+      '}',
+      'resource "aws_db_instance" "db" {',
+      '  publicly_accessible = (true && var.expose)',
+      '  storage_encrypted = (false) == var.disable_encryption',
+      '}',
+      'resource "aws_db_instance" "other" {',
+      '  publicly_accessible = (true) # literal',
+      '}',
+    ].join('\r\n'),
+  });
+  assert.deepEqual(byRule(result, RULE_ID), []);
+  assert.deepEqual(byRule(result, 'terraform/unencrypted-rds-instance'), []);
+  assert.deepEqual(byRule(result, 'terraform/rds-publicly-accessible').map((f) => f.line), [9]);
+});
+
+test('a literal that decides a whole condition is the assigned value', async (t) => {
+  const database = (expose, encrypt) => `resource "aws_db_instance" "db" {\n  publicly_accessible = ${expose}\n  storage_encrypted = ${encrypt}\n}\n`;
+  const fixed = await scanTree(t, {
+    'main.tf': database('true || var.expose', 'false && var.encrypt') + database('(true || var.expose)', '(false && var.encrypt) # off'),
+  });
+  assert.deepEqual(byRule(fixed, 'terraform/rds-publicly-accessible').map((f) => f.line), [2, 6]);
+  assert.deepEqual(byRule(fixed, 'terraform/unencrypted-rds-instance').map((f) => f.line), [3, 7]);
+
+  const settled = [
+    ['true || var.e == "a?b"', 'false && var.x # enable later?'],
+    ['(true || var.e == "x")', 'false && (var.a || var.b)'],
+    ['true || var.a && "${var.b ? "}" : ")"}" == ""', '(false && var.a && var.b)'],
+    ['(true || var.a) || var.b', '((false && var.a) && var.b) // var.c || var.d'],
+    ['true || contains(["?"], var.a) /* ? */', '(false &&\n    var.a)'],
+    ['"true" || var.a', '("false" && var.a)'],
+  ];
+  for (const [expose, encrypt] of settled) {
+    const result = await scanTree(t, { 'main.tf': database(expose, encrypt) });
+    assert.equal(byRule(result, 'terraform/rds-publicly-accessible').length, 1, expose);
+    assert.equal(byRule(result, 'terraform/unencrypted-rds-instance').length, 1, encrypt);
+  }
+
+  const open = [
+    ['true || var.a ? var.b : false', 'false && var.a || var.b'],
+    ['(true || var.a) == var.b', '(false && var.a) || var.b'],
+    ['(true || var.a) && var.b', '(false && var.a\n  ) ? true : var.b'],
+  ];
+  for (const [expose, encrypt] of open) {
+    const result = await scanTree(t, { 'main.tf': database(expose, encrypt) });
+    assert.deepEqual(byRule(result, 'terraform/rds-publicly-accessible'), [], expose);
+    assert.deepEqual(byRule(result, 'terraform/unencrypted-rds-instance'), [], encrypt);
+  }
+});
+
+test('many unfinished Terraform conditions are read quickly', async (t) => {
+  const start = performance.now();
+  await scanTree(t, { 'main.tf': `resource "aws_db_instance" "db" {\n${'  publicly_accessible = (true || (\n'.repeat(20000)}` });
+  assert.ok(performance.now() - start < 5000);
+});

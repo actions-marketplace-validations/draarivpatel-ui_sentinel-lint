@@ -78,6 +78,10 @@ export function findNpxPackage(args) {
     const arg = args[index];
     if (arg.value === null) continue;
     const value = arg.value;
+    if (value === '--registry' || value === '--loglevel') {
+      index += 1;
+      continue;
+    }
     if (value === '-p' || value === '--package') {
       const next = args[index + 1];
       return next !== undefined && next.value !== null ? { ...next, value: next.value } : null;

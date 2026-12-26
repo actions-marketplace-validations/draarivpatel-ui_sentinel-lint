@@ -122,6 +122,17 @@ test('formatJson emits parseable text with a trailing newline', () => {
   assert.equal(JSON.parse(text).summary.findings, 1);
 });
 
+test('the JSON summary schema accepts full scans and paired --changed counts', async () => {
+  const schema = JSON.parse(await readFile(new URL('../schemas/report-summary.schema.json', import.meta.url), 'utf8'));
+  const validate = new Ajv().compile(schema);
+  const full = toJson(makeResult()).summary;
+  const changed = toJson(makeResult({ summary: { omittedUnchanged: 2, omittedRepository: 1 } })).summary;
+  assert.equal(validate(full), true, JSON.stringify(validate.errors));
+  assert.equal(validate(changed), true, JSON.stringify(validate.errors));
+  assert.equal(validate({ ...full, omittedRepository: 1 }), false);
+  assert.equal(validate({ ...changed, omittedRepository: -1 }), false);
+});
+
 test('the terminal reporter shows position, severity, rule and message', () => {
   const text = formatTerminal(makeResult());
   assert.match(text, /3:11/);
@@ -294,6 +305,7 @@ test('generated SARIF validates against the official 2.1.0 schema', async () => 
   addFormats(ajv);
   const validate = ajv.compile(schema);
   const sarif = JSON.parse(formatSarif(makeResult({
+    summary: { omittedUnchanged: 2, omittedRepository: 1 },
     findings: [
       makeFinding({
         related: [
@@ -305,6 +317,7 @@ test('generated SARIF validates against the official 2.1.0 schema', async () => 
   })));
   const valid = validate(sarif);
   assert.equal(valid, true, JSON.stringify(validate.errors));
+  assert.equal(sarif.runs[0].properties.omittedRepository, 1);
   assert.deepEqual(sarif.runs[0].results[0].relatedLocations.map((entry) => entry.id), [1, 2]);
 });
 

@@ -134,7 +134,8 @@ export function formatAgent(result, options = {}) {
     const omittedCount = result.summary.omittedUnchanged;
     const wide = result.summary.omittedRepository ?? 0;
     out.push('');
-    out.push(`${omittedCount} ${plural(omittedCount, 'finding')} in files that are unchanged or that git ignores are not shown because --changed is active${omittedCount === 0 ? '' : '; they still exist'}.${wide === 0 ? '' : ` ${wide} of them ${wide === 1 ? 'is' : 'are'} about the whole repository, not about one file.`}`);
+    const scope = wide === 0 ? ' in files that are unchanged or that git ignores' : '';
+    out.push(`${omittedCount} ${plural(omittedCount, 'finding')}${scope} ${omittedCount === 1 ? 'is' : 'are'} not shown because --changed is active${omittedCount === 0 ? '' : '; they still exist'}.${wide === 0 ? '' : ` ${wide} of them ${wide === 1 ? 'is' : 'are'} about the whole repository, not about one file.`}`);
   }
 
   const large = result.stats?.tooLargeSkipped ?? 0;
@@ -199,7 +200,13 @@ export function formatAgent(result, options = {}) {
 
   if (result.baseline !== undefined && result.baseline.stale.length > 0) {
     out.push('');
-    out.push(`${result.baseline.stale.length} stale baseline ${plural(result.baseline.stale.length, 'entry', 'entries')}: entries that no longer match a finding.`);
+    const count = result.baseline.stale.length;
+    const noun = plural(count, 'entry', 'entries');
+    if (incomplete.length > 0) {
+      out.push(`${count} baseline ${noun} may belong to files that were not checked. Keep them until a complete scan.`);
+    } else {
+      out.push(`${count} stale baseline ${noun}.`);
+    }
   }
 
   // Callers that cannot offer a shell, such as the MCP server, pass
