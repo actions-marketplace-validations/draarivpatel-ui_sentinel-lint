@@ -2820,7 +2820,7 @@ function arraySplitScopes(commands, blocks, state) {
 
 // Bash splits an ordinary unquoted element before storing it. Keep the source
 // separate from the strongest use, which might be a different, quoted element.
-function splitArraySources(word, assignment, state, scanState, context) {
+function splitArraySources(word, assignment, state, scanState, context, builtinAssignment) {
   const sources = new Map();
   const splits = context.fixedValue('IFS') !== '';
   for (const element of word.arrayElements) {
@@ -2844,21 +2844,23 @@ function splitArraySources(word, assignment, state, scanState, context) {
       const provenance = indexed?.provenance ?? source;
       if (provenance.weak || (provenance.number && isWholeValue(part))) continue;
       const split = copyProvenance(assignment.name, word, { provenance }, false);
-      split.canUseMapfile = !assignment.appends && word.arrayElements.length === 1 && element.parts.length === 1 && isWholeValue(part) && provenance.original === true;
+      split.canUseMapfile = !builtinAssignment && !assignment.appends && word.arrayElements.length === 1 &&
+        element.parts.length === 1 && isWholeValue(part) && provenance.original === true;
       if (!sources.has(split.sourceEnv)) sources.set(split.sourceEnv, split);
     }
   }
   return sources.size > 0 ? [...sources.values()] : null;
 }
 
-function propagateAssignment(word, state, scanState, canClear, mustRun, context, clearName, keep, noteTaintAddition = null, forceUnknownArray = false, replacesArray = mustRun) {
+function propagateAssignment(word, state, scanState, canClear, mustRun, context, clearName, keep, noteTaintAddition = null,
+  { forceUnknownArray = false, replacesArray = mustRun, builtinAssignment = false } = {}) {
   const assignment = assignmentInfo(word);
   if (assignment === null) return false;
   const scan = assignmentTaint(word, scanState, context);
   const arrayModel = arrayModelAfterAssignment(word, state, scanState, context, assignment, mustRun, forceUnknownArray);
   if (context.bashArrays && word.arrayAssignment && !arrayModel.associative) {
     const previous = assignment.appends || !replacesArray ? state.getArray(assignment.name)?.split : null;
-    arrayModel.split = previous ?? splitArraySources(word, assignment, state, scanState, context);
+    arrayModel.split = previous ?? splitArraySources(word, assignment, state, scanState, context, builtinAssignment);
   }
   const updateArrayShape = () => {
     if (arrayModel !== null) state.setArray(assignment.name, arrayModel);
@@ -4620,8 +4622,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
           clearName,
           keep,
           (name) => noteTaintAdditionForCommand(command, name),
-          forceUnknownArray,
-          replacesArray,
+          { forceUnknownArray, replacesArray, builtinAssignment },
         );
         const { count } = writes.names.get(assignment.name) ?? {};
         if (count === 1 && !assignment.appends) {
