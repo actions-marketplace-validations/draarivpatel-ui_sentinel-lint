@@ -297,10 +297,12 @@ export function escapeSummaryCell(value) {
     .replace(/\bwww\./gi, 'www&#46;');
 }
 
+const isIncomplete = (result) => (result.incomplete ?? []).length > 0;
+
 function baselineCounts(result) {
   if (result.baseline === undefined) return '';
   const stale = result.baseline.stale.length;
-  return ` (${result.baseline.known} known, ${result.baseline.new} new, ${stale} stale baseline ${stale === 1 ? 'entry' : 'entries'})`;
+  return ` (${result.baseline.known} known, ${result.baseline.new} new, ${stale} ${isIncomplete(result) ? 'unmatched' : 'stale'} baseline ${stale === 1 ? 'entry' : 'entries'})`;
 }
 
 export function buildStepSummary(result, inputs, exitCode) {
@@ -346,7 +348,12 @@ export function buildStepSummary(result, inputs, exitCode) {
 
   const stale = result.baseline?.stale ?? [];
   if (stale.length > 0) {
-    lines.push('Stale baseline entries:', '');
+    lines.push(
+      isIncomplete(result)
+        ? 'Baseline entries with fewer findings than recorded. Some files may not have been checked, so keep these entries until a complete scan:'
+        : 'Stale baseline entries:',
+      '',
+    );
     lines.push('| File | Rule | Recorded | Found |');
     lines.push('| --- | --- | --- | --- |');
     for (const entry of stale.slice(0, 20)) {
@@ -354,7 +361,7 @@ export function buildStepSummary(result, inputs, exitCode) {
         `| ${escapeSummaryCell(entry.file ?? 'repository')} | ${escapeSummaryCell(entry.ruleId)} | ${entry.count} | ${entry.matched} |`,
       );
     }
-    if (stale.length > 20) lines.push('', `${stale.length - 20} more stale entries are not shown.`);
+    if (stale.length > 20) lines.push('', `${stale.length - 20} more entries are not shown.`);
     lines.push('');
   }
   return `${lines.join('\n')}\n`;

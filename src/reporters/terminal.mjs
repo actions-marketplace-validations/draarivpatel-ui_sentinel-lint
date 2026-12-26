@@ -170,7 +170,7 @@ export function formatTerminal(result, options = {}) {
   if (result.baseline !== undefined) {
     summaryParts.push(`${result.baseline.known} known`, `${result.baseline.new} new`);
     if (stale.length > 0) {
-      summaryParts.push(`${stale.length} stale baseline ${plural(stale.length, 'entry', 'entries')}`);
+      summaryParts.push(`${stale.length} ${result.complete === false ? 'unmatched' : 'stale'} baseline ${plural(stale.length, 'entry', 'entries')}`);
     }
   }
   if (result.summary.suppressed > 0) {

@@ -1403,3 +1403,51 @@ test('k8s/host-port-exposed leaves zero, unset and unrelated ports clean', async
   assert.deepEqual(await hostPortFindings(t, finding, 'config/pod.yaml'), []);
   assert.equal((await hostPortFindings(t, Array(105).fill(finding).join('---\n'))).length, 100);
 });
+
+test('Kubernetes merge lists take the first effective value for each key', async (t) => {
+  const text = [
+    'kind: Pod',
+    'spec:',
+    '  <<:',
+    '    - <<: {hostNetwork: false}',
+    '    - {hostNetwork: true, hostPID: true}',
+    '---',
+    'kind: Pod',
+    'spec:',
+    '  <<:',
+    '    - {hostNetwork: true}',
+    '    - {hostNetwork: false}',
+  ].join('\r\n');
+  assert.deepEqual(await hostPositions(t, text), [[5, 27], [10, 8]]);
+});
+
+test('nested annotation merges take precedence over later mappings', async (t) => {
+  const name = 'container.apparmor.security.beta.kubernetes.io/app';
+  const text = [
+    'kind: Pod',
+    'metadata:',
+    '  annotations:',
+    '    <<:',
+    '      - <<: {' + name + ': runtime/default}',
+    '      - {' + name + ': unconfined}',
+    'spec: {containers: [{name: app}]}',
+  ].join('\n');
+  assert.deepEqual(await apparmorFindings(t, text), []);
+});
+
+test('the last of several merge keys wins in pod annotations', async (t) => {
+  const name = 'container.apparmor.security.beta.kubernetes.io/app';
+  const pod = (...profiles) =>
+    ['kind: Pod', 'metadata:', '  annotations:', ...profiles.map((profile) => `    <<: ${profile}`), 'spec: {containers: [{name: app}]}'].join('\n');
+  const open = `{${name}: unconfined}`;
+  const closed = `{${name}: runtime/default}`;
+  assert.equal((await apparmorFindings(t, pod(closed, open))).length, 1);
+  assert.equal((await apparmorFindings(t, pod(`{<<: ${closed}}`, open))).length, 1);
+  assert.deepEqual(await apparmorFindings(t, pod(open, closed)), []);
+});
+
+test('the last of several merge keys in one Kubernetes mapping wins', async (t) => {
+  const pod = (first, second) => ['kind: Pod', 'spec:', `  <<: {hostNetwork: ${first}}`, `  <<: {hostNetwork: ${second}}`];
+  const text = [...pod(false, true), '---', ...pod(true, false)].join('\n');
+  assert.deepEqual(await hostPositions(t, text), [[4, 8]]);
+});

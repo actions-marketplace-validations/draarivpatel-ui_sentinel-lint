@@ -318,7 +318,7 @@ function summarize(result) {
   } ${summary.filesScanned === 1 ? 'file' : 'files'}`;
   if (result.baseline === undefined) return line;
   const stale = result.baseline.stale.length;
-  return `${line} (${result.baseline.known} known, ${result.baseline.new} new, ${stale} stale baseline ${
+  return `${line} (${result.baseline.known} known, ${result.baseline.new} new, ${stale} ${result.complete === false ? 'unmatched' : 'stale'} baseline ${
     stale === 1 ? 'entry' : 'entries'
   })`;
 }

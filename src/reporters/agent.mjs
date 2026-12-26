@@ -199,7 +199,13 @@ export function formatAgent(result, options = {}) {
 
   if (result.baseline !== undefined && result.baseline.stale.length > 0) {
     out.push('');
-    out.push(`${result.baseline.stale.length} stale baseline ${plural(result.baseline.stale.length, 'entry', 'entries')}: entries that no longer match a finding.`);
+    const count = result.baseline.stale.length;
+    const noun = plural(count, 'entry', 'entries');
+    if (incomplete.length > 0) {
+      out.push(`${count} baseline ${noun} may belong to files that were not checked. Keep them until a complete scan.`);
+    } else {
+      out.push(`${count} stale baseline ${noun}.`);
+    }
   }
 
   // Callers that cannot offer a shell, such as the MCP server, pass

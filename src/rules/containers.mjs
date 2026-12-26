@@ -17,7 +17,7 @@ import { DANGEROUS_CAPABILITIES, isZero } from './kubernetes.mjs';
 import { maskShellQuotes, remoteShellMatches } from './remote-shell.mjs';
 import { unclearRemoteShell } from './shell-safety.mjs';
 import { YAML_TRUE_WORDS, readYamlFile } from './yaml-file.mjs';
-import { firstAtLeast, lowerText, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
+import { firstAtLeast, lowerText, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset } from './yaml-reader.mjs';
 
 export { isDockerfile };
 
@@ -673,15 +673,31 @@ function composeValue(node) {
   return scalar.compose;
 }
 
-/** Entries named `name` whose value passes the test, at the position of the key. */
+/** Resolve shared defaults once, including settings inherited by multiple services. */
+function effectiveEntries(nodes, name) {
+  return [...new Set(nodes.map(createServiceKeyResolver(name)))].flat();
+}
+
+/** The items of the lists that `name` holds in these mappings, each list once. */
+function listItems(nodes, name) {
+  const lists = new Set(effectiveEntries(nodes, name).map((entry) => resolveNode(entry.value)));
+  return [...lists].flatMap((list) => (list?.kind === 'seq' ? list.items : []));
+}
+
 function composeSettings(ctx, name, accepts) {
   const yaml = readYamlFile(ctx);
-  const found = [];
-  visitEntries(yaml, (entry) => {
-    if (lowerText(scalarNode(entry.key)) !== name || !accepts(composeValue(entry.value))) return;
-    found.push(yaml.position(entry.key.start));
-  });
-  return found;
+  const services = composeServices(yaml);
+  const scopes = [...services];
+  if (name === 'privileged') {
+    // Builds, lifecycle commands and watch commands can request privileges independently.
+    for (const entry of effectiveEntries(services, 'build')) scopes.push(entry.value);
+    scopes.push(...listItems(services, 'post_start'), ...listItems(services, 'pre_stop'));
+    const develop = effectiveEntries(services, 'develop').map((entry) => entry.value);
+    for (const entry of effectiveEntries(listItems(develop, 'watch'), 'exec')) scopes.push(entry.value);
+  }
+  return effectiveEntries(scopes, name)
+    .filter((entry) => accepts(composeValue(entry.value)))
+    .map((entry) => yaml.position(entry.key.start));
 }
 
 const privilegedMode = defineRule({
@@ -783,10 +799,9 @@ const dockerSocketMount = defineRule({
     // An aliased list, entry or source is one place in the file.
     const read = new Set();
     const seen = new Set();
-    visitEntries(yaml, (entry) => {
-      if (lowerText(scalarNode(entry.key)) !== 'volumes') return;
+    for (const entry of effectiveEntries(composeServices(yaml), 'volumes')) {
       const volumes = resolveNode(entry.value);
-      if (volumes === null || volumes.kind !== 'seq' || read.has(volumes)) return;
+      if (volumes === null || volumes.kind !== 'seq' || read.has(volumes)) continue;
       read.add(volumes);
       for (const item of volumes.items) {
         const volume = resolveNode(item);
@@ -801,7 +816,7 @@ const dockerSocketMount = defineRule({
             'This service mounts /var/run/docker.sock, which grants control of the host Docker daemon. Remove the mount or use a least privilege proxy.',
         });
       }
-    });
+    }
     return findings;
   },
 });
@@ -809,15 +824,27 @@ const dockerSocketMount = defineRule({
 const MAX_CAP_ADD_FINDINGS = 100;
 
 /**
- * The mapping of every Compose service. Behind a YAML mistake, a loose mapping may be the rest of a service.
+ * The mapping of every container a Compose file describes: its services, its jobs and what runs before a service starts.
+ * Behind a YAML mistake, a loose mapping may be the rest of a service.
  */
 function composeServices(yaml) {
   // Shared by the whole file, so that many `services` keys with one mapping stay cheap. Documents share no mappings.
   const read = new Set();
-  const services = yaml.documents
-    .flatMap((root) => mapEntries(root, 'services'))
-    .flatMap((entry) => servicesIn(entry.value, read));
-  return [...services, ...yaml.strays];
+  const resolveServices = createServiceKeyResolver('services');
+  const resolveJobs = createServiceKeyResolver('jobs');
+  // A job can have the name `image` or `build` too, but then it has an image or build of its own.
+  const resolvers = ['image', 'build'].map(createServiceKeyResolver);
+  const settings = (node) => resolvers.flatMap((resolve) => resolve(node));
+  const services = yaml.documents.flatMap((root) => {
+    const entries = resolveServices(root);
+    const jobs = resolveJobs(root);
+    if (entries.length > 0) return [...entries, ...jobs].flatMap((entry) => servicesIn(entry.value, read));
+    // Legacy Compose files put services directly at the document root, where one can be named `jobs`.
+    const groups = jobs.filter((entry) => !settings(entry.value).some((setting) => settings(setting.value).length === 0));
+    return [...groups.flatMap((entry) => servicesIn(entry.value, read)), ...servicesIn(root, read)];
+  });
+  services.push(...yaml.strays);
+  return [...services, ...listItems(services, 'pre_start')];
 }
 
 /**
