@@ -431,6 +431,71 @@ resource "aws_db_instance" "nested" {
   assert.deepEqual(byRule(result, RDS_PUBLICLY_ACCESSIBLE_RULE_ID), []);
 });
 
+const REDSHIFT_PUBLICLY_ACCESSIBLE_RULE_ID = 'terraform/redshift-publicly-accessible';
+
+test('detects Redshift clusters that are publicly accessible', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_redshift_cluster" "primary" {
+  publicly_accessible = true
+}
+resource aws_redshift_cluster text { publicly_accessible = "true" }
+`,
+  });
+
+  const findings = byRule(result, REDSHIFT_PUBLICLY_ACCESSIBLE_RULE_ID);
+
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [[2, 3], [4, 38]]);
+  assert.equal(findings[0].severity, 'error');
+  assert.equal(findings[0].cwe, 'CWE-284');
+  assert.match(findings[0].message, /publicly_accessible/);
+});
+
+test('does not flag Redshift clusters with public access disabled', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_redshift_cluster" "primary" {
+  publicly_accessible = false
+}
+resource "aws_redshift_cluster" "defaulted" {
+  cluster_identifier = "example"
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, REDSHIFT_PUBLICLY_ACCESSIBLE_RULE_ID), []);
+});
+
+test('ignores publicly_accessible in comments, strings, heredocs and unrelated resources', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_redshift_cluster" "primary" {
+  # publicly_accessible = true
+  /* publicly_accessible = true */
+  description = "publicly_accessible = true"
+  policy = <<-EOT
+    publicly_accessible = true
+  EOT
+}
+resource "aws_db_instance" "instance" {
+  publicly_accessible = true
+}
+resource "aws_rds_cluster" "cluster" {
+  publicly_accessible = true
+}
+module "redshift" {
+  publicly_accessible = true
+}
+data "aws_redshift_cluster" "read" { publicly_accessible = true }
+resource "aws_redshift_cluster" "variable" { publicly_accessible = var.public }
+resource "aws_redshift_cluster" "nested" {
+  tags = { publicly_accessible = true }
+  x_publicly_accessible = true
+}
+`,
+  });
+
+  assert.deepEqual(byRule(result, REDSHIFT_PUBLICLY_ACCESSIBLE_RULE_ID), []);
+});
+
 const KMS_ROTATION_RULE_ID = 'terraform/kms-key-rotation-disabled';
 
 test('flags aws_kms_key resources with key rotation explicitly disabled', async (t) => {
@@ -767,4 +832,64 @@ test('stops after 100 open ingress rules in one file', async (t) => {
   const result = await scanTree(t, { 'main.tf': group([...SSH, OPEN]).repeat(101) });
   assert.equal(byRule(result, OPEN_SECURITY_GROUP_RULE_ID).length, 100);
   assert.ok(result.diagnostics.some((entry) => entry.code === 'finding-limit'));
+});
+
+test('a literal at the start of an expression is not the assigned value', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': [
+      'resource "aws_s3_bucket" "logs" {',
+      '  acl = "public-read" /* compare */ == var.acl ? "private" : var.acl',
+      '}',
+      'resource "aws_db_instance" "db" {',
+      '  publicly_accessible = (true && var.expose)',
+      '  storage_encrypted = (false) == var.disable_encryption',
+      '}',
+      'resource "aws_db_instance" "other" {',
+      '  publicly_accessible = (true) # literal',
+      '}',
+    ].join('\r\n'),
+  });
+  assert.deepEqual(byRule(result, RULE_ID), []);
+  assert.deepEqual(byRule(result, 'terraform/unencrypted-rds-instance'), []);
+  assert.deepEqual(byRule(result, 'terraform/rds-publicly-accessible').map((f) => f.line), [9]);
+});
+
+test('a literal that decides a whole condition is the assigned value', async (t) => {
+  const database = (expose, encrypt) => `resource "aws_db_instance" "db" {\n  publicly_accessible = ${expose}\n  storage_encrypted = ${encrypt}\n}\n`;
+  const fixed = await scanTree(t, {
+    'main.tf': database('true || var.expose', 'false && var.encrypt') + database('(true || var.expose)', '(false && var.encrypt) # off'),
+  });
+  assert.deepEqual(byRule(fixed, 'terraform/rds-publicly-accessible').map((f) => f.line), [2, 6]);
+  assert.deepEqual(byRule(fixed, 'terraform/unencrypted-rds-instance').map((f) => f.line), [3, 7]);
+
+  const settled = [
+    ['true || var.e == "a?b"', 'false && var.x # enable later?'],
+    ['(true || var.e == "x")', 'false && (var.a || var.b)'],
+    ['true || var.a && "${var.b ? "}" : ")"}" == ""', '(false && var.a && var.b)'],
+    ['(true || var.a) || var.b', '((false && var.a) && var.b) // var.c || var.d'],
+    ['true || contains(["?"], var.a) /* ? */', '(false &&\n    var.a)'],
+    ['"true" || var.a', '("false" && var.a)'],
+  ];
+  for (const [expose, encrypt] of settled) {
+    const result = await scanTree(t, { 'main.tf': database(expose, encrypt) });
+    assert.equal(byRule(result, 'terraform/rds-publicly-accessible').length, 1, expose);
+    assert.equal(byRule(result, 'terraform/unencrypted-rds-instance').length, 1, encrypt);
+  }
+
+  const open = [
+    ['true || var.a ? var.b : false', 'false && var.a || var.b'],
+    ['(true || var.a) == var.b', '(false && var.a) || var.b'],
+    ['(true || var.a) && var.b', '(false && var.a\n  ) ? true : var.b'],
+  ];
+  for (const [expose, encrypt] of open) {
+    const result = await scanTree(t, { 'main.tf': database(expose, encrypt) });
+    assert.deepEqual(byRule(result, 'terraform/rds-publicly-accessible'), [], expose);
+    assert.deepEqual(byRule(result, 'terraform/unencrypted-rds-instance'), [], encrypt);
+  }
+});
+
+test('many unfinished Terraform conditions are read quickly', async (t) => {
+  const start = performance.now();
+  await scanTree(t, { 'main.tf': `resource "aws_db_instance" "db" {\n${'  publicly_accessible = (true || (\n'.repeat(20000)}` });
+  assert.ok(performance.now() - start < 5000);
 });

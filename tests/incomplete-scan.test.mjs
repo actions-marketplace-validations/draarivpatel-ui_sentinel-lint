@@ -307,6 +307,21 @@ test('the step summary shows repository text as text', () => {
   assert.equal(row.split('|').length, 6);
 });
 
+test('the step summary keeps baseline entries of an incomplete scan', () => {
+  const baseline = { known: 0, new: 0, stale: [{ file: 'src/app.js', ruleId: 'a/b', count: 1, matched: 0 }] };
+  const scan = { summary: { findings: 0, filesScanned: 1 }, findings: [], baseline };
+  // An entry stays here too when only some of its findings are gone.
+  baseline.stale.push({ file: 'src/other.js', ruleId: 'a/b', count: 2, matched: 1 });
+  const some = buildStepSummary({ ...scan, incomplete: [{ code: 'file-limit', message: 'stopped' }] }, { failOn: 'high' }, 2);
+  assert.match(some, /2 unmatched baseline entries\)[^]*fewer findings than recorded[^]*\| src\/other\.js \| a\/b \| 2 \| 1 \|/);
+  baseline.stale.pop();
+  const partial = buildStepSummary({ ...scan, incomplete: [{ code: 'file-limit', message: 'stopped' }] }, { failOn: 'high' }, 2);
+  assert.match(partial, /1 unmatched baseline entry\)/);
+  assert.match(partial, /entries with fewer findings than recorded[^\n]*keep these entries until a complete scan/);
+  assert.doesNotMatch(partial, /stale/i);
+  assert.match(buildStepSummary({ ...scan, incomplete: [] }, { failOn: 'high' }, 0), /1 stale baseline entry\)[^]*Stale baseline entries:/);
+});
+
 test('a config key cannot write a command into the log', async (t) => {
   const root = await makeTree(t, { ...POLICY, '.sentinelrc.json': '{"a\\n::error::pwned": 1, "plugins": []}' });
   const { stderr } = await cli(['scan', '.'], root);
@@ -354,3 +369,24 @@ for (const [name, tree] of Object.entries(LIMITED)) {
     }
   });
 }
+
+test('SARIF retains incomplete reasons when warnings fill the diagnostic limit', async (t) => {
+  const rule = defineRule({
+    id: 'demo/example',
+    title: 'Example',
+    severity: 'info',
+    appliesTo: ['**/*'],
+    check(ctx) {
+      for (let i = 0; i < 100; i += 1) ctx.diagnostic('notice', 'Notice ' + i);
+      throw new Error('could not check this file');
+    },
+  });
+  const result = await scanTree(t, { 'app.js': 'hello\n' }, { rules: [rule] });
+  const [reason] = JSON.parse(formatJson(result)).incomplete;
+  assert.equal(reason.code, 'rule-error');
+  assert.match(formatTerminal(result), /could not check this file/);
+  const [invocation] = JSON.parse(formatSarif(result)).runs[0].invocations;
+  assert.equal(invocation.executionSuccessful, false);
+  const errors = invocation.toolExecutionNotifications.filter((entry) => entry.level === 'error');
+  assert.deepEqual(errors.map((entry) => entry.message.text), [reason.message]);
+});

@@ -24,7 +24,7 @@ jobs:
       - name: checkout
         uses: actions/checkout@v4
       - name: sentinel-lint
-        uses: draarivpatel-ui/sentinel-lint@v0.12.2
+        uses: draarivpatel-ui/sentinel-lint@v0.13.0
         with:
           path: .
           fail-on: high
@@ -60,7 +60,7 @@ jobs:
         uses: actions/checkout@v4
       - name: sentinel-lint
         id: sentinel
-        uses: draarivpatel-ui/sentinel-lint@v0.12.2
+        uses: draarivpatel-ui/sentinel-lint@v0.13.0
         with:
           path: .
           format: sarif
@@ -113,7 +113,7 @@ Example using outputs:
 ```yaml
 - name: sentinel-lint
   id: sentinel
-  uses: draarivpatel-ui/sentinel-lint@v0.12.2
+  uses: draarivpatel-ui/sentinel-lint@v0.13.0
   with:
     fail-on: none
 - name: print count
@@ -131,7 +131,7 @@ npx sentinel-lint scan . --write-baseline sentinel-baseline.json
 
 ```yaml
 - name: sentinel-lint
-  uses: draarivpatel-ui/sentinel-lint@v0.12.2
+  uses: draarivpatel-ui/sentinel-lint@v0.13.0
   with:
     baseline: sentinel-baseline.json
 ```
@@ -161,7 +161,7 @@ Or use the copy from the base branch, which the pull request cannot change:
     git fetch --no-tags --depth=1 origin "$BASE_SHA"
     rm -rf -- base-baseline.json
     git show "$BASE_SHA:sentinel-baseline.json" > base-baseline.json
-- uses: draarivpatel-ui/sentinel-lint@v0.12.2
+- uses: draarivpatel-ui/sentinel-lint@v0.13.0
   with:
     baseline: ${{ github.event_name == 'pull_request' && 'base-baseline.json' || 'sentinel-baseline.json' }}
 ```
@@ -178,7 +178,7 @@ spaces. Flags that would override the dedicated action inputs, such as
 
 ```yaml
 - name: sentinel-lint
-  uses: draarivpatel-ui/sentinel-lint@v0.12.2
+  uses: draarivpatel-ui/sentinel-lint@v0.13.0
   with:
     args: --exclude 'generated/**' --exclude 'vendor/**' --max-findings 50
 ```

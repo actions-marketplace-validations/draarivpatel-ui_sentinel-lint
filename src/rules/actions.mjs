@@ -232,8 +232,8 @@ const expressionDataflow = defineRule({
   owasp: ['A03:2021-Injection'],
   docsUrl: DOCS + 'actionsexpression-dataflow',
   rationale:
-    'Assigning attacker controlled GitHub context to env is safe only while the shell keeps it as data. Unquoted expansion, command-position use, eval, source and shell -c turn that data back into shell syntax inside the same step.',
-  fix: 'Use the env variable only as a double-quoted data argument, or pass it to a non-shell API. Never use it as a command or feed it to eval, source or shell -c.',
+    'Assigning attacker controlled GitHub context to env is safe only while the shell keeps it as data. Unquoted expansion, command-position use, eval, source, shell -c and inline code such as python3 -c turn that data back into code inside the same step.',
+  fix: 'Use the env variable only as a double-quoted data argument, or pass it to a non-shell API. Never use it as a command or feed it to eval, source, shell -c or inline code such as python3 -c.',
   appliesTo: WORKFLOW_GLOBS,
   check(ctx) {
     const model = readWorkflow(ctx.text);
@@ -298,7 +298,19 @@ const expressionDataflow = defineRule({
         const endPosition = sourcePositionAt(source, first.end);
         const copiedName = first.copied ? first.copyName ?? first.variableName : null;
         let message;
-        if (first.copied) {
+        if (first.kind === 'interpreter-option') {
+          const text = first.copied ? `shell variable "${copiedName}", a copy of step env variable "${sourceEnv}",` : `step env variable "${sourceEnv}"`;
+          if (/^(?:lua|perl|rscript)/.test(first.consumer)) {
+            const [does, how] = first.consumer.startsWith('lua')
+              ? ['runs the first argument behind its inline code as a script', 'os.getenv']
+              : first.consumer.startsWith('perl')
+                ? ['reads an argument behind its inline code as an option when it starts with a dash, and can run it as a command when it opens it as a file', '%ENV']
+                : ['reads -e behind its inline code too, and then runs the next argument as code', 'Sys.getenv'];
+            message = `${first.consumer} ${does}, and here that is ${text.replace(/,$/, '')}. Read the value with ${how} in the code instead.`;
+          } else {
+            message = `${first.consumer} can read ${text} as one of its own options, so text that starts with a dash can change what runs. Put -- in front of the value, or read it from the environment in the code.`;
+          }
+        } else if (first.copied) {
           message = `Tainted shell variable "${copiedName}" is derived from step env variable "${sourceEnv}" and is expanded unsafely in this shell script. Quote the original env use as data or remove the copy into shell code.`;
         } else if (first.kind === 'command-word') {
           message = `Tainted step env variable "${sourceEnv}" controls part of the shell command word even though command selection must not be attacker controlled. Replace it with a fixed command and validated arguments.`;
@@ -312,6 +324,8 @@ const expressionDataflow = defineRule({
           message = `Text from step env variable "${sourceEnv}" is in the output of a command that ${first.consumer} runs as code. Quoting does not make that safe. Pass the value to the script as an argument or in its environment.`;
         } else if (first.consumer === 'trap') {
           message = `Tainted step env variable "${sourceEnv}" is part of the command that trap runs later. Quoting does not make that safe. Put the trap command in single quotes and "$${sourceEnv}" inside it.`;
+        } else if (first.kind === 'interpreter-code') {
+          message = `Tainted step env variable "${sourceEnv}" is part of the code that ${first.consumer} gets on its command line. Quoting does not make that safe. Keep the code fixed and read ${sourceEnv} from the environment inside it.`;
         } else if (first.kind === 'dangerous-consumer' || first.kind === 'shell-fed-heredoc') {
           message = `Tainted step env variable "${sourceEnv}" is passed to eval, source or a shell -c command. Quoting does not make that safe because the consumer interprets the value as code.`;
         } else {

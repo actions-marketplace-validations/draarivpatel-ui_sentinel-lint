@@ -20,6 +20,7 @@
   <a href="docs/rules.md">Rules</a> |
   <a href="docs/GITHUB_ACTION.md">GitHub Action</a> |
   <a href="docs/configuration.md">Configuration</a> |
+  <a href="docs/agents.md">Coding agents</a> |
   <a href="docs/plugins.md">Plugins</a> |
   <a href="CONTRIBUTING.md">Contributing</a>
 </p>
@@ -30,7 +31,7 @@ Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
 also finds committed credentials, such as cloud keys and database passwords. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **80 security rules**, runs offline and has no runtime dependencies.
+It ships **81 security rules**, runs offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -70,7 +71,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: draarivpatel-ui/sentinel-lint@v0.12.2
+      - uses: draarivpatel-ui/sentinel-lint@v0.13.0
         with:
           fail-on: high
 ```
@@ -80,6 +81,11 @@ request can change the plugins it loads. Never run it on `pull_request_target`.
 
 To see findings in the Security tab of your repository, follow the
 [code scanning setup](docs/GITHUB_ACTION.md#github-code-scanning).
+
+A coding agent can scan its own changes with `--format agent` and `--changed`,
+or drive the read only MCP server in a repository you do not trust; see
+[using sentinel-lint from a coding agent](docs/agents.md) and the shipped
+[agent skill](skills/sentinel-lint/SKILL.md).
 
 ## What it checks
 
@@ -94,11 +100,11 @@ To see findings in the Security tab of your repository, follow the
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
 | Source hygiene | 15 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification, Python `shell=True` |
 | Supply chain | 6 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url`, `trusted-host` or a plain `http://` index |
-| Terraform | 6 | S3 buckets with a public ACL or without public ACL blocking, EBS volumes and RDS databases without encryption |
+| Terraform | 7 | S3 buckets with a public ACL or without public ACL blocking, EBS volumes and RDS databases without encryption, public RDS databases and Redshift clusters, security groups open to the whole internet, KMS keys that never rotate |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 80 rules</b></summary>
+<summary><b>See all 81 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
@@ -180,6 +186,7 @@ To see findings in the Security tab of your repository, follow the
 | [`terraform/unencrypted-ebs-volume`](docs/rules.md#terraformunencrypted-ebs-volume) | warning | EBS volume explicitly disables encryption at rest |
 | [`terraform/unencrypted-rds-instance`](docs/rules.md#terraformunencrypted-rds-instance) | warning | RDS instance or cluster explicitly disables storage encryption |
 | [`terraform/rds-publicly-accessible`](docs/rules.md#terraformrds-publicly-accessible) | error | RDS instance gets a public address |
+| [`terraform/redshift-publicly-accessible`](docs/rules.md#terraformredshift-publicly-accessible) | error | Redshift cluster gets a public address |
 | [`terraform/kms-key-rotation-disabled`](docs/rules.md#terraformkms-key-rotation-disabled) | warning | KMS key explicitly disables automatic key rotation |
 | [`terraform/open-security-group-ingress`](docs/rules.md#terraformopen-security-group-ingress) | critical | Security group ingress opens SSH, RDP or all ports to the internet |
 

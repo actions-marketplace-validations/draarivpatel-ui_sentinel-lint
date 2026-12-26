@@ -3,7 +3,7 @@
  *
  * The same value can be written in many ways: letter case is ignored,
  * `a.b`, `a['b']` and `(a).b` are equal, `fromJSON(toJSON(a)).b` is `a.b`, and
- * `env.NAME` stands for whatever the step put into NAME. This module parses
+ * `env.NAME` and `matrix.NAME` stand for values available to the step. This module parses
  * the expression once and reduces it to context paths, so rules compare paths
  * and never spellings.
  *
@@ -35,13 +35,16 @@ const MAX_PATH_SEGMENTS = 64;
 // "(a || b || ...).c.d" extends every path by every property. No expression
 // that a person writes needs more steps than this for each of its tokens.
 const MAX_STEPS_PER_TOKEN = 2;
+// Visiting a matrix variant is a small lookup, and an axis can have many values.
+const MATRIX_NODES_PER_STEP = 16;
 // GitHub refuses a longer expression, so only the names in it are looked at.
 const MAX_EXPRESSION_LENGTH = 21_000;
 
 /** Env values visible at one level of a workflow, with the levels around it. */
 class EnvScope {
-  constructor(parent = null) {
+  constructor(parent = null, matrix = parent?.matrix) {
     this.parent = parent;
+    this.matrix = matrix;
     this.values = new Map();
     this.untrusted = parent !== null && parent.untrusted;
     this.multiline = parent !== null && parent.multiline;
@@ -154,9 +157,12 @@ function evaluate(text, scope) {
   function asText(value) {
     let { tainted, multiline } = value;
     for (const ref of value.refs) {
-      const env = ref.path[0] === 'env' ? envValue(ref.path, ref.json) : undefined;
-      if (env?.untrusted === true) tainted = true;
-      if (env?.multiline === true) multiline = true;
+      const scoped =
+        ref.path[0] === 'env' ? envValue(ref.path, ref.json) :
+        ref.path[0] === 'matrix' ? matrixValue(ref.path, ref.json) :
+        undefined;
+      if (scoped?.untrusted === true) tainted = true;
+      if (scoped?.multiline === true) multiline = true;
       if (isUntrustedPath(ref.path)) {
         tainted = true;
         multiline ||= isMultilinePath(ref.path);
@@ -172,6 +178,37 @@ function evaluate(text, scope) {
   function envValue(path, json) {
     if (path.length === 1) return json ? scope : undefined;
     return path[1] === UNKNOWN || path[1] === ANY ? scope : scope.get(path[1]);
+  }
+
+  function matrixValue(path, json) {
+    const matrix = scope.matrix;
+    if (matrix === undefined) return undefined;
+    if (path.length === 1) return json ? matrix : undefined;
+    if (path[1] === UNKNOWN || path[1] === ANY) return matrix;
+    const root = matrix.keys.get(String(path[1]));
+    if (root === undefined) return undefined;
+
+    let values = new Set([root]);
+    for (const property of path.slice(2)) {
+      if (property === UNKNOWN || property === ANY) break;
+      const matching = new Set();
+      for (const value of values) {
+        // Job combinations can share an aliased object. Walk each variant once per property.
+        spend((value.variants?.length ?? 1) / MATRIX_NODES_PER_STEP);
+        if (value.variants !== undefined) {
+          for (const variant of value.variants) values.add(variant);
+          continue;
+        }
+        // A scalar expression can supply a structure whose fields are unknown.
+        let child = value;
+        if (value.properties !== undefined) child = value.properties.get(String(property));
+        else if (value.items !== undefined) child = typeof property === 'number' ? value.items[property] : undefined;
+        if (child != null) matching.add(child);
+      }
+      if (matching.size === 0) return undefined;
+      values = matching;
+    }
+    return { untrusted: true, multiline: [...values].some((value) => value.multiline) };
   }
 
   function call(name) {
@@ -198,12 +235,12 @@ function evaluate(text, scope) {
     return name === 'format' || name === 'join' ? text : { ...text, refs: value.refs };
   }
 
-  function step(value, segment) {
+  function step(value, segment, matrixSegment = segment) {
     spend(value.refs.length);
     return {
       ...value,
       refs: value.refs.filter((ref) => !ref.json).map((ref) =>
-        ref.path.length >= MAX_PATH_SEGMENTS ? ref : { path: [...ref.path, segment], json: false }),
+        ref.path.length >= MAX_PATH_SEGMENTS ? ref : { path: [...ref.path, ref.path[0] === 'matrix' ? matrixSegment : segment], json: false }),
     };
   }
 
@@ -234,7 +271,8 @@ function evaluate(text, scope) {
         const literal = tokens[index];
         if (tokens[index + 1]?.type === ']' && (literal.type === 'string' || literal.type === 'number' || literal.type === '*')) {
           index += 1;
-          value = step(value, literal.type === 'string' ? literal.value.toLowerCase() : literal.type === '*' ? ANY : INDEX);
+          const segment = literal.type === 'string' ? literal.value.toLowerCase() : literal.type === '*' ? ANY : INDEX;
+          value = step(value, segment, literal.type === 'number' ? Number(literal.value) : segment);
         } else {
           if (asText(parseOr()).tainted) picks = true;
           value = step(value, UNKNOWN);
@@ -357,6 +395,13 @@ export function findExpressions(text) {
     index = text.indexOf('${{', end);
   }
   return found;
+}
+
+/** Make tainted matrix keys available only to steps within this job. */
+export function withMatrixScope(parent, keys) {
+  if (keys.size === 0) return parent;
+  const multiline = [...keys.values()].some((value) => value.multiline);
+  return new EnvScope(parent, { keys, untrusted: true, multiline });
 }
 
 /**

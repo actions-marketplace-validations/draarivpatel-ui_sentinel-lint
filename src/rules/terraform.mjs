@@ -38,6 +38,78 @@ const CODE_RE =
 // The parts of a string: escapes, the start of an interpolation, its end and the end of the line.
 const STRING_RE = /\\[^\n]|\$\$\{|%%\{|[$%]\{|"|\n/g;
 
+// What matters in the rest of an expression: comments, strings, heredocs, brackets, line ends and operators.
+const REST_RE = /(?<comment>#[^\n]*|\/\/[^\n]*|\/\*[^]*?(?:\*\/|$))|"|<<|\|\||&&|[=!<>]=|\n|[^\s\w]/g;
+const MAX_EXPRESSION = 4096;
+
+/** Where the string that starts at `start` ends, with the strings in its interpolations. */
+function stringEnd(text, start, limit) {
+  const open = ['"'];
+  let index = start + 1;
+  while (index < limit && open.length > 0) {
+    const char = text[index];
+    if (open.at(-1) !== '"') {
+      if (char === '"' || char === '{') open.push(char);
+      else if (char === '}') open.pop();
+    } else if (char === '"') {
+      open.pop();
+    } else if (char === '\\') {
+      index += 1;
+    } else if ((char === '$' || char === '%') && text[index + 1] === '{') {
+      open.push('{');
+      index += 1;
+    } else if ((char === '$' || char === '%') && text.startsWith(`${char}{`, index + 1)) {
+      // "$${" is plain text.
+      index += 2;
+    }
+    index += 1;
+  }
+  return index;
+}
+
+/**
+ * True when the literal before `at` settles the whole expression: `false && x` is always false and `true || x`
+ * always true. `parentheses` is the number of brackets that are open around the literal.
+ */
+function settlesExpression(text, at, word, parentheses) {
+  const operator = text.slice(at, at + 2);
+  if (!(word === 'false' && operator === '&&') && !(word === 'true' && operator === '||')) return false;
+  const limit = Math.min(text.length, at + MAX_EXPRESSION);
+  let around = parentheses;
+  let inside = 0;
+  // The brackets around the literal have just ended, so an operator that follows takes their result.
+  let closed = false;
+  let index = at + 2;
+  while (index < limit) {
+    REST_RE.lastIndex = index;
+    const match = REST_RE.exec(text);
+    if (match === null || match.index >= limit) break;
+    index = REST_RE.lastIndex;
+    const token = match[0];
+    if (match.groups.comment !== undefined) continue;
+    if (token === '"') {
+      index = stringEnd(text, match.index, limit);
+    } else if (token === '\n') {
+      if (inside === 0 && around === 0) return true;
+    } else if ('([{'.includes(token)) {
+      inside += 1;
+    } else if (inside > 0) {
+      if (')]}'.includes(token)) inside -= 1;
+    } else if (token === ')' && around > 0) {
+      around -= 1;
+      closed = true;
+    } else if (')]},'.includes(token)) {
+      return around === 0;
+    } else if (token === operator) {
+      // The same chain goes on, such as `false && a && b`.
+      closed = false;
+    } else if (closed || token === '?' || token === '<<' || (token === '||' && word === 'false')) {
+      return false;
+    }
+  }
+  return around === 0 && inside === 0 && limit === text.length;
+}
+
 /** Where the line stands that ends a heredoc, the one that holds only its name. Its text starts at `start`. */
 function heredocEnd(text, start, name) {
   let from = start;
@@ -67,6 +139,8 @@ function readAssignments(text, names, listNames = names) {
   let head = [];
   // The assignment whose value comes next.
   let pending = null;
+  let literal = null;
+  let parentheses = 0;
   // The list that is the value of an assignment: its plain strings as `items`, the string
   // that is an item when a comma or the end follows, and whether an item can start here.
   let list = null;
@@ -95,8 +169,10 @@ function readAssignments(text, names, listNames = names) {
       if (list !== null && open.length === 0) {
         list.item = list.fresh ? value : undefined;
         list.fresh = false;
-      } else if (pending !== null) pending.text = value;
-      else if (head.length > 0) head.push({ value });
+      } else if (pending !== null) {
+        pending.text = value;
+        literal = pending;
+      } else if (head.length > 0) head.push({ value });
       pending = null;
     }
   };
@@ -117,6 +193,20 @@ function readAssignments(text, names, listNames = names) {
       index = end === -1 ? text.length : end + 2;
       continue;
     }
+    // A literal can be the left operand of a comparison or calculation.
+    // Look past comments and closing parentheses before accepting it.
+    if (literal !== null) {
+      if (match[0] === ')' && parentheses > 0) {
+        parentheses -= 1;
+        continue;
+      }
+      if (match[0] === '\n' && parentheses > 0) continue;
+      if ('=!?<>+-*/%&|.['.includes(match[0][0]) && !settlesExpression(text, match.index, literal.word ?? literal.text, parentheses)) {
+        literal.word = undefined;
+        literal.text = undefined;
+      }
+      literal = null;
+    }
     const dotted = afterDot;
     afterDot = match[0] === '.';
     if (match[0] === '"') {
@@ -124,7 +214,10 @@ function readAssignments(text, names, listNames = names) {
       continue;
     }
     // The value can stand in brackets.
-    if (match[0] === '(' && pending !== null) continue;
+    if (match[0] === '(' && pending !== null) {
+      parentheses += 1;
+      continue;
+    }
     if (match[0] === '[' && pending !== null && listNames.has(pending.name)) {
       pending.list = [];
       list = { items: pending.list, item: undefined, fresh: true, depth: 1 };
@@ -158,13 +251,17 @@ function readAssignments(text, names, listNames = names) {
       head.push({ value: word, offset: match.index });
       continue;
     }
-    if (word !== undefined && pending !== null) pending.word = (pending.word ?? '') + word;
+    if (word !== undefined && pending !== null) {
+      pending.word = (pending.word ?? '') + word;
+      literal = pending;
+    }
     pending = null;
 
     if (heredoc !== undefined) {
       index = heredocEnd(text, index + 1, heredoc);
     } else if (match[0] === '=' && head.length === 1 && open.length === 0 && names.has(head[0].value)) {
       pending = { name: head[0].value, text: undefined, word: undefined, list: undefined, block, offset: head[0].offset };
+      parentheses = 0;
       found.push(pending);
     } else if (match[0] === '{') {
       block = {
@@ -317,6 +414,40 @@ const rdsPubliclyAccessible = defineRule({
       findings.push({
         ...positionAt(ctx.text, offset),
         message: 'RDS instance sets publicly_accessible = true, so the database gets a public address. Set publicly_accessible to false.',
+      });
+    }
+    return findings;
+  },
+});
+
+const REDSHIFT_PUBLIC_RESOURCE_TYPES = new Set(['aws_redshift_cluster']);
+
+const redshiftPubliclyAccessible = defineRule({
+  id: 'terraform/redshift-publicly-accessible',
+  title: 'Redshift cluster is publicly accessible',
+  category: 'terraform',
+  severity: 'error',
+  cwe: 'CWE-284',
+  docsUrl: DOCS + 'terraformredshift-publicly-accessible',
+  rationale:
+    'A Redshift cluster with publicly_accessible enabled gets a public address, so only its security group keeps the internet out. Public database endpoints increase exposure to brute force, vulnerability scanning and unauthorized access.',
+  fix:
+    'Set publicly_accessible = false and place the cluster in private subnets. Expose access only through controlled application or bastion paths.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, RDS_PUBLICLY_ACCESSIBLE_NAMES)) {
+      // Terraform reads the string "true" as the value true.
+      if ((word ?? text) !== 'true' || block?.type !== 'resource' || !REDSHIFT_PUBLIC_RESOURCE_TYPES.has(block.labels[0])) {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'Redshift cluster sets publicly_accessible = true, so the cluster gets a public address. Set publicly_accessible to false.',
       });
     }
     return findings;
@@ -512,4 +643,5 @@ export const terraformRules = Object.freeze([
   rdsPubliclyAccessible,
   kmsKeyRotationDisabled,
   openSecurityGroupIngress,
+  redshiftPubliclyAccessible,
 ]);

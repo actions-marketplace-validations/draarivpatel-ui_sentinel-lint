@@ -15,9 +15,14 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { applyBaseline, BaselineError, formatBaseline, loadBaseline } from './baseline.mjs';
+import { ChangedError, changedSince, filterChanged } from './changed.mjs';
+import { explainRule, ExplainError } from './explain.mjs';
+import { serveMcp } from './mcp.mjs';
 import { ConfigError, CONFIG_FILE, DEFAULT_CONFIG, loadConfig } from './config.mjs';
 import { resolveRules, scan } from './engine.mjs';
+import { assertValidGlob } from './globs.mjs';
 import { formatReport, REPORTER_NAMES } from './reporters/index.mjs';
+import { formatOmissions } from './reporters/terminal.mjs';
 import { applyFixes, formatFixDiff, formatFixSummary, planFixes } from './fix.mjs';
 import { PluginError, loadPluginRules } from './plugins.mjs';
 import { loadBuiltinRules, RULE_COUNT } from './rules/index.mjs';
@@ -28,7 +33,7 @@ import { isSameFile, writeTarget, writeWithoutLinks } from './write-target.mjs';
 
 export const EXIT_CODES = Object.freeze({ ok: 0, findings: 1, usage: 2, internal: 3, incomplete: 4 });
 
-const COMMANDS = new Set(['scan', 'rules', 'init', 'help', 'version']);
+const COMMANDS = new Set(['scan', 'rules', 'explain', 'init', 'mcp', 'help', 'version']);
 
 const HELP = `sentinel-lint ${VERSION}
 
@@ -37,12 +42,14 @@ Usage: sentinel-lint <command> [path] [options]
 Commands:
   scan [path]      Scan a repository or file (default command)
   rules            List the security rules that are active
+  explain <id>     Explain one rule as plain text, with its ignore comment
+  mcp [path]       Serve read only scan tools over stdio (Model Context Protocol)
   init [path]      Write a starter ${CONFIG_FILE}
   help             Show this text
   version          Print the version
 
 Scan options:
-  --format <name>        terminal, json or sarif (default: terminal)
+  --format <name>        terminal, json, sarif or agent (default: terminal)
   --json                 Shorthand for --format json
   --sarif                Shorthand for --format sarif
   -o, --output <file>    Write the report to a file, "-" means stdout
@@ -54,6 +61,9 @@ Scan options:
   --max-findings <n>     Cap the findings printed by the terminal reporter
   -q, --quiet            Print only the summary line
   --baseline <file>      Fail only on findings that are not in this baseline
+  --changed[=ref]        Report and fail only on findings in files changed
+                         against ref (default HEAD), plus staged and untracked
+                         files. Use the = form when a path follows the flag
   --write-baseline <file>
                          Record the current findings as a baseline and exit 0
   --fix                  Move untrusted expressions in run: scripts into env:, then
@@ -140,6 +150,7 @@ export function parseArgv(argv) {
     plugins: [],
     baseline: null,
     writeBaseline: null,
+    changed: null,
     force: false,
     fix: false,
     fixDryRun: false,
@@ -184,6 +195,24 @@ export function parseArgv(argv) {
       name = SHORT_FLAGS[short];
     }
 
+    if (name === 'changed') {
+      if (inlineValue !== null) {
+        if (inlineValue === '') throw new UsageError('option "--changed" needs a revision, for example --changed=HEAD');
+        options.changed = inlineValue;
+      } else if (index < argv.length && !argv[index].startsWith('-') && argv[index] !== '-') {
+        // A bare token after --changed is the revision. When the scan path
+        // follows the flag instead, use the unambiguous --changed=ref form.
+        options.changed = argv[index];
+        index += 1;
+      } else {
+        options.changed = 'HEAD';
+      }
+      if (options.changed.startsWith('-')) {
+        throw new UsageError(`refusing revision "${options.changed}": a revision must not start with "-"`);
+      }
+      continue;
+    }
+
     if (BOOLEAN_FLAGS.has(name)) {
       if (inlineValue !== null) throw new UsageError(`option "--${name}" does not take a value`);
       const key = toCamel(name);
@@ -225,10 +254,13 @@ export function parseArgv(argv) {
         throw new UsageError('--max-findings must be a positive integer');
       }
       options.maxFindings = parsed;
-    } else if (name === 'include') {
-      options.include.push(value);
-    } else if (name === 'exclude') {
-      options.exclude.push(value);
+    } else if (name === 'include' || name === 'exclude') {
+      try {
+        assertValidGlob(value);
+      } catch (error) {
+        throw new UsageError(`--${name} contains an invalid glob: ${singleLine(error.message)}`);
+      }
+      options[name].push(value);
     } else if (name === 'plugin') {
       options.plugins.push(value);
     } else if (name === 'baseline' || name === 'write-baseline') {
@@ -254,6 +286,9 @@ export function parseArgv(argv) {
   }
   if (options.command !== 'scan' && (options.baseline !== null || options.writeBaseline !== null)) {
     throw new UsageError('--baseline and --write-baseline are only valid for scan');
+  }
+  if (options.command !== 'scan' && options.changed !== null) {
+    throw new UsageError('--changed is only valid for scan');
   }
   if (options.baseline !== null && options.writeBaseline !== null) {
     throw new UsageError('--baseline and --write-baseline cannot be used together');
@@ -288,7 +323,7 @@ function summarize(result) {
   } ${summary.filesScanned === 1 ? 'file' : 'files'}`;
   if (result.baseline === undefined) return line;
   const stale = result.baseline.stale.length;
-  return `${line} (${result.baseline.known} known, ${result.baseline.new} new, ${stale} stale baseline ${
+  return `${line} (${result.baseline.known} known, ${result.baseline.new} new, ${stale} ${result.complete === false ? 'unmatched' : 'stale'} baseline ${
     stale === 1 ? 'entry' : 'entries'
   })`;
 }
@@ -370,6 +405,12 @@ export async function loadRulesForScan(configResult, cliPlugins) {
   return [...builtin, ...pluginRules];
 }
 
+function writeWarnings(io, warnings) {
+  for (const warning of warnings) {
+    write(io.stderr, `sentinel-lint: warning: ${singleLine(warning)}\n`);
+  }
+}
+
 async function commandScan(options, io) {
   const target = path.resolve(io.cwd, options.target ?? '.');
   let stat;
@@ -387,9 +428,7 @@ async function commandScan(options, io) {
     cwd: io.cwd,
     ...(options.config === null ? {} : { configPath: options.config }),
   });
-  for (const warning of configResult.warnings) {
-    write(io.stderr, `sentinel-lint: warning: ${singleLine(warning)}\n`);
-  }
+  writeWarnings(io, configResult.warnings);
 
   const config = {
     ...configResult.config,
@@ -413,12 +452,20 @@ async function commandScan(options, io) {
   // Read the baseline before scanning so that a broken one fails fast.
   const baseline = baselinePath === null ? null : await loadBaseline(baselinePath, options.baseline);
 
+  // Resolve the changed file list before any plugin module is loaded: a
+  // failure here must not run code the repository or its config named.
+  let changedPaths = null;
+  let changedCommit = null;
+  if (options.changed !== null) {
+    ({ commit: changedCommit, files: changedPaths } = await changedSince(target, options.changed));
+  }
+
   const rules = await loadRulesForScan(configResult, options.plugins);
   let scanned = await scan({ root: target, config, rules });
   let fixDiff = null;
   let staleBefore = null;
   if (options.fix || options.fixDryRun) {
-    let plan = await planScanFixes(target, scanned, config);
+    let plan = await planScanFixes(target, changedPaths === null ? scanned : filterChanged(scanned, changedPaths), config);
     if (options.fixDryRun) {
       fixDiff = formatFixDiff(plan.files);
     } else {
@@ -439,14 +486,30 @@ async function commandScan(options, io) {
     }
     write(io.stderr, formatFixSummary(plan, { dryRun: options.fixDryRun, quiet: options.quiet }));
   }
-  const result = baseline === null ? scanned : applyBaseline(scanned, baseline);
-  if (staleBefore !== null) result.baseline.stale = staleBefore;
+  // The baseline runs on the full result so known findings stay known even
+  // when --changed later hides them; the filter is the last step.
+  const fullResult = baseline === null ? scanned : applyBaseline(scanned, baseline);
+  if (staleBefore !== null) fullResult.baseline.stale = staleBefore;
+  const result = changedPaths === null ? fullResult : filterChanged(fullResult, changedPaths);
 
+  const threshold = config.failOn ?? DEFAULT_CONFIG.failOn;
   const format = options.format ?? 'terminal';
   const report = fixDiff ?? formatReport(format, result, {
     version: VERSION,
     quiet: options.quiet,
     color: options.color ?? undefined,
+    failOn: threshold,
+    recheck: {
+      target: options.target ?? '.',
+      // The commit id, because HEAD moves when the work is committed.
+      ...(changedCommit === null ? {} : { changed: changedCommit }),
+      failOn: threshold,
+      include: options.include,
+      exclude: options.exclude,
+      ...(options.config === null ? {} : { config: options.config }),
+      ...(options.baseline === null ? {} : { baseline: options.baseline }),
+      plugins: options.plugins,
+    },
     ...(options.maxFindings === null ? {} : { maxFindings: options.maxFindings }),
     ...(configResult.path === null ? {} : { configPath: configResult.path }),
   });
@@ -477,16 +540,19 @@ async function commandScan(options, io) {
     write(io.stderr, incompleteNotice(result));
   }
 
-  const threshold = config.failOn ?? DEFAULT_CONFIG.failOn;
+  if (fixDiff !== null && result.summary.omittedUnchanged !== undefined) {
+    write(io.stderr, `sentinel-lint: ${formatOmissions(result.summary)} because --changed is active\n`);
+  }
+
   if (writeBaselinePath !== null) {
     try {
-      await writeInside(writeBaselinePath, options.writeBaseline, guardedFolders, formatBaseline(result.findings));
+      await writeInside(writeBaselinePath, options.writeBaseline, guardedFolders, formatBaseline(fullResult.findings));
     } catch (error) {
       if (error instanceof UsageError) throw error;
       throw new BaselineError(`could not write baseline file ${options.writeBaseline}: ${error.code ?? error.message}`);
     }
     if (!options.quiet) {
-      const count = result.findings.length;
+      const count = fullResult.findings.length;
       write(
         io.stderr,
         `sentinel-lint: wrote baseline with ${count} ${count === 1 ? 'finding' : 'findings'} to ${options.writeBaseline}\n`,
@@ -509,9 +575,11 @@ async function commandRules(options, io) {
     cwd: io.cwd,
     ...(options.config === null ? {} : { configPath: options.config }),
   });
+  writeWarnings(io, configResult.warnings);
 
   const rules = await loadRulesForScan(configResult, options.plugins);
-  const { rules: active } = resolveRules(rules, configResult.config);
+  const { rules: active, diagnostics } = resolveRules(rules, configResult.config);
+  writeWarnings(io, diagnostics.map((entry) => entry.message));
 
   if (options.format === 'json') {
     write(
@@ -550,6 +618,44 @@ async function commandRules(options, io) {
   return EXIT_CODES.ok;
 }
 
+async function commandMcp(options, io) {
+  const target = path.resolve(io.cwd, options.target ?? '.');
+  let stat;
+  try {
+    stat = await fs.stat(target);
+  } catch {
+    throw new UsageError(`mcp root not found: ${options.target ?? '.'}`);
+  }
+  if (!stat.isDirectory()) throw new UsageError(`mcp root is not a directory: ${options.target ?? '.'}`);
+  await serveMcp({
+    root: await fs.realpath(target),
+    input: io.stdin ?? process.stdin,
+    output: io.stdout,
+  });
+  return EXIT_CODES.ok;
+}
+
+async function commandExplain(options, io) {
+  if (options.target === null) {
+    write(io.stderr, 'sentinel-lint: explain needs a rule id, for example "sentinel-lint explain actions/script-injection"\n');
+    return EXIT_CODES.usage;
+  }
+  try {
+    write(io.stdout, await explainRule(options.target));
+    return EXIT_CODES.ok;
+  } catch (error) {
+    if (error instanceof ExplainError) {
+      write(io.stderr, `sentinel-lint: ${singleLine(error.message)}\n`);
+      if (error.suggestions.length > 0) {
+        write(io.stderr, 'sentinel-lint: closest known ids:\n');
+        for (const suggestion of error.suggestions) write(io.stderr, `sentinel-lint:   ${suggestion}\n`);
+      }
+      return EXIT_CODES.usage;
+    }
+    throw error;
+  }
+}
+
 const STARTER_CONFIG = {
   $schema: 'https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/schemas/sentinelrc.schema.json',
   failOn: 'warning',
@@ -583,7 +689,12 @@ async function commandInit(options, io) {
     }
   }
 
-  await writeInside(configPath, CONFIG_FILE, [target], `${JSON.stringify(STARTER_CONFIG, null, 2)}\n`);
+  try {
+    await writeInside(configPath, CONFIG_FILE, [target], `${JSON.stringify(STARTER_CONFIG, null, 2)}\n`);
+  } catch (error) {
+    if (error instanceof UsageError || !error.code) throw error;
+    throw new UsageError(`could not write ${CONFIG_FILE}: ${error.code}`);
+  }
   write(io.stdout, `sentinel-lint: wrote ${path.relative(io.cwd, configPath) || configPath}\n`);
   return EXIT_CODES.ok;
 }
@@ -602,6 +713,7 @@ export async function run(argv, io = {}) {
   const streams = {
     stdout: io.stdout ?? process.stdout,
     stderr: io.stderr ?? process.stderr,
+    stdin: io.stdin,
     cwd: io.cwd ?? process.cwd(),
   };
 
@@ -628,6 +740,8 @@ export async function run(argv, io = {}) {
   try {
     if (options.command === 'scan') return await commandScan(options, streams);
     if (options.command === 'rules') return await commandRules(options, streams);
+    if (options.command === 'explain') return await commandExplain(options, streams);
+    if (options.command === 'mcp') return await commandMcp(options, streams);
     if (options.command === 'init') return await commandInit(options, streams);
     throw new UsageError(`unknown command "${options.command}"`);
   } catch (error) {
@@ -635,7 +749,9 @@ export async function run(argv, io = {}) {
       error instanceof UsageError ||
       error instanceof ConfigError ||
       error instanceof PluginError ||
-      error instanceof BaselineError
+      error instanceof BaselineError ||
+      error instanceof ExplainError ||
+      error instanceof ChangedError
     ) {
       write(streams.stderr, `sentinel-lint: ${singleLine(error.message)}\n`);
       return EXIT_CODES.usage;

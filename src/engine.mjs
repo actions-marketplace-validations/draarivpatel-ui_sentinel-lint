@@ -111,6 +111,7 @@ function coerceReport(args) {
  * @param {string} [options.root] Directory to scan, default process.cwd().
  * @param {object} [options.config] Validated config object.
  * @param {object[]} [options.rules] Rule list, defaults to the built in pack.
+ * @param {boolean} [options.pinned] The root is a checked real path; refuse it when a link leads elsewhere by now.
  * @returns {Promise<object>}
  */
 export async function scan(options = {}) {
@@ -124,6 +125,7 @@ export async function scan(options = {}) {
     exclude: Array.isArray(config.exclude) ? config.exclude : [],
     maxFileSize: config.maxFileSize ?? DEFAULT_CONFIG.maxFileSize,
     maxFiles: config.maxFiles ?? DEFAULT_CONFIG.maxFiles,
+    pinned: options.pinned === true,
   });
 
   const { rules: enabledRules, diagnostics: ruleDiagnostics } = resolveRules(inputRules, config);

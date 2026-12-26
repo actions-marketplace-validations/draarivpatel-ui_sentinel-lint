@@ -1,6 +1,6 @@
 /** High-confidence risk evidence in AI agent instruction files. Pure module. */
 
-import { exfiltrationInstructionIndex, logicalInstructionLines, overrideInstruction } from './agent.mjs';
+import { exfiltrationInstructionIndex, instructionPosition, logicalInstructionLines, overrideInstruction } from './agent.mjs';
 
 const REMOTE_SHELL = { type: 'agent/remote-shell', class: 'control', message: 'agent remote shell instruction evidence' };
 const SUPPRESSION = {
@@ -29,8 +29,7 @@ export function collectAgentRiskEvidence(file) {
       type: evidence.type,
       class: evidence.class,
       file: file.path,
-      line: entry.line,
-      column: entry.column + index,
+      ...instructionPosition(entry, index),
       message: evidence.message,
       kind: evidence.type,
     });
