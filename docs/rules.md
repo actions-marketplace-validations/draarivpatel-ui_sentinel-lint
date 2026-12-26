@@ -2051,7 +2051,7 @@ reads it as `false`. Comments, strings and heredoc text are skipped. Only direct
 attributes of `aws_docdb_cluster` resources are checked, and variables are not
 resolved. Findings are capped at 100 per file.
 
-A cluster without the setting is not encrypted either, because the default of
+A new cluster without the setting is not encrypted either, because the default of
 the AWS provider is `false`. This rule does not report that, so write the setting
 down there.
 
