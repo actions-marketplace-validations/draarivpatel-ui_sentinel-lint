@@ -2372,9 +2372,9 @@ function printfOutputKind([first, second]) {
   const format = first === '--' ? second : first;
   if (typeof format !== 'string' || first.startsWith('-v')) return 'arguments';
   const conversions = format.replaceAll('%%', '').match(/%[-+ 0-9.#]*./gs) ?? [];
-  if (conversions.every((text) => /[diouxX]$/.test(text))) return 'plain';
+  if (conversions.every((text) => /[diouxXeEfFgGaA]$/.test(text))) return 'plain';
   // Quotes in the format would end the ones that %q writes.
-  return conversions.every((text) => /[diouxXq]$/.test(text)) && !/["'`]/.test(format) ? 'quoted' : 'arguments';
+  return conversions.every((text) => /[diouxXeEfFgGaAq]$/.test(text)) && !/["'`]/.test(format) ? 'quoted' : 'arguments';
 }
 
 /**
