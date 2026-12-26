@@ -3,7 +3,7 @@
  *
  * The same value can be written in many ways: letter case is ignored,
  * `a.b`, `a['b']` and `(a).b` are equal, `fromJSON(toJSON(a)).b` is `a.b`, and
- * `env.NAME` stands for whatever the step put into NAME. This module parses
+ * `env.NAME` and `matrix.NAME` stand for values available to the step. This module parses
  * the expression once and reduces it to context paths, so rules compare paths
  * and never spellings.
  *
@@ -40,8 +40,9 @@ const MAX_EXPRESSION_LENGTH = 21_000;
 
 /** Env values visible at one level of a workflow, with the levels around it. */
 class EnvScope {
-  constructor(parent = null) {
+  constructor(parent = null, matrix = parent?.matrix) {
     this.parent = parent;
+    this.matrix = matrix;
     this.values = new Map();
     this.untrusted = parent !== null && parent.untrusted;
     this.multiline = parent !== null && parent.multiline;
@@ -154,9 +155,12 @@ function evaluate(text, scope) {
   function asText(value) {
     let { tainted, multiline } = value;
     for (const ref of value.refs) {
-      const env = ref.path[0] === 'env' ? envValue(ref.path, ref.json) : undefined;
-      if (env?.untrusted === true) tainted = true;
-      if (env?.multiline === true) multiline = true;
+      const scoped =
+        ref.path[0] === 'env' ? envValue(ref.path, ref.json) :
+        ref.path[0] === 'matrix' ? matrixValue(ref.path, ref.json) :
+        undefined;
+      if (scoped?.untrusted === true) tainted = true;
+      if (scoped?.multiline === true) multiline = true;
       if (isUntrustedPath(ref.path)) {
         tainted = true;
         multiline ||= isMultilinePath(ref.path);
@@ -172,6 +176,13 @@ function evaluate(text, scope) {
   function envValue(path, json) {
     if (path.length === 1) return json ? scope : undefined;
     return path[1] === UNKNOWN || path[1] === ANY ? scope : scope.get(path[1]);
+  }
+
+  function matrixValue(path, json) {
+    const matrix = scope.matrix;
+    if (matrix === undefined) return undefined;
+    if (path.length === 1) return json ? matrix : undefined;
+    return path[1] === UNKNOWN || path[1] === ANY ? matrix : matrix.keys.get(path[1]);
   }
 
   function call(name) {
@@ -357,6 +368,13 @@ export function findExpressions(text) {
     index = text.indexOf('${{', end);
   }
   return found;
+}
+
+/** Make tainted matrix keys available only to steps within this job. */
+export function withMatrixScope(parent, keys) {
+  if (keys.size === 0) return parent;
+  const multiline = [...keys.values()].some((value) => value.multiline);
+  return new EnvScope(parent, { keys, untrusted: true, multiline });
 }
 
 /**
