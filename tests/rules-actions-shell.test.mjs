@@ -163,6 +163,12 @@ test('actions/expression-dataflow keeps split arrays across optional or isolated
   await reports(t, splitArrays);
 });
 
+test('actions/expression-dataflow keeps scalar typeset handling outside Bash arrays', () => {
+  const script = 'f() { typeset x=$T; echo "$x"; }; f';
+  const { events } = analyzeShellTaint(script, [{ name: 'T', sourceEnv: 'T' }]);
+  assert.deepEqual(events.map(({ kind, start }) => [kind, start]), [['unquoted', script.indexOf('$T')]]);
+});
+
 test('actions/expression-dataflow follows the split element rather than a quoted neighbor', () => {
   const script = 'files=("$A" $B); tar "${files[@]}"';
   const { events } = analyzeShellTaint(script, ['A', 'B'].map((name) => ({ name, sourceEnv: name })));

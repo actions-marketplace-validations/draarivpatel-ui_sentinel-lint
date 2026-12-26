@@ -12,6 +12,7 @@ const VARIABLE_START = /[A-Za-z_]/;
 const VARIABLE_PART = /[A-Za-z0-9_]/;
 const POSIX_SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh']);
 const ASSIGNMENT_BUILTINS = new Set(['export', 'readonly', 'declare', 'local']);
+const LOCAL_DECLARATIONS = new Set(['declare', 'local', 'typeset']);
 const REDIRECTION_OPERATORS = new Set(['<', '>', '>>', '<<', '<<-', '>|', '<>', '<&', '>&']);
 const OUTPUT_FD_DUPLICATION_RE = /^>&[ \t]*(?:\d+-?|-|"\d+"-?|"-"|'\d+'-?|'-')(?=$|[\s;&|<>()])/;
 const BOTH_OUTPUTS_RE = /^(?:&>>?(?![>(&])|>&(?=[ \t]*(?:"(?!\$)|[^\s\d$;&|<>()"-])))/;
@@ -4204,7 +4205,7 @@ function applyGroupBuffers(command, state) {
 
 function associativeArrayDeclaration(words, candidates, wordIndex) {
   return candidates.some((candidate) => {
-    if (candidate.commandName !== 'declare' && candidate.commandName !== 'local' && candidate.commandName !== 'typeset') return false;
+    if (!LOCAL_DECLARATIONS.has(candidate.commandName)) return false;
     for (let index = candidate.effectiveIndex + 1; index < wordIndex; index += 1) {
       const text = staticWordText(words[index]);
       if (text === '--') break;
@@ -4353,7 +4354,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
     // Without matching blocks there is nowhere to restore an optional write.
     const replacesArray = context.taintClearingEnabled !== false && classification.identityCertain &&
       (blocks !== null || command.executionCertain) && (!command.conditional || startsGroup) && !command.ownShell;
-    if (splitScopes && replacesArray && command.inFunctionBody && (resolved.commandName === 'declare' || resolved.commandName === 'local')) {
+    if (splitScopes && replacesArray && command.inFunctionBody && LOCAL_DECLARATIONS.has(resolved.commandName)) {
       for (const word of words.slice(resolved.effectiveIndex + 1)) {
         const text = staticWordText(word);
         if (/^-[a-zA-Z]*[gpfF]/.test(text ?? '')) break;
@@ -4576,7 +4577,8 @@ function analyzeTokens(tokens, state, events, outerContext) {
       const assignment = assignmentInfo(word);
       const assignmentOnlyCommand = classification.assignmentOnly === true && assignment !== null;
       const builtinAssignment = assignment !== null && candidates.some((candidate) => (
-        candidate.commandName !== null && ASSIGNMENT_BUILTINS.has(candidate.commandName) && wordIndex > candidate.effectiveIndex
+        wordIndex > candidate.effectiveIndex && (ASSIGNMENT_BUILTINS.has(candidate.commandName) ||
+          (context.bashArrays && word.arrayAssignment && candidate.commandName === 'typeset'))
       ));
       const firstCandidateIndex = candidates.length === 0 ? -1 : Math.min(...candidates.map((candidate) => candidate.effectiveIndex));
       const assignmentContext = assignment !== null && (
@@ -4715,7 +4717,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
       }
     }
 
-    if (['declare', 'local', 'typeset'].includes(resolved.commandName)) {
+    if (LOCAL_DECLARATIONS.has(resolved.commandName)) {
       for (const word of words.slice(resolved.effectiveIndex + 1)) {
         const text = staticWordText(word);
         if (text === '--') break;

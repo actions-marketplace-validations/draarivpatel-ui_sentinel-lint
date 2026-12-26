@@ -1,5 +1,7 @@
 // Run the same scripts through the workflow rule and Bash's argument stub.
 export const safeArrays = [
+  'files=($T); f() { typeset -a files=("$T"); tar "${files[@]}"; }; f',
+  'f() { typeset -a files=($T); }; f; tar "${files[@]}"',
   'files=($T); if files=(); then tar "${files[@]}"; fi; tar "${files[@]}"',
   'files=($T); if mapfile -t files <<< fixed; then tar "${files[@]}"; fi; tar "${files[@]}"',
   'files=($T); while read -ra files; do tar "${files[@]}"; done <<< fixed; tar "${files[@]}"',
@@ -32,6 +34,8 @@ export const safeArrays = [
 ];
 
 export const splitArrays = [
+  'f() { typeset -a files=($T); tar "${files[@]}"; }; f',
+  'files=($T); f() { typeset -a files=(); }; f; tar "${files[@]}"',
   'files=($T); if true; then :; elif files=(); then :; fi; tar "${files[@]}"',
   'files=($T); if false; then if files=(); then :; fi; fi; tar "${files[@]}"',
   'function log { echo "$1"; }; files=($T); if false; then files=("$T"); fi; tar "${files[@]}"',
