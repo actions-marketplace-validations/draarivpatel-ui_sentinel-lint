@@ -933,6 +933,8 @@ test('actions/expression-dataflow reports text that a program can read as an opt
     'node -p "1" --no-warnings "$T"',
     'node -e "run()" "${T}.txt"',
     'node -e "run()" "$OTHER" "$T"',
+    'p=--no-warnings\nnode -e "run()" "$p" "$T"',
+    'p=\nnode -e "run()" $p "$T"',
     'bun -e "run()" "$T"',
     'perl -e "print 1" "$T"',
     'perl -pe "s/a/b/" "$T"',
@@ -955,6 +957,8 @@ test('actions/expression-dataflow reports text that a program can read as an opt
   ]);
   await accepts(t, [
     'node -e "run()" first "$T"',
+    'p=package.json\nnode -e "run()" "$p" "$T"',
+    'p=--\nnode -e "run()" "$p" "$T"',
     'node -e "run()" "title: $T"',
     'node -e "run()" -- "$T"',
     'ruby -e "print 1" -- "$T"',

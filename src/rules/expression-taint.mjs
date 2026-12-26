@@ -3282,7 +3282,7 @@ const READS_OPTIONS_BEHIND_CODE_RE = /^(?:(?:perl|ruby|php|lua)[\d.]*|node|nodej
 const PERL_READS_FILES_RE = /^-[acfgnpsStTuUwWX0-7l]*[npaF]/;
 const PERL_DIAMOND_RE = /(?:^|[^<])<(?:ARGV)?>/;
 
-function optionOperands(words, commandIndex, codeOperands, baseName) {
+function optionOperands(words, commandIndex, codeOperands, baseName, context = {}) {
   const found = [];
   if (codeOperands.length === 0 || !READS_OPTIONS_BEHIND_CODE_RE.test(baseName)) return found;
   const last = codeOperands.at(-1);
@@ -3296,14 +3296,16 @@ function optionOperands(words, commandIndex, codeOperands, baseName) {
   const { value } = INLINE_CODE.find(({ names }) => names.test(baseName));
   const startsUnknown = (word) => word !== undefined && word.parts.length > 0 && word.parts[0].kind !== 'literal';
   for (let index = last + 1; index < words.length; index += 1) {
-    const whole = staticWordText(words[index]);
+    const whole = expandedStaticWordText(words[index], context);
+    // An unquoted empty variable is no word at all.
+    if (whole === '' && words[index].parts.every((part) => part.kind !== 'literal' && part.quoted === 'unquoted')) continue;
     if (whole === '--') {
       if (baseName.startsWith('lua') && startsUnknown(words[index + 1])) found.push(index + 1);
       break;
     }
-    if (startsUnknown(words[index])) found.push(index);
+    if (whole === null && startsUnknown(words[index])) found.push(index);
     else if (whole !== null && value?.test(whole)) index += 1;
-    else if (whole === '-' || !staticPrefix(words[index]).startsWith('-')) break;
+    else if (whole === '-' || !(whole ?? staticPrefix(words[index])).startsWith('-')) break;
   }
   // One value alone can only be an option without code.
   return baseName === 'rscript' && found.length < 2 ? [] : found;
@@ -4275,7 +4277,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
         for (const operand of operands) {
           if (!codeConsumers.has(operand)) codeConsumers.set(operand, candidate.baseName);
         }
-        for (const operand of optionOperands(words, candidate.effectiveIndex, operands, candidate.baseName)) {
+        for (const operand of optionOperands(words, candidate.effectiveIndex, operands, candidate.baseName, context)) {
           if (!codeConsumers.has(operand)) optionConsumers.set(operand, candidate.baseName);
         }
       }
