@@ -2062,6 +2062,9 @@ The string `"true"` counts too, because Terraform reads it as `true`. Comments,
 strings and heredoc text are skipped. Only direct attributes of the resource
 are checked, and variables are not resolved. Findings are capped at 100 per file.
 
+Versions of the AWS provider before 6 make a cluster public when the setting is
+missing. This rule does not report that, so write the setting down there.
+
 ## terraform/kms-key-rotation-disabled
 
 Severity: `warning` | CWE: CWE-324 | Applies to: `**/*.tf`
