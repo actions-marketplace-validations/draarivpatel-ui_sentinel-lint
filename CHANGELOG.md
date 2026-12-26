@@ -8,6 +8,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 - Added `terraform/redshift-publicly-accessible`, which reports a Redshift cluster that sets `publicly_accessible = true`. Contributed by [@vivekaashyap](https://github.com/vivekaashyap) in [#209](https://github.com/draarivpatel-ui/sentinel-lint/pull/209).
 
+### Fixed
+
+- `actions/expression-dataflow` now reports `tar "${files[@]}"` when Bash has already split an untrusted value in `files=($CHANGED_FILES)`. Quoting the array at that point does not put the words back together.
+
 ## [0.13.0] - 2026-12-25
 
 ### Added
