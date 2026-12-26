@@ -27,6 +27,8 @@ const MAX_FRAME_STACK = 256;
 const WRAPPER_COMMANDS = new Set(['command', 'builtin', 'env', 'exec', 'nice', 'sudo']);
 // The arguments of a script by number, and all of them.
 const POSITIONAL_RE = /^[0-9@*]$/;
+const OWN_IN_FUNCTION_RE = /^[0-9@*_]$/;
+const LAST_WORD_RE = /\$\{?_(?!\w)/;
 const POSITIONAL_NAMES = ['@', '*', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
 function isVariableStart(char) {
@@ -3438,7 +3440,7 @@ function positionalUses(words, state, context) {
 /** The names a script given to a shell starts with: its own arguments and the variables set in front of the shell. */
 function nestedShellState(words, codeIndex, shellIndex, state, context) {
   const nested = new TaintState(state);
-  for (const name of POSITIONAL_NAMES) nested.delete(name);
+  for (const name of [...POSITIONAL_NAMES, '_']) nested.delete(name);
   for (const [name, provenance] of positionalUses(words.slice(codeIndex + 2), state, context)) nested.set(name, provenance);
   for (const word of words.slice(0, shellIndex)) {
     propagateAssignment(word, nested, state, true, true, context, (name) => nested.delete(name), () => {});
@@ -4276,6 +4278,17 @@ function bareExecCommand(words, classification) {
   return text === 'exec' && index + 1 === words.length;
 }
 
+/**
+ * True for a command that leaves its last word in $_, or nothing when it only
+ * assigns. A test, a loop header and a function definition keep the old text.
+ */
+function setsLastWord(command, words) {
+  const { prefixEnd, assignmentOnly, candidates } = command.classification;
+  if (words.length <= prefixEnd || (!assignmentOnly && candidates.length === 0)) return false;
+  if (words[prefixEnd].testRegion === true || words[prefixEnd].arithmetic === true || unquotedStaticWordText(words[prefixEnd]) === 'function') return false;
+  return !(command.operatorsBehind[0] === '(' && command.operatorsBehind[1] === ')');
+}
+
 function noteTaintAdditionForCommand(command, name) {
   for (let frame = command.groupFrame ?? null; frame !== null && frame !== undefined; frame = frame.parentGroup ?? null) {
     frame.clears.delete(name);
@@ -4381,7 +4394,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
       ownPositionals = functionPositionals.get(key);
     }
     const visible = command.inFunctionBody
-      ? { get: (name) => (POSITIONAL_RE.test(name) ? ownPositionals.get(name) : state.get(name)), getFile: (name) => state.getFile(name) }
+      ? { get: (name) => (OWN_IN_FUNCTION_RE.test(name) ? ownPositionals.get(name) : state.get(name)), getFile: (name) => state.getFile(name) }
       : state;
     const preCommandState = new PreCommandState(visible);
     const keep = (name) => preCommandState.keep(name);
@@ -4420,7 +4433,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
     // A builtin gives a name a value, or takes it away. A subshell keeps that to itself.
     const store = (name, provenance) => {
       if (command.ownShell) return;
-      if (ownPositionals !== null && POSITIONAL_RE.test(name)) {
+      if (ownPositionals !== null && OWN_IN_FUNCTION_RE.test(name)) {
         keep(name);
         if (provenance === undefined) ownPositionals.delete(name);
         else ownPositionals.set(name, provenance);
@@ -4441,7 +4454,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
     };
     // The text that a name already has stays when this may not replace it.
     const addTaint = (name, provenance, replaces) => {
-      const current = ownPositionals !== null && POSITIONAL_RE.test(name) ? ownPositionals.get(name) : state.get(name);
+      const current = ownPositionals !== null && OWN_IN_FUNCTION_RE.test(name) ? ownPositionals.get(name) : state.get(name);
       if (current !== undefined && (provenance.weak || (!replaces && current.weak !== true))) return;
       store(name, { ...provenance, stored: current === undefined || current.stored === true });
     };
@@ -4850,6 +4863,14 @@ function analyzeTokens(tokens, state, events, outerContext) {
       for (const [name, provenance] of uses) store(name, /[1-9]/.test(name) ? (moves ? provenance : undefined) : name === '0' ? provenance : left);
     }
 
+    if (context.readsLastWord && setsLastWord(command, words)) {
+      const last = classification.assignmentOnly || ASSIGNMENT_BUILTINS.has(resolved.commandName) ? null : words.at(-1);
+      const use = last === null ? null : assignmentTaint(last, preCommandState, context).use;
+      if (use !== null) store('_', { ...copyProvenance('_', last, use, use.level === 'weak'), number: isNumberWord(last, preCommandState), stored: true });
+      // Behind || the command may not have run.
+      else if (context.taintClearingEnabled !== false && commands[current - 1]?.operatorsBehind.includes('||') !== true) store('_', undefined);
+    }
+
     applyGroupBuffers(command, state);
 
     for (const item of command) {
@@ -4914,6 +4935,8 @@ function analyzeShellText(text, initialState, events, options) {
     script: text,
     bashArrays: options.bashArrays,
     doubleBrackets,
+    // Only bash, zsh and ksh set $_.
+    readsLastWord: doubleBrackets && LAST_WORD_RE.test(text),
   });
   return { tokens, heredocs, diagnostics };
 }

@@ -16,6 +16,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - `actions/expression-dataflow` follows text written to a script through a shell-allocated file descriptor when the same command opens and uses it. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#211](https://github.com/draarivpatel-ui/sentinel-lint/pull/211).
 - `container/curl-pipe-shell` no longer reports a download whose address is printed by a command substitution that only downloads and filters, such as `curl -Lo a.zip $(sh -c 'curl -s https://example.com/latest | grep url')`. The finding stays when the substitution could name the output file, and when the same line starts anything but a few known tools, such as `./go`, `gosu nobody ./go` or `./unzip`. Fixes [#164](https://github.com/draarivpatel-ui/sentinel-lint/issues/164). Contributed by [@gravion-ux](https://github.com/gravion-ux) in [#204](https://github.com/draarivpatel-ui/sentinel-lint/pull/204).
 - `actions/expression-dataflow` no longer reads `$(echo "$TITLE" $((1 + 1)))` as arithmetic because of the `$((1 + 1))` inside it, which was a false alarm. It now reports untrusted text that `echo`, `printf` or `cat` copies into real arithmetic, as in `$(( $(echo "$TITLE") + 1 ))`.
+- `actions/expression-dataflow` follows untrusted text through `$_`, the last word of the command before, as in `mkdir -p "$TITLE" && cd $_`.
 
 ## [0.13.0] - 2026-12-25
 

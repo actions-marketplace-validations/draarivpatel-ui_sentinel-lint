@@ -29,12 +29,16 @@ const BATCH = 40;
 // and a blank or a slash shows in arguments and file names.
 const TITLES = ['$(: > "$MARK")', 'a[$(: > "$MARK")]', '1 ARGUMENT', 'MARK'];
 
-/** Commands that print SOURCE, which is a word with the title in it. */
+/**
+ * Commands that print SOURCE, which is a word with the title in it. `$_` gets
+ * the title in one piece. Of a split title it would hold the last word alone,
+ * which looks like a split where the script then uses it in quotes.
+ */
 const SOURCES = [
   'echo SOURCE', 'printf %s SOURCE', "printf '%s\\n' SOURCE", 'echo a SOURCE', 'command echo SOURCE', '{ echo SOURCE; }', '(echo SOURCE)',
   'if true; then echo SOURCE; fi', 'for i in SOURCE; do echo "$i"; done', 'case a in a) echo SOURCE;; esac', 'case a in (a) echo SOURCE;; esac',
   'y=SOURCE; echo "$y"', 'cat <<< SOURCE', '! echo SOURCE', 'time echo SOURCE', 'echo $(echo SOURCE)', 'echo "$(echo SOURCE)"', 'echo `echo SOURCE`',
-  'true SOURCE; echo "$_"', 'echo a # it\'s (\necho SOURCE', "printf '%s' '#)'; echo SOURCE", 'echo ""#SOURCE', "echo $'\\''; echo SOURCE",
+  'y=SOURCE; true "$y"; echo "$_"', 'echo a # it\'s (\necho SOURCE', "printf '%s' '#)'; echo SOURCE", 'echo ""#SOURCE', "echo $'\\''; echo SOURCE",
   'f() { echo SOURCE; }; f', 'basename SOURCE', 'echo SOURCE & wait', 'while true; do echo SOURCE; break; done', 'tar SOURCE', 'gh SOURCE',
 ];
 const WORDS = [

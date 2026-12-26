@@ -744,6 +744,43 @@ test('actions/expression-dataflow reports text that a command copies into arithm
   ]);
 });
 
+test('actions/expression-dataflow follows the last word of a command into $_', async (t) => {
+  await reports(t, [
+    ': "$T"; eval "$_"',
+    ': a "$T"\ntar $_',
+    'mkdir -p "$T" && cd $_',
+    ': "$T"; x=$_\neval "$x"',
+    ': "$T"; x=$(echo "$_")\ntar ${x}',
+    ': "$T"; [[ -n a ]]; tar ${_}',
+    ': "$T"; if [[ -n a ]]; then tar $_; fi',
+    ': "$T"; : a | cat; tar $_',
+    ': "$T"; (: a); tar $_',
+    ': "$T"; f() { : a; }\ntar $_',
+    ': "$T" || : a; tar $_',
+    'f() { : a "$1"; }\nf "$T"\ntar $_',
+    'f() { set -- "$T"; : "$1"; tar $_; }\nf',
+  ]);
+  await accepts(t, [
+    'mkdir -p "$T" && cd "$_"',
+    ': "$T"; : a; eval "$_"',
+    ': "$T" a; tar $_',
+    ': "$T"; y=1; tar $_',
+    ': "$T"; true; tar $_',
+    'export x="$T"; tar $_',
+    ': "$T" | cat; tar $_',
+    '(: "$T"); tar $_',
+    '(: "$T"; : b); tar $_',
+    'x=$(: "$T"); tar $_',
+    'f() { : "$T"; }\nf a; tar $_',
+    ': "$T"; bash -c \'tar $_\'',
+    'x=$(echo "$T" | wc -c); : "$x"; tar $_',
+    'read -r x _ <<< "$T"\n: a; tar $_',
+    ': "$T"; for i in a b; do : "$i"; tar $_; done',
+  ]);
+  // dash does not set $_.
+  await accepts(t, [': "$T"; tar $_'], { shell: 'dash {0}' });
+});
+
 const NUMBER = '[[ $T =~ ^[0-9]+$ ]]';
 const USE = '[[ $(( $T )) -eq 1 ]]';
 
