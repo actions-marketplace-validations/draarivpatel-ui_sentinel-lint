@@ -13,7 +13,7 @@ const VARIABLE_PART = /[A-Za-z0-9_]/;
 const POSIX_SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh']);
 const ASSIGNMENT_BUILTINS = new Set(['export', 'readonly', 'declare', 'local']);
 const REDIRECTION_OPERATORS = new Set(['<', '>', '>>', '<<', '<<-', '>|', '<>', '<&', '>&']);
-const OUTPUT_FD_DUPLICATION_RE = /^>&[ \t]*(?:\d+-?|-|"\d+-?"|"-"|'\d+-?'|'-')(?=$|[\s;&|<>()])/;
+const OUTPUT_FD_DUPLICATION_RE = /^>&[ \t]*(?:\d+-?|-|"\d+"-?|"-"|'\d+'-?|'-')(?=$|[\s;&|<>()])/;
 const BOTH_OUTPUTS_RE = /^(?:&>>?(?![>(&])|>&(?=[ \t]*(?:"(?!\$)|[^\s\d$;&|<>()"-])))/;
 const SEPARATOR_OPERATORS = new Set(['newline', ';', ';;', '&', '&&', '||', '(', ')']);
 const RESERVED_COMMAND_PREFIXES = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'time', '{']);

@@ -3385,7 +3385,7 @@ test('make keeps the file option after an option with an attached argument', () 
 });
 
 test('stdout can copy a file descriptor opened earlier in the same command', () => {
-  for (const redirections of ['3> fixture.sh >&3', '2> fixture.sh >&2', '3> fixture.sh 4>&3 1>&4', '3> fixture.sh 1>&3-', '3> fixture.sh >&3-', '3> fixture.sh 4>&3- 1>&4', '> fixture.sh 1>&1-']) {
+  for (const redirections of ['3> fixture.sh >&3', '2> fixture.sh >&2', '3> fixture.sh 4>&3 1>&4', '3> fixture.sh 1>&3-', '3> fixture.sh >&3-', '3> fixture.sh 4>&3- 1>&4', '3> fixture.sh 1>&"3"-', '3> fixture.sh 1>&"3-" >&3', '> fixture.sh 1>&1-']) {
     const script = 'printf "%s" "$TAINTED" | cat ' + redirections + '\nbash fixture.sh';
     assert.ok(events(script).some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash'), script);
   }
