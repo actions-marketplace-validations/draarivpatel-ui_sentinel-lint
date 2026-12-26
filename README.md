@@ -31,7 +31,7 @@ Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
 also finds committed credentials, such as cloud keys and database passwords. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **81 security rules**, runs offline and has no runtime dependencies.
+It ships **82 security rules**, runs offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -185,6 +185,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`terraform/public-bucket-acl`](docs/rules.md#terraformpublic-bucket-acl) | critical | S3 bucket ACL grants public access or public ACL blocking is disabled |
 | [`terraform/unencrypted-ebs-volume`](docs/rules.md#terraformunencrypted-ebs-volume) | warning | EBS volume explicitly disables encryption at rest |
 | [`terraform/unencrypted-rds-instance`](docs/rules.md#terraformunencrypted-rds-instance) | warning | RDS instance or cluster explicitly disables storage encryption |
+| [`terraform/docdb-unencrypted-cluster`](docs/rules.md#terraformdocdb-unencrypted-cluster) | warning | DocumentDB cluster explicitly disables storage encryption |
 | [`terraform/rds-publicly-accessible`](docs/rules.md#terraformrds-publicly-accessible) | error | RDS instance gets a public address |
 | [`terraform/redshift-publicly-accessible`](docs/rules.md#terraformredshift-publicly-accessible) | error | Redshift cluster gets a public address |
 | [`terraform/kms-key-rotation-disabled`](docs/rules.md#terraformkms-key-rotation-disabled) | warning | KMS key explicitly disables automatic key rotation |
