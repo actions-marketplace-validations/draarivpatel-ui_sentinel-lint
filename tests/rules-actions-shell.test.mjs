@@ -781,6 +781,24 @@ test('actions/expression-dataflow follows the last word of a command into $_', a
   await accepts(t, [': "$T"; tar $_'], { shell: 'dash {0}' });
 });
 
+test('actions/expression-dataflow reads the body of a function with any name that Bash takes', async (t) => {
+  for (const name of ['my_f', 'my-f', 'ns::f', 'a.b-c', 'a:b', '1x', 'a+b', 'a/b']) {
+    await reports(t, [
+      `x="$T"\n${name}() { x=a; }\neval "$x"`,
+      `x="$T"\n${name} ()\n{\n  x=a\n}\neval "$x"`,
+      `x="$T"\nfunction ${name} { x=a; }\neval "$x"`,
+      `${name}() { bash; }\necho "$T" | ${name}`,
+    ]);
+    await accepts(t, [
+      `${name}() { tar $1; }\nset -- "$T"\n${name} a`,
+      `${name}() { cat; }\necho "$T" | ${name}`,
+      `x="$T"\n${name}() { :; }\nx=a\ntar $x`,
+    ]);
+  }
+  // An empty array and a group behind it are no function.
+  await accepts(t, ['x="$T"\ny=()\n{ x=a; }\ntar $x']);
+});
+
 const NUMBER = '[[ $T =~ ^[0-9]+$ ]]';
 const USE = '[[ $(( $T )) -eq 1 ]]';
 

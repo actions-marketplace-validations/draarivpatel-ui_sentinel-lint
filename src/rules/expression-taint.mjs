@@ -1075,6 +1075,9 @@ function definedFunctionNames(tokens) {
   return names;
 }
 
+// Bash takes almost any word as the name of a function, such as my-func, ns::f or a/b.
+const FUNCTION_NAME_RE = /^[^\s"'`\\$=*?![\]{}<>|&;()]+$/;
+
 function collectFunctionBodyWords(tokens, functionBraces) {
   const marked = new Map();
   let nextFunctionBody = 0;
@@ -1098,7 +1101,7 @@ function collectFunctionBodyWords(tokens, functionBraces) {
       if (tokens[cursor]?.operator === '(' && tokens[cursor + 1]?.operator === ')') cursor += 2;
     } else if (
       name !== null &&
-      /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) &&
+      FUNCTION_NAME_RE.test(name) &&
       tokens[index + 1]?.operator === '(' &&
       tokens[index + 2]?.operator === ')'
     ) {
