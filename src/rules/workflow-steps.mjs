@@ -9,8 +9,8 @@
  */
 
 import { noteLimit } from '../limits.mjs';
-import { EMPTY_SCOPE, describeExpression, findExpressions, nestScope } from './expressions.mjs';
-import { lowerText, lowerWord, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
+import { EMPTY_SCOPE, describeExpression, findExpressions, nestScope, withMatrixScope } from './expressions.mjs';
+import { MAX_YAML_DEPTH, lowerText, lowerWord, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
 
 export const MAX_WORKFLOW_LINES = 200000;
 export const MAX_WORKFLOW_CHARACTERS = 2000000;
@@ -369,6 +369,7 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
     for (const entry of mapEntries(body, 'with')) dataMaps.add(resolveNode(entry.value));
     chargeScalars(body, 'permissions');
     chargeDefaults(body);
+    chargeMaps(body, 'strategy');
     chargeMaps(body, 'steps');
     const runners = mapEntries(body, 'runs-on');
     // One value keeps its labels. Several are joined for every job.
@@ -380,6 +381,89 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
     if (repeatBudget >= 0 && stepBudget > 0) return false;
     limited = true;
     return true;
+  }
+
+  // Cache the shape of each resolved node so aliases share subtrees.
+  const matrixValues = new Map();
+  const unknownMatrixValue = { untrusted: true, multiline: true };
+
+  function matrixVariants(values) {
+    const variants = [...new Set(values.filter(Boolean))];
+    if (variants.length < 2) return variants[0] ?? null;
+    return { variants, untrusted: true, multiline: variants.some((value) => value.multiline) };
+  }
+
+  function addMatrixKey(keys, name, taint) {
+    if (!name || taint === null) return;
+    keys.set(name, matrixVariants([keys.get(name), taint]));
+  }
+
+  function matrixValue(node, depth = 0) {
+    const value = resolveNode(node);
+    if (value === null) return null;
+    if (matrixValues.has(value)) return matrixValues.get(value);
+    if (depth >= MAX_YAML_DEPTH) {
+      limited = true;
+      return unknownMatrixValue;
+    }
+    let taint = null;
+    if (value.kind === 'scalar') {
+      for (const expression of findExpressions(value.value)) {
+        const described = describeExpression(expression.text);
+        if (!described.prints) continue;
+        taint = { untrusted: true, multiline: described.multiline };
+        if (taint.multiline) break;
+      }
+    } else if (value.kind === 'seq') {
+      const items = value.items.map((item) => matrixValue(item, depth + 1));
+      const anyItem = matrixVariants(items);
+      if (anyItem !== null) taint = { items, anyItem, untrusted: true, multiline: anyItem.multiline };
+    } else {
+      const properties = new Map();
+      for (const entry of value.entries) {
+        addMatrixKey(properties, lowerText(scalarNode(entry.key)), matrixValue(entry.value, depth + 1));
+      }
+      if (properties.size > 0) {
+        taint = { properties, untrusted: true, multiline: [...properties.values()].some((child) => child.multiline) };
+      }
+    }
+    matrixValues.set(value, taint);
+    return taint;
+  }
+
+  function readMatrixScope(parent, job) {
+    const keys = new Map();
+    for (const strategy of mapEntries(job, 'strategy')) {
+      for (const matrix of mapEntries(strategy.value, 'matrix')) {
+        const values = resolveNode(matrix.value);
+        if (values?.kind !== 'map') continue;
+        charge(values, ofEntries);
+        if (overBudget()) return withMatrixScope(parent, keys);
+        for (const entry of values.entries) {
+          const name = lowerText(scalarNode(entry.key));
+          if (name === 'exclude') continue;
+          if (name !== 'include') {
+            // An axis list contains alternatives, while a list inside an item retains its indices.
+            const taint = matrixValue(entry.value);
+            addMatrixKey(keys, name, taint?.anyItem ?? taint);
+            continue;
+          }
+          const include = resolveNode(entry.value);
+          if (include?.kind !== 'seq') continue;
+          charge(include, ofEntries);
+          for (const item of include.items) {
+            const extra = resolveNode(item);
+            if (extra?.kind !== 'map') continue;
+            charge(extra, ofEntries);
+            if (overBudget()) return withMatrixScope(parent, keys);
+            for (const pair of extra.entries) {
+              addMatrixKey(keys, lowerText(scalarNode(pair.key)), matrixValue(pair.value));
+            }
+          }
+        }
+      }
+    }
+    return withMatrixScope(parent, keys);
   }
 
   const steps = [];
@@ -444,13 +528,14 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
         const own = mapEntries(job.value, 'permissions');
         for (const entry of own) permissions.push(permissionEntry(yaml, entry, 'job', jobName));
         jobs.push({ name: jobName, ...yaml.position(job.key.start), hasPermissions: own.length > 0 });
+        const jobScope = readMatrixScope(scope, job.value);
         addSteps(mapEntries(job.value, 'steps'), {
           jobName,
           jobShell: readDefaultsShell(job.value),
           workflowShell,
           runsOn: readRunsOn(job.value),
           inContainer: mapEntries(job.value, 'container').length > 0,
-          scope: nestScope(scope, mapEntries(job.value, 'env').flatMap((entry) => readNamedValues(yaml, entry.value))),
+          scope: nestScope(jobScope, mapEntries(job.value, 'env').flatMap((entry) => readNamedValues(yaml, entry.value))),
         });
       }
     }
@@ -571,12 +656,12 @@ export function collectPermissionEntries(input) {
 export function describeScript(node, scope) {
   node.expressions ??= findExpressions(node.value).map((found) => ({
     ...found,
-    // Only an expression that reads env can mean something else in another step.
-    readsEnv: /env/i.test(found.text),
+    // An expression that reads env or matrix can mean something else in another step.
+    readsScope: /env|matrix/i.test(found.text),
     described: null,
   }));
   return node.expressions.map((found) => {
-    if (found.readsEnv) return { ...found, described: describeExpression(found.text, scope) };
+    if (found.readsScope) return { ...found, described: describeExpression(found.text, scope) };
     found.described ??= describeExpression(found.text);
     return found;
   });
