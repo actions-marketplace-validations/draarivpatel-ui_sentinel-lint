@@ -1066,7 +1066,7 @@ function definedFunctionNames(tokens) {
   return names;
 }
 
-function collectFunctionBodyWords(tokens) {
+function collectFunctionBodyWords(tokens, functionBraces) {
   const marked = new Map();
   let nextFunctionBody = 0;
   const wordText = (token) => (token !== undefined && token.type === 'word' ? staticWordText(token) : null);
@@ -1078,14 +1078,13 @@ function collectFunctionBodyWords(tokens) {
     token.hadEscape !== true &&
     staticWordText(token) === value
   );
-  for (let index = 0; index < tokens.length; index += 1) {
-    if (tokens[index].type !== 'word') continue;
+  function functionBrace(index) {
     const name = wordText(tokens[index]);
     let cursor = -1;
     if (name === 'function') {
       cursor = index + 1;
       while (newline(tokens[cursor])) cursor += 1;
-      if (wordText(tokens[cursor]) === null) continue;
+      if (wordText(tokens[cursor]) === null) return -1;
       cursor += 1;
       if (tokens[cursor]?.operator === '(' && tokens[cursor + 1]?.operator === ')') cursor += 2;
     } else if (
@@ -1096,13 +1095,17 @@ function collectFunctionBodyWords(tokens) {
     ) {
       cursor = index + 3;
     }
-    if (cursor === -1) continue;
+    if (cursor === -1) return -1;
     while (newline(tokens[cursor])) cursor += 1;
-    if (!unquotedWord(tokens[cursor], '{')) continue;
+    if (!unquotedWord(tokens[cursor], '{')) return -1;
+    functionBraces?.add(tokens[cursor]);
+    return cursor;
+  }
 
-    nextFunctionBody += 1;
-    const functionBody = nextFunctionBody;
-    let depth = 1;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const cursor = functionBrace(index);
+    if (cursor === -1) continue;
+    const bodies = [++nextFunctionBody];
     let end = cursor + 1;
     let atCommandPosition = true;
     let skipRedirectionTarget = false;
@@ -1114,21 +1117,27 @@ function collectFunctionBodyWords(tokens) {
       }
       if (token.type === 'word') {
         const text = staticWordText(token);
+        const nested = functionBraces && atCommandPosition && !skipRedirectionTarget ? functionBrace(end) : -1;
         if (skipRedirectionTarget) {
           skipRedirectionTarget = false;
+        } else if (nested !== -1) {
+          // A nested function's locals stop at its own closing brace.
+          end = nested;
+          bodies.push(++nextFunctionBody);
+          continue;
         } else if (atCommandPosition && unquotedWord(token, '{')) {
-          depth += 1;
+          bodies.push(bodies.at(-1));
           atCommandPosition = true;
         } else if (atCommandPosition && unquotedWord(token, '}')) {
-          depth -= 1;
+          bodies.pop();
           atCommandPosition = false;
-          if (depth === 0) break;
+          if (bodies.length === 0) break;
         } else if (atCommandPosition && ['then', 'do', 'else', 'elif', 'while', 'until', 'if', 'time', '!'].includes(text)) {
           atCommandPosition = true;
         } else {
           atCommandPosition = false;
         }
-        if (depth > 0) marked.set(token, functionBody);
+        marked.set(token, bodies.at(-1));
         continue;
       }
       if (token.type === 'operator' && ['newline', ';', ';;', '&', '&&', '||', '|', '(', ')'].includes(token.operator)) {
@@ -1914,7 +1923,8 @@ function splitSimpleCommands(tokens, bashArrays = false) {
   let closedSubshell = null;
   const frames = [];
   let loops = 0;
-  const functionBodyWords = collectFunctionBodyWords(tokens);
+  const functionBraces = hasArrays ? new Set() : null;
+  const functionBodyWords = collectFunctionBodyWords(tokens, functionBraces);
   const operators = [];
   // The first token of this pipeline, and the | in front of this command.
   let pipelineStart = 0;
@@ -2050,10 +2060,7 @@ function splitSimpleCommands(tokens, bashArrays = false) {
       continuationOperator = null;
       // In `function f { local files=(...)`, no () separates the header
       // from the declaration. Give the body the same boundary as f() { ... }.
-      if (hasArrays && current.length === 2 && unquotedStaticWordText(token) === '{' &&
-          unquotedStaticWordText(current[0].word) === 'function' && current[1].type === 'word') {
-        finish();
-      }
+      if (functionBraces?.has(token) && unquotedStaticWordText(current.at(-2)?.word) === 'function') finish();
       if (pendingRedirection !== null) {
         current.push({ type: 'redirection-target', operator: pendingRedirection, word: token });
         pendingRedirection = null;
