@@ -1,5 +1,7 @@
 // Run the same scripts through the workflow rule and Bash's argument stub.
 export const safeArrays = [
+  'files=($T); function f { local files=("$T"); tar "${files[@]}"; }; f',
+  'function f { declare files=($T); }; f; tar "${files[@]}"',
   'files=($T); unset \'files[@]\'; tar "${files[@]}"',
   'files=($T); if true; then unset \'files[@]\'; tar "${files[@]}"; fi',
   'if true; then files=($T); files=("$T"); fi; tar "${files[@]}"',
@@ -26,6 +28,8 @@ export const safeArrays = [
 ];
 
 export const splitArrays = [
+  'function f { local files=($T); tar "${files[@]}"; }; f',
+  'files=($T); function f {\n local files=(); }; f; if false; then files=(); fi; tar "${files[@]}"',
   'U="$T"; files=($T $U); tar "${files[@]}"',
   'U="$T"; files=($T); files[0]="$U"; tar "${files[@]}"',
   'files=($T); files[0]=fixed; tar "${files[@]}"',

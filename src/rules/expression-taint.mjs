@@ -1899,8 +1899,9 @@ function markCasePatterns(tokens) {
   return tokens;
 }
 
-function splitSimpleCommands(tokens) {
+function splitSimpleCommands(tokens, bashArrays = false) {
   tokens = markCasePatterns(joinArrayAssignments(tokens));
+  const hasArrays = bashArrays && tokens.some((token) => token.arrayAssignment);
   const commands = [];
   let current = [];
   let pendingRedirection = null;
@@ -2046,6 +2047,13 @@ function splitSimpleCommands(tokens) {
   for (const [index, token] of tokens.entries()) {
     if (token.type === 'word') {
       continuationOperator = null;
+      // In `function f { local files=(...)`, no () separates the header
+      // from the declaration. Give the body the same boundary as f() { ... }.
+      if (hasArrays && current.length === 2 && unquotedStaticWordText(token) === '{' &&
+          unquotedStaticWordText(current[0].word) === 'function' && current[1].type === 'word') {
+        const next = tokens[index + 1];
+        if (next?.operator === 'newline' || next?.arrayAssignment || (next?.type === 'word' && ['local', 'declare'].includes(staticWordText(next)))) finish();
+      }
       if (pendingRedirection !== null) {
         current.push({ type: 'redirection-target', operator: pendingRedirection, word: token });
         pendingRedirection = null;
@@ -4265,7 +4273,7 @@ function noteTaintAdditionForCommand(command, name) {
 }
 
 function analyzeTokens(tokens, state, events, outerContext) {
-  const commands = splitSimpleCommands(tokens);
+  const commands = splitSimpleCommands(tokens, outerContext.bashArrays);
   attachFrameRedirections(commands);
   const writes = collectWrites(commands);
   // What the script around this one found to be a number can be written here.
