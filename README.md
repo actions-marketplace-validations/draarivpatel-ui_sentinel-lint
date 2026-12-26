@@ -100,7 +100,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
 | Source hygiene | 15 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification, Python `shell=True` |
 | Supply chain | 6 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url`, `trusted-host` or a plain `http://` index |
-| Terraform | 8 | S3 buckets with a public ACL or without public ACL blocking, EBS volumes and RDS databases without encryption, public RDS databases and Redshift clusters, security groups open to the whole internet, KMS keys that never rotate |
+| Terraform | 8 | S3 buckets with a public ACL or with public ACL blocking turned off, EBS volumes, RDS databases and DocumentDB clusters with encryption turned off, public RDS databases and Redshift clusters, security groups that open SSH, RDP or all ports to the internet, KMS keys with rotation turned off |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>

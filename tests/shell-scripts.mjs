@@ -29,12 +29,16 @@ const BATCH = 40;
 // and a blank or a slash shows in arguments and file names.
 const TITLES = ['$(: > "$MARK")', 'a[$(: > "$MARK")]', '1 ARGUMENT', 'MARK'];
 
-/** Commands that print SOURCE, which is a word with the title in it. */
+/**
+ * Commands that print SOURCE, which is a word with the title in it. `$_` gets
+ * the title in one piece. Of a split title it would hold the last word alone,
+ * which looks like a split where the script then uses it in quotes.
+ */
 const SOURCES = [
   'echo SOURCE', 'printf %s SOURCE', "printf '%s\\n' SOURCE", 'echo a SOURCE', 'command echo SOURCE', '{ echo SOURCE; }', '(echo SOURCE)',
   'if true; then echo SOURCE; fi', 'for i in SOURCE; do echo "$i"; done', 'case a in a) echo SOURCE;; esac', 'case a in (a) echo SOURCE;; esac',
   'y=SOURCE; echo "$y"', 'cat <<< SOURCE', '! echo SOURCE', 'time echo SOURCE', 'echo $(echo SOURCE)', 'echo "$(echo SOURCE)"', 'echo `echo SOURCE`',
-  'true SOURCE; echo "$_"', 'echo a # it\'s (\necho SOURCE', "printf '%s' '#)'; echo SOURCE", 'echo ""#SOURCE', "echo $'\\''; echo SOURCE",
+  'y=SOURCE; true "$y"; echo "$_"', 'echo a # it\'s (\necho SOURCE', "printf '%s' '#)'; echo SOURCE", 'echo ""#SOURCE', "echo $'\\''; echo SOURCE",
   'f() { echo SOURCE; }; f', 'basename SOURCE', 'echo SOURCE & wait', 'while true; do echo SOURCE; break; done', 'tar SOURCE', 'gh SOURCE',
 ];
 const WORDS = [
@@ -133,7 +137,8 @@ const STUBS = {
 };
 // The first run has a title without any meaning. What it prints as an error says
 // whether this shell can read the script. The copy and the use each have their
-// own folder and their own file for a mark.
+// own folder and their own file for a mark. A run prints nothing itself: what
+// `trap "$x" EXIT` prints at its end would stand among the answers.
 const PRELUDE = `
 ${Object.entries(STUBS).map(([name, code]) => `${name}() { ${code}; }`).join('\n')}
 part() {
@@ -147,7 +152,7 @@ run() (
   top=$PWD name=$1
   part "$top/$1.copy" "$2"
   part "$top/$1.use" "$3"
-) 2> /dev/null
+) > /dev/null 2>&1
 `;
 const UNREADABLE = 'syntax error near|syntax error: unexpected|unexpected EOF|unexpected end of file|Syntax error|Unterminated|Bad substitution|bad substitution|parse error|unmatched';
 // What dash does not have. It would run some of this as something else.

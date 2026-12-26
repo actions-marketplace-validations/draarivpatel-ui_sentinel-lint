@@ -2044,11 +2044,16 @@ resource "aws_docdb_cluster" "example" {
 
 Set `storage_encrypted = true` when creating the cluster. An existing
 unencrypted cluster cannot be encrypted in place; create an encrypted
-replacement and migrate its data. The string `"false"` counts too, because
-Terraform reads it as `false`. Comments, strings and heredoc text are skipped.
-Only direct attributes of `aws_docdb_cluster` resources are checked, and
-variables are not resolved. Missing attributes are outside this rule's scope.
-Findings are capped at 100 per file.
+replacement and migrate its data. When the setting changes on an existing
+cluster, Terraform plans to delete the cluster and create a new one, so read the
+plan before you apply it. The string `"false"` counts too, because Terraform
+reads it as `false`. Comments, strings and heredoc text are skipped. Only direct
+attributes of `aws_docdb_cluster` resources are checked, and variables are not
+resolved. Findings are capped at 100 per file.
+
+A new cluster without the setting is not encrypted either, because the default of
+the AWS provider is `false`. This rule does not report that, so write the setting
+down there.
 
 ## terraform/rds-publicly-accessible
 

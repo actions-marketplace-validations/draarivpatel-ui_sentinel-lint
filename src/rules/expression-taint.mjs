@@ -27,6 +27,8 @@ const MAX_FRAME_STACK = 256;
 const WRAPPER_COMMANDS = new Set(['command', 'builtin', 'env', 'exec', 'nice', 'sudo']);
 // The arguments of a script by number, and all of them.
 const POSITIONAL_RE = /^[0-9@*]$/;
+const OWN_IN_FUNCTION_RE = /^[0-9@*_]$/;
+const LAST_WORD_RE = /\$\{?_(?!\w)/;
 const POSITIONAL_NAMES = ['@', '*', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
 function isVariableStart(char) {
@@ -148,6 +150,7 @@ function endOfPiece(text, index, reader, depth) {
   return endOfExpansion(text, index, reader, depth, false);
 }
 
+const DIGITS_ONLY_RE = /^\/\/\[[!^](?:0-9|\[:digit:\])\]\/?\}$/;
 const WORD_OPERATOR_RE = /[!#]?(?:\w+|[@*])(?:\[[@*\w]*\])?:?[-+=?]/y;
 
 /** From behind `${`. In double quotes, a single quote is an ordinary character unless a pattern follows. */
@@ -179,10 +182,11 @@ function endOfSubstitution(text, index, reader, depth) {
   if (depth > MAX_NESTING) return -1;
   const known = reader.documents?.found.length;
   const arithmeticEnd = text[index] === '(' ? endOfCommands(text, index, reader, depth, 'arithmetic') : -1;
+  if (reader.documents !== null && arithmeticEnd === -1) reader.documents.found.length = known;
+  const end = arithmeticEnd === -1 ? endOfCommands(text, index, reader, depth, 'substitution') : arithmeticEnd;
+  // Set at the end, because each substitution inside sets it as well.
   reader.arithmetic = arithmeticEnd !== -1;
-  if (arithmeticEnd !== -1) return arithmeticEnd;
-  if (reader.documents !== null) reader.documents.found.length = known;
-  return endOfCommands(text, index, reader, depth, 'substitution');
+  return end;
 }
 
 /** `place` is `script` for a whole script, which ends with its text, `substitution` or `arithmetic`. */
@@ -615,6 +619,8 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
           arraySubscriptStart: braced.arraySubscriptStart === null ? null : baseOffset + braced.arraySubscriptStart,
           arraySubscriptEnd: braced.arraySubscriptEnd === null ? null : baseOffset + braced.arraySubscriptEnd,
           arrayOperation: braced.arrayOperation,
+          // ${NAME//[!0-9]/} leaves only the digits.
+          digits: end !== -1 && DIGITS_ONLY_RE.test(text.slice(braced.operatorIndex, Math.min(end, braced.operatorIndex + 20))),
         });
         if (readsWord) addWordParts(wordStart, end - 1, operator === '/');
         index = end === -1 ? braced.nameEnd : end;
@@ -1057,20 +1063,41 @@ function maskHeredocBodies(script, heredocs) {
   return chars.join('');
 }
 
+/** The places of `function` where it starts a command. As an argument, as in `echo function main {`, it is a plain word. */
+function functionKeywords(tokens) {
+  const places = new Set();
+  let startsCommand = true;
+  for (const [index, token] of tokens.entries()) {
+    if (token.type === 'operator') {
+      startsCommand = !REDIRECTION_OPERATORS.has(token.operator);
+      continue;
+    }
+    const text = unquotedStaticWordText(token);
+    if (startsCommand && text === 'function') places.add(index);
+    startsCommand &&= RESERVED_COMMAND_PREFIXES.has(text);
+  }
+  return places;
+}
+
 /** Names the script defines as functions, which then hide the programs of that name. */
 function definedFunctionNames(tokens) {
   const names = new Set();
+  const keywords = functionKeywords(tokens);
   for (let index = 0; index < tokens.length; index += 1) {
     const name = staticWordText(tokens[index].type === 'word' ? tokens[index] : null);
     if (name === null) continue;
-    if (name === 'function' && tokens[index + 1]?.type === 'word') names.add(staticWordText(tokens[index + 1]));
+    if (keywords.has(index) && tokens[index + 1]?.type === 'word') names.add(staticWordText(tokens[index + 1]));
     if (tokens[index + 1]?.operator === '(' && tokens[index + 2]?.operator === ')') names.add(name);
   }
   return names;
 }
 
+// Bash takes almost any word as the name of a function, such as my-func, ns::f or a/b.
+const FUNCTION_NAME_RE = /^[^\s"'`\\$=*?![\]{}<>|&;()]+$/;
+
 function collectFunctionBodyWords(tokens, functionBraces) {
   const marked = new Map();
+  const keywords = functionKeywords(tokens);
   let nextFunctionBody = 0;
   const wordText = (token) => (token !== undefined && token.type === 'word' ? staticWordText(token) : null);
   const newline = (token) => token !== undefined && token.type === 'operator' && token.operator === 'newline';
@@ -1084,7 +1111,7 @@ function collectFunctionBodyWords(tokens, functionBraces) {
   function functionBrace(index) {
     const name = wordText(tokens[index]);
     let cursor = -1;
-    if (name === 'function') {
+    if (keywords.has(index)) {
       cursor = index + 1;
       while (newline(tokens[cursor])) cursor += 1;
       if (wordText(tokens[cursor]) === null) return -1;
@@ -1092,7 +1119,7 @@ function collectFunctionBodyWords(tokens, functionBraces) {
       if (tokens[cursor]?.operator === '(' && tokens[cursor + 1]?.operator === ')') cursor += 2;
     } else if (
       name !== null &&
-      /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) &&
+      FUNCTION_NAME_RE.test(name) &&
       tokens[index + 1]?.operator === '(' &&
       tokens[index + 2]?.operator === ')'
     ) {
@@ -2345,9 +2372,9 @@ function printfOutputKind([first, second]) {
   const format = first === '--' ? second : first;
   if (typeof format !== 'string' || first.startsWith('-v')) return 'arguments';
   const conversions = format.replaceAll('%%', '').match(/%[-+ 0-9.#]*./gs) ?? [];
-  if (conversions.every((text) => /[diouxX]$/.test(text))) return 'plain';
+  if (conversions.every((text) => /[diouxXeEfFgGaA]$/.test(text))) return 'plain';
   // Quotes in the format would end the ones that %q writes.
-  return conversions.every((text) => /[diouxXq]$/.test(text)) && !/["'`]/.test(format) ? 'quoted' : 'arguments';
+  return conversions.every((text) => /[diouxXeEfFgGaAq]$/.test(text)) && !/["'`]/.test(format) ? 'quoted' : 'arguments';
 }
 
 /**
@@ -3434,7 +3461,7 @@ function positionalUses(words, state, context) {
 /** The names a script given to a shell starts with: its own arguments and the variables set in front of the shell. */
 function nestedShellState(words, codeIndex, shellIndex, state, context) {
   const nested = new TaintState(state);
-  for (const name of POSITIONAL_NAMES) nested.delete(name);
+  for (const name of [...POSITIONAL_NAMES, '_']) nested.delete(name);
   for (const [name, provenance] of positionalUses(words.slice(codeIndex + 2), state, context)) nested.set(name, provenance);
   for (const word of words.slice(0, shellIndex)) {
     propagateAssignment(word, nested, state, true, true, context, (name) => nested.delete(name), () => {});
@@ -4100,7 +4127,13 @@ function analyzeArithmetic(tokens, state, events, context) {
       continue;
     }
     for (const part of token.parts) {
-      if (part.kind === 'substitution') analyzeSubstitution(part, state, events, context);
+      if (part.kind === 'substitution') {
+        const before = events.length;
+        analyzeSubstitution(part, state, events, context);
+        // A command such as echo copies the text as it is. Most others print a number.
+        const { found } = part.arithmetic === true ? { found: null } : outputTaint(part, state, context, 0);
+        if (useRank(found) === 3 && found.derived !== true && found.part.digits !== true && !events.slice(before).some((event) => event.start === found.part.start)) addEvent(events, found.part, found.provenance, 'test-expansion');
+      }
       if (part.name !== undefined) use(part);
       put(part.kind === 'literal' && part.name === undefined ? part.text : '$', part.start);
     }
@@ -4266,6 +4299,17 @@ function bareExecCommand(words, classification) {
   return text === 'exec' && index + 1 === words.length;
 }
 
+/**
+ * True for a command that leaves its last word in $_, or nothing when it only
+ * assigns. A test, a loop header and a function definition keep the old text.
+ */
+function setsLastWord(command, words) {
+  const { prefixEnd, assignmentOnly, candidates } = command.classification;
+  if (words.length <= prefixEnd || (!assignmentOnly && candidates.length === 0)) return false;
+  if (words[prefixEnd].testRegion === true || words[prefixEnd].arithmetic === true || unquotedStaticWordText(words[prefixEnd]) === 'function') return false;
+  return !(command.operatorsBehind[0] === '(' && command.operatorsBehind[1] === ')');
+}
+
 function noteTaintAdditionForCommand(command, name) {
   for (let frame = command.groupFrame ?? null; frame !== null && frame !== undefined; frame = frame.parentGroup ?? null) {
     frame.clears.delete(name);
@@ -4371,7 +4415,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
       ownPositionals = functionPositionals.get(key);
     }
     const visible = command.inFunctionBody
-      ? { get: (name) => (POSITIONAL_RE.test(name) ? ownPositionals.get(name) : state.get(name)), getFile: (name) => state.getFile(name) }
+      ? { get: (name) => (OWN_IN_FUNCTION_RE.test(name) ? ownPositionals.get(name) : state.get(name)), getFile: (name) => state.getFile(name) }
       : state;
     const preCommandState = new PreCommandState(visible);
     const keep = (name) => preCommandState.keep(name);
@@ -4410,7 +4454,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
     // A builtin gives a name a value, or takes it away. A subshell keeps that to itself.
     const store = (name, provenance) => {
       if (command.ownShell) return;
-      if (ownPositionals !== null && POSITIONAL_RE.test(name)) {
+      if (ownPositionals !== null && OWN_IN_FUNCTION_RE.test(name)) {
         keep(name);
         if (provenance === undefined) ownPositionals.delete(name);
         else ownPositionals.set(name, provenance);
@@ -4431,7 +4475,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
     };
     // The text that a name already has stays when this may not replace it.
     const addTaint = (name, provenance, replaces) => {
-      const current = ownPositionals !== null && POSITIONAL_RE.test(name) ? ownPositionals.get(name) : state.get(name);
+      const current = ownPositionals !== null && OWN_IN_FUNCTION_RE.test(name) ? ownPositionals.get(name) : state.get(name);
       if (current !== undefined && (provenance.weak || (!replaces && current.weak !== true))) return;
       store(name, { ...provenance, stored: current === undefined || current.stored === true });
     };
@@ -4840,6 +4884,14 @@ function analyzeTokens(tokens, state, events, outerContext) {
       for (const [name, provenance] of uses) store(name, /[1-9]/.test(name) ? (moves ? provenance : undefined) : name === '0' ? provenance : left);
     }
 
+    if (context.readsLastWord && setsLastWord(command, words)) {
+      const last = classification.assignmentOnly || words.at(-1).arrayAssignment === true ? null : words.at(-1);
+      const use = last === null ? null : assignmentTaint(last, preCommandState, context).use;
+      if (use !== null) store('_', { ...copyProvenance('_', last, use, use.level === 'weak'), number: isNumberWord(last, preCommandState), stored: true });
+      // Behind || the command may not have run.
+      else if (context.taintClearingEnabled !== false && commands[current - 1]?.operatorsBehind.includes('||') !== true) store('_', undefined);
+    }
+
     applyGroupBuffers(command, state);
 
     for (const item of command) {
@@ -4904,6 +4956,8 @@ function analyzeShellText(text, initialState, events, options) {
     script: text,
     bashArrays: options.bashArrays,
     doubleBrackets,
+    // Only bash, zsh and ksh set $_.
+    readsLastWord: doubleBrackets && LAST_WORD_RE.test(text),
   });
   return { tokens, heredocs, diagnostics };
 }

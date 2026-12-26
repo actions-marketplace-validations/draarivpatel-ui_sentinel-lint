@@ -707,6 +707,130 @@ test('actions/expression-dataflow reports attacker text in arithmetic', async (t
   ]);
 });
 
+test('actions/expression-dataflow tells a command substitution with arithmetic in it from arithmetic', async (t) => {
+  await accepts(t, [
+    'x=$(echo "$T" $((1+1)))\necho "$x"',
+    'x=$(echo "$T" | wc -c; echo "$((1+1))")\necho "$x"',
+    'x=$((echo "$(echo "$T")"; echo $((1+1))); (echo two))\necho "$x"',
+  ]);
+  await reports(t, [
+    'x=$((echo "$T" $((1+1))); (echo two))\neval "$x"',
+    'x=$((echo "$(tar $T)"); (echo $((1+1))))',
+    'x=$(( $T + $((1+1)) ))',
+  ]);
+  const { events } = analyzeShellTaint('x=$(eval "$T"; echo $((1+1)))', [{ name: 'T', sourceEnv: 'T' }]);
+  assert.deepEqual(events.map((event) => event.kind), ['dangerous-consumer']);
+});
+
+test('actions/expression-dataflow reports text that a command copies into arithmetic', async (t) => {
+  await reports(t, [
+    'x=$((echo "$(printf %s "$T")"))',
+    'x="$((echo "`printf %s "$T"`"))"',
+    'x=$(( $(echo "$T") + 1 ))',
+    'x=$(( $(echo $T) + 1 ))',
+    'x=$(( $(echo "$T" | cat) + 1 ))',
+    '(( $(cat <<< "$T") > 3 ))',
+  ]);
+  await accepts(t, [
+    'x=$(( $(echo "$T" | wc -c) + 1 ))',
+    'x=$(( $(echo "$T" | grep -oE "^[0-9]+") + 1 ))',
+    'x=$(( $(printf %d "$T") + 1 ))',
+    'x=$(( $(printf "%.0f" "$T") + 1 ))',
+    'x=$(printf %.0f "$T")\ny=$(( x + 1 ))',
+    'x=$(( $(date -d "$T" +%s) - 60 ))',
+    'x=$(( $(gh pr view "$T" --json number --jq .number) + 1 ))',
+    'x=$(( $(echo "${#T}") + 1 ))',
+    'x=$(( $(echo "${T//[!0-9]/}") + 1 ))',
+    'x=$(( $(echo "${T//[^[:digit:]]/}") + 1 ))',
+    'x=$((echo "$(printf %s "$T")") )',
+  ]);
+});
+
+test('actions/expression-dataflow follows the last word of a command into $_', async (t) => {
+  await reports(t, [
+    ': "$T"; eval "$_"',
+    ': a "$T"\ntar $_',
+    'mkdir -p "$T" && cd $_',
+    ': "$T"; x=$_\neval "$x"',
+    ': "$T"; x=$(echo "$_")\ntar ${x}',
+    ': "$T"; [[ -n a ]]; tar ${_}',
+    ': "$T"; if [[ -n a ]]; then tar $_; fi',
+    ': "$T"; : a | cat; tar $_',
+    ': "$T"; (: a); tar $_',
+    ': "$T"; f() { : a; }\ntar $_',
+    ': "$T" || : a; tar $_',
+    // Bash 5.2 keeps the whole x=... of a declaration.
+    'export x="$T"; tar $_',
+    'declare x="$T"\neval "$_"',
+    'f() { local x="$T"; tar $_; }\nf',
+    'f() { : a "$1"; }\nf "$T"\ntar $_',
+    'f() { set -- "$T"; : "$1"; tar $_; }\nf',
+  ]);
+  await accepts(t, [
+    'mkdir -p "$T" && cd "$_"',
+    ': "$T"; : a; eval "$_"',
+    ': "$T" a; tar $_',
+    ': "$T"; y=1; tar $_',
+    'x="$T"; tar $_',
+    ': "$T"; export y=1; tar $_',
+    'export x="$T" y; tar $_',
+    'declare -a x=("$T"); tar $_',
+    'export x="$T"; cd "$_"',
+    ': "$T"; true; tar $_',
+    ': "$T" | cat; tar $_',
+    '(: "$T"); tar $_',
+    '(: "$T"; : b); tar $_',
+    'x=$(: "$T"); tar $_',
+    'f() { : "$T"; }\nf a; tar $_',
+    ': "$T"; bash -c \'tar $_\'',
+    'x=$(echo "$T" | wc -c); : "$x"; tar $_',
+    'read -r x _ <<< "$T"\n: a; tar $_',
+    ': "$T"; for i in a b; do : "$i"; tar $_; done',
+  ]);
+  // dash does not set $_.
+  await accepts(t, [': "$T"; tar $_'], { shell: 'dash {0}' });
+});
+
+test('actions/expression-dataflow reads the body of a function with any name that Bash takes', async (t) => {
+  for (const name of ['my_f', 'my-f', 'ns::f', 'a.b-c', 'a:b', '1x', 'a+b', 'a/b']) {
+    await reports(t, [
+      `x="$T"\n${name}() { x=a; }\neval "$x"`,
+      `x="$T"\n${name} ()\n{\n  x=a\n}\neval "$x"`,
+      `x="$T"\nfunction ${name} { x=a; }\neval "$x"`,
+      `${name}() { bash; }\necho "$T" | ${name}`,
+    ]);
+    await accepts(t, [
+      `${name}() { tar $1; }\nset -- "$T"\n${name} a`,
+      `${name}() { cat; }\necho "$T" | ${name}`,
+      `x="$T"\n${name}() { :; }\nx=a\ntar $x`,
+    ]);
+  }
+  // An empty array and a group behind it are no function.
+  await accepts(t, ['x="$T"\ny=()\n{ x=a; }\ntar $x']);
+});
+
+test('actions/expression-dataflow reads function as a keyword only where a command starts', async (t) => {
+  await accepts(t, [
+    'x="$T"\necho function main {\nx=a\ntar $x',
+    'x="$T"\necho a function main { b\nx=a\ntar $x',
+    'x="$T"\n"function" main {\nx=a\ntar $x',
+    'x="$T"\necho a > function main {\nx=a\ntar $x',
+    'x="$T"\nfiles=(function main {)\nx=a\ntar $x',
+    'echo function cat\nx=$(echo "$T" | wc -c)\ntar $x',
+    'echo function wc\nx=$(echo "$T" | wc -c)\ntar $x',
+  ]);
+  await reports(t, [
+    'x="$T"\nfunction main {\nx=a\n}\neval "$x"',
+    'x="$T"\nif true; then function main { x=a; }; fi\neval "$x"',
+    'x="$T"\ntrue && function main { x=a; }\neval "$x"',
+    'x="$T"\n{ function main { x=a; }; }\neval "$x"',
+    'x="$T"\ncase a in a) function main { x=a; };; esac\neval "$x"',
+    'x="$T"\nf() { function main { x=a; }; }\neval "$x"',
+    'function wc { cat; }\nx=$(echo "$T" | wc -c)\ntar $x',
+    'if true; then function wc { cat; }; fi\nx=$(echo "$T" | wc -c)\ntar $x',
+  ]);
+});
+
 const NUMBER = '[[ $T =~ ^[0-9]+$ ]]';
 const USE = '[[ $(( $T )) -eq 1 ]]';
 
