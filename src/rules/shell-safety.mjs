@@ -121,7 +121,14 @@ function isPlainCommand(words, piped, state, depth) {
   if (args.some((word) => !word.substitution && (NAMES_A_SHELL.test(word.text) || (word.text.includes('|') && DOWNLOADER.test(word.text))))) return false;
   if (name === 'command' && args.length === 2 && args[0].text === '-v') return true;
   if (RUNNERS.has(name)) return false;
-  if (FILTERS.has(name)) return true;
+  if (FILTERS.has(name)) {
+    // Written as a path it can be a downloaded file with the name of a known tool.
+    if (program.text.includes('/')) {
+      state.started.push(name);
+      state.runsPath = true;
+    }
+    return true;
+  }
   if (piped) return false;
   const repeatable = INERT.has(program.text) || (PACKAGE_MANAGERS.has(program.text) && !args.some((word) => OWN_INPUT.test(word.text)));
   if (repeatable) state.repeatable.set(name, (state.repeatable.get(name) ?? 0) + 1);
@@ -213,7 +220,7 @@ function isPlainScript(text, state, depth) {
 
 /** True when the whole command is understood and no shell gets a download. */
 function isPlain(text) {
-  const state = { names: new Map(), started: [], repeatable: new Map(), runsFile: false, substitution: false };
+  const state = { names: new Map(), started: [], repeatable: new Map(), runsFile: false, runsPath: false, substitution: false };
   // A file that is named twice can be a download that is started afterwards.
   if (!isPlainScript(text, state, 0) || state.started.some((name) => state.names.get(name) !== 1)) return false;
   // Such a command may repeat, but a download saved under its name is still noticed.
@@ -221,7 +228,10 @@ function isPlain(text) {
   // Wget picks the name of the file itself, and so does curl -O. What a
   // substitution prints can also hold options, so once one was accepted as an
   // address, running a file or a path can be running that download.
-  return !(state.runsFile && (state.names.has('wget') || state.substitution));
+  // A known tool written as a path is only a worry with a substitution: the
+  // printed text can hold options that save the download under that path,
+  // while `curl x.test | /usr/bin/tar xz` stays plain.
+  return !(state.runsFile && (state.names.has('wget') || state.substitution)) && !(state.runsPath && state.substitution);
 }
 
 /**
