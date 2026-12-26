@@ -2721,9 +2721,10 @@ function arrayModelAfterAssignment(word, state, scanState, context, assignment, 
   }
 
   if (assignment.subscript !== null) {
-    // Writing one element is a mutation of the array, not a fresh exact
-    // shape. The scalar taint of the name decides what later expansions mean.
-    return unknownArrayModel(forceUnknown === 'associative');
+    // Other elements may still hold words split by an earlier assignment.
+    const model = unknownArrayModel(forceUnknown === 'associative');
+    if (!model.associative) model.split = state.getArray(assignment.name)?.split;
+    return model;
   }
 
   return null;

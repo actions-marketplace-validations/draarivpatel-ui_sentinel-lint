@@ -169,6 +169,12 @@ test('actions/expression-dataflow follows the split element rather than a quoted
   assert.deepEqual(events.map((event) => event.sourceEnv), ['B']);
 });
 
+test('actions/expression-dataflow keeps the array source when only one element changes', () => {
+  const script = 'files=($T); files[0]="$U"; tar "${files[@]}"';
+  const { events } = analyzeShellTaint(script, ['T', 'U'].map((name) => ({ name, sourceEnv: name })));
+  assert.deepEqual(events.map((event) => event.sourceEnv), ['T']);
+});
+
 test('actions/expression-dataflow keeps one report for an already unsafe array use', () => {
   for (const [use, kind] of [
     ['"${files[@]}"', 'command-word'],
