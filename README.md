@@ -71,7 +71,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: draarivpatel-ui/sentinel-lint@v0.12.2
+      - uses: draarivpatel-ui/sentinel-lint@v0.13.0
         with:
           fail-on: high
 ```
@@ -100,7 +100,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
 | Source hygiene | 15 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification, Python `shell=True` |
 | Supply chain | 6 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url`, `trusted-host` or a plain `http://` index |
-| Terraform | 6 | S3 buckets with a public ACL or without public ACL blocking, EBS volumes and RDS databases without encryption |
+| Terraform | 6 | S3 buckets with a public ACL or without public ACL blocking, EBS volumes and RDS databases without encryption, public RDS databases, security groups open to the whole internet, KMS keys that never rotate |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>

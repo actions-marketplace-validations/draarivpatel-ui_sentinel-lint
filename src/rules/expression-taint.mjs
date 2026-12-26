@@ -3134,6 +3134,8 @@ function reportExactArrayCommand(part, arrayProvenance, model, events) {
   const shellOperand = candidate.commandName !== null && POSIX_SHELLS.has(candidate.baseName)
     ? shellCodeOperand(arrayWords, candidate.effectiveIndex)
     : -1;
+  const codeOperands = candidate.commandName === null ? [] : inlineCodeOperands(arrayWords, candidate.effectiveIndex, candidate.baseName);
+  const optionIndexes = optionOperands(arrayWords, candidate.effectiveIndex, codeOperands, candidate.baseName);
   const trapped = candidate.commandName === 'trap' ? trapOperand(arrayWords, candidate.effectiveIndex) : -1;
   const runsOperands = candidate.commandName === 'eval' || candidate.commandName === 'source' || candidate.commandName === '.';
   const reported = new Set();
@@ -3147,6 +3149,9 @@ function reportExactArrayCommand(part, arrayProvenance, model, events) {
     } else if (index === shellOperand) {
       kind = 'dangerous-consumer';
       consumer = candidate.commandName;
+    } else if ((codeOperands.includes(index) || optionIndexes.includes(index)) && element.use.level !== 'weak' && element.use.provenance?.number !== true) {
+      kind = codeOperands.includes(index) ? 'interpreter-code' : 'interpreter-option';
+      consumer = candidate.baseName;
     } else if (index === trapped && index !== -1) {
       kind = 'dangerous-consumer';
       consumer = 'trap';
@@ -3175,6 +3180,135 @@ function shellCodeOperand(words, commandIndex) {
     return -1;
   }
   return -1;
+}
+
+/**
+ * How programs other than shells take code on the command line. `code` matches
+ * an option whose value is code. With `cluster`, that is the last letter of a
+ * group such as `-lane`, and the value can follow in the same word. `value`
+ * matches an option that takes the next word, and `last` one that ends the options.
+ * No pattern may repeat a group that repeats itself: a long word would then hang the scan.
+ */
+const INLINE_CODE = [
+  { names: /^(?:python|pypy)[\d.]*$/, code: /^-[bBdEhiIOPqRsSuvVx]*c/, cluster: true, value: /^(?:-[bBdEhiIOPqRsSuvVx]*[WX]|--check-hash-based-pycs)$/, last: /^-[bBdEhiIOPqRsSuvVx]*[cm]/ },
+  { names: /^perl[\d.]*$/, code: /^-[acfgnpsStTuUwWX0-7l]*[eE]/, cluster: true, value: /^-I$/ },
+  { names: /^ruby[\d.]*$/, code: /^-[alnpsSvwWU0-7]*e/, cluster: true, value: /^(?:-[ICErX]|--(?:encoding|external-encoding|internal-encoding))$/ },
+  { names: /^(?:node|nodejs|bun)$/, code: /^(?:-e|-p|-pe|--eval|--print)$/, value: /^(?:-[rC]|--(?:require|import|loader|experimental-loader|conditions|env-file|input-type|preload|cwd|config))$/ },
+  { names: /^php[\d.]*$/, code: /^-[nqC]*[rBRE]/, cluster: true, value: /^-[cdz]$/, last: /^-[fFS]/ },
+  { names: /^rscript$/, code: /^-e$/ },
+  { names: /^lua[\d.]*$/, code: /^-e/, cluster: true, value: /^-l$/ },
+  { names: /^osascript$/, code: /^-e/, cluster: true, value: /^-[ls]$/ },
+];
+const AWK_RE = /^(?:[gmn]?awk)$/;
+
+/** The text a word surely starts with. */
+function staticPrefix(word) {
+  const end = word.parts.findIndex((part) => part.kind !== 'literal');
+  return end === -1 ? renderedWord(word) : renderedWord({ ...word, parts: word.parts.slice(0, end) });
+}
+
+/** The words that a program other than a shell runs as code, as in `python3 -c "$X"`. */
+function inlineCodeOperands(words, commandIndex, baseName) {
+  const found = [];
+  if (AWK_RE.test(baseName)) {
+    // The first operand is the program, unless an option names one.
+    let named = false;
+    for (let index = commandIndex + 1; index < words.length; index += 1) {
+      const text = staticPrefix(words[index]);
+      const whole = staticWordText(words[index]) !== null;
+      if (text === '--' && whole) {
+        if (!named && index + 1 < words.length) found.push(index + 1);
+        break;
+      }
+      if (/^(?:-e|--source$|--source=)/.test(text)) {
+        named = true;
+        if (/^(?:-e|--source)$/.test(text) && whole) index += 1;
+        if (index < words.length) found.push(index);
+      } else if (/^(?:-[fE]|--(?:file|exec)(?:=|$))/.test(text)) {
+        named = true;
+        if (/^(?:-[fE]|--(?:file|exec))$/.test(text) && whole) index += 1;
+      } else if (/^(?:-[Fvi]|--(?:field-separator|assign|include))$/.test(text) && whole) {
+        index += 1;
+      } else if (!text.startsWith('-')) {
+        if (!named) found.push(index);
+        break;
+      }
+    }
+    return found;
+  }
+  const form = INLINE_CODE.find(({ names }) => names.test(baseName));
+  if (form === undefined && baseName !== 'deno') return found;
+  let start = commandIndex + 1;
+  if (baseName === 'deno') {
+    if (staticWordText(words[start]) !== 'eval') return found;
+    for (start += 1; start < words.length; start += 1) {
+      if (!staticPrefix(words[start]).startsWith('-')) return [start];
+    }
+    return found;
+  }
+  for (let index = start; index < words.length; index += 1) {
+    const text = staticPrefix(words[index]);
+    const whole = staticWordText(words[index]) !== null;
+    const match = form.code.exec(text);
+    if (match !== null) {
+      if (form.cluster !== true || (whole && match[0] === text)) index += 1;
+      if (index < words.length) found.push(index);
+    } else if (/^--(?:eval|print)=/.test(text)) {
+      found.push(index);
+    } else if (whole && form.value?.test(text)) {
+      index += 1;
+      continue;
+    } else if (!text.startsWith('-') || (text === '-' && whole)) {
+      // An unquoted variable can hold options. Any other word is a script, and
+      // the words behind a script are its arguments.
+      const [part] = words[index].parts;
+      if (words[index].parts.length === 1 && part.kind === 'var' && part.quoted === 'unquoted') continue;
+      break;
+    }
+    if (text === '--' || form.last?.test(text)) break;
+  }
+  return found;
+}
+
+/**
+ * The words behind inline code that the program does not take as plain data. As
+ * in `node -e 'code' "$X"`, where a text such as `--eval=...` runs, programs go on
+ * reading options there. A `--` or any fixed word in front ends the options.
+ * lua runs its first operand as a script, also behind `--`. perl opens its
+ * operands with `-n`, `-p`, `-a`, `-F` and `<>`, and a name that ends in `|` is a command.
+ * Rscript reads a later `-e`, which takes the word behind it as code.
+ */
+const READS_OPTIONS_BEHIND_CODE_RE = /^(?:(?:perl|ruby|php|lua)[\d.]*|node|nodejs|bun|osascript|rscript)$/;
+const PERL_READS_FILES_RE = /^-[acfgnpsStTuUwWX0-7l]*[npaF]/;
+const PERL_DIAMOND_RE = /(?:^|[^<])<(?:ARGV)?>/;
+
+function optionOperands(words, commandIndex, codeOperands, baseName, context = {}) {
+  const found = [];
+  if (codeOperands.length === 0 || !READS_OPTIONS_BEHIND_CODE_RE.test(baseName)) return found;
+  const last = codeOperands.at(-1);
+  if (baseName.startsWith('perl') && (
+    words.slice(commandIndex + 1, last + 1).some((word) => PERL_READS_FILES_RE.test(staticPrefix(word))) ||
+    codeOperands.some((index) => PERL_DIAMOND_RE.test(renderedWord(words[index])))
+  )) {
+    for (let index = last + 1; index < words.length; index += 1) if (staticWordText(words[index]) === null) found.push(index);
+    return found;
+  }
+  const { value } = INLINE_CODE.find(({ names }) => names.test(baseName));
+  const startsUnknown = (word) => word !== undefined && word.parts.length > 0 && word.parts[0].kind !== 'literal';
+  for (let index = last + 1; index < words.length; index += 1) {
+    const whole = expandedStaticWordText(words[index], context);
+    // An unquoted empty variable is no word at all.
+    if (whole === '' && words[index].parts.length > 0 && words[index].parts.every((part) => part.kind !== 'literal' && part.quoted === 'unquoted')) continue;
+    if (whole === '--') {
+      if (baseName.startsWith('lua') && startsUnknown(words[index + 1])) found.push(index + 1);
+      break;
+    }
+    if (whole === null && startsUnknown(words[index])) found.push(index);
+    else if (whole !== null && value?.test(whole)) index += 1;
+    else if (whole === '-' || !(whole ?? staticPrefix(words[index])).startsWith('-')) break;
+  }
+  // One value alone can only be an option without code.
+  return baseName === 'rscript' && found.length < 2 ? [] : found;
 }
 
 /** The words that `set` makes the arguments of the script, or null when it only sets options. */
@@ -3790,9 +3924,9 @@ function streamedUse(tokens, start, end, state, context) {
 }
 
 /** Report attacker text in the output of commands that a shell runs. */
-function reportOutput(source, state, events, context, consumer) {
+function reportOutput(source, state, events, context, consumer, kind = 'shell-input') {
   const { found } = outputTaint(source, state, context, 0);
-  if (useRank(found) === 3) addEvent(events, found.part, found.provenance, 'shell-input', consumer);
+  if (useRank(found) === 3) addEvent(events, found.part, found.provenance, kind, consumer);
 }
 
 function analyzeArraySubscript(subscript, start, state, events, context, associative = false) {
@@ -4135,7 +4269,18 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const candidates = classification.candidates;
     const commandWordIndexes = new Set(candidates.map((candidate) => candidate.effectiveIndex));
     const operandConsumers = new Map();
+    const codeConsumers = new Map();
+    const optionConsumers = new Map();
     for (const candidate of candidates) {
+      if (candidate.commandName !== null) {
+        const operands = inlineCodeOperands(words, candidate.effectiveIndex, candidate.baseName);
+        for (const operand of operands) {
+          if (!codeConsumers.has(operand)) codeConsumers.set(operand, candidate.baseName);
+        }
+        for (const operand of optionOperands(words, candidate.effectiveIndex, operands, candidate.baseName, context)) {
+          if (!codeConsumers.has(operand)) optionConsumers.set(operand, candidate.baseName);
+        }
+      }
       if (candidate.commandName === null || !POSIX_SHELLS.has(candidate.baseName)) continue;
       const operand = shellCodeOperand(words, candidate.effectiveIndex);
       if (operand !== -1 && !operandConsumers.has(operand)) operandConsumers.set(operand, candidate);
@@ -4364,13 +4509,17 @@ function analyzeTokens(tokens, state, events, outerContext) {
         (candidate.commandName === 'eval' || candidate.commandName === 'source' || candidate.commandName === '.')
       ));
       const consumer = dangerousEval?.commandName ?? operandConsumers.get(wordIndex)?.commandName ?? (wordIndex === trapped ? 'trap' : undefined);
+      const interpreter = codeConsumers.get(wordIndex);
+      const optionReader = optionConsumers.get(wordIndex);
 
       for (const written of word.parts) {
         // Text from a here-document in a substitution is used like a variable.
         const use = written.kind === 'substitution' && !assignmentContext ? printedHeredocUse(written, preCommandState, context) : null;
         const part = use === null ? written : { ...written, kind: 'var', name: use.part.name };
-        if (part.kind === 'substitution' && part.arithmetic !== true && consumer !== undefined && !assignmentContext) {
-          reportOutput(part, preCommandState, events, context, consumer);
+        if (part.kind === 'substitution' && part.arithmetic !== true && (consumer ?? interpreter) !== undefined && !assignmentContext) {
+          reportOutput(part, preCommandState, events, context, consumer ?? interpreter);
+        } else if (part.kind === 'substitution' && part.arithmetic !== true && optionReader !== undefined && (written === word.parts[0] || optionReader.startsWith('perl'))) {
+          reportOutput(part, preCommandState, events, context, optionReader, 'interpreter-option');
         }
         if (part.name === undefined) continue;
         let provenance = use === null ? preCommandState.get(part.name) : use.provenance;
@@ -4416,6 +4565,10 @@ function analyzeTokens(tokens, state, events, outerContext) {
         }
         if (consumer !== undefined) {
           addEvent(events, part, provenance, 'dangerous-consumer', consumer);
+        } else if (interpreter !== undefined && provenance.weak !== true && provenance.number !== true) {
+          addEvent(events, part, provenance, 'interpreter-code', interpreter);
+        } else if (optionReader !== undefined && (written === word.parts[0] || optionReader.startsWith('perl')) && provenance.weak !== true && provenance.number !== true) {
+          addEvent(events, part, provenance, 'interpreter-option', optionReader);
         } else if (commandWordIndexes.has(wordIndex)) {
           addEvent(events, part, provenance, 'command-word');
         } else if (part.quoted === 'unquoted' && provenance.weak !== true && word.casePattern !== true && word.caseSubject !== true) {

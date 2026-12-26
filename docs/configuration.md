@@ -293,7 +293,8 @@ sentinel-lint scan . --changed=main
 ```
 
 Without a value the revision is `HEAD`. The changed set is what differs from
-the revision in the working tree, plus staged and untracked files. A finding in
+the revision in the working tree, plus staged and untracked files. The scan
+reads the files as they are on disk, not the staged version. A finding in
 an unchanged file still counts when one of its related locations is in a
 changed file. The terminal and agent reports say how many findings were left
 out and how many of those concern the whole repository. For example, a missing

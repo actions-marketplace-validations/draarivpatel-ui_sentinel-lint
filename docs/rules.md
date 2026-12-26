@@ -117,6 +117,26 @@ for a shell to run, as in `echo "$NAME" | bash`, `eval "$(echo "$NAME")"` and
 `bash <(echo "$NAME")`. Text quoted with `printf %q` or `@sh` of `jq` is
 accepted there.
 
+Code on the command line of another program is reported in the same way:
+`python3 -c`, `perl -e`, `ruby -e`, `node -e` and `-p`, `bun -e`, `deno eval`,
+`php -r`, `Rscript -e`, `lua -e`, `osascript -e` and the program of `awk`.
+Keep that code fixed and read the value from the environment inside it, as in
+`python3 -c 'import os; print(os.environ["NAME"])'`. An argument behind the code
+is accepted for `python3` and `deno`, and `awk` takes the value with
+`-v name="$NAME"`. Other programs do not take it as plain data:
+
+- `node`, `bun`, `ruby`, `php` and `osascript` go on reading options, so a value
+  that starts with a dash, such as `--eval=...` for `node`, can change what runs.
+  Put `--` in front of it, as in
+  `node -e 'console.log(process.argv[1])' -- "$NAME"`.
+- `perl` does the same, and with `-n`, `-p`, `-a`, `-F` or `<>` it also opens its
+  arguments, where a name that ends in `|` runs as a command. Use `$ENV{NAME}`.
+- `lua` runs its first argument as a script, so use `os.getenv`.
+- `Rscript` reads a later `-e`, so use `Sys.getenv` for more than one value.
+
+A program behind `sudo` or `env` is followed too, but not one that another tool
+starts, such as `uv run python -c`.
+
 The input of a command counts as well. A here-string such as `<<< "$NAME"` and
 text in a pipe are followed into shells, interpreters such as `python3`, `read`,
 loops, functions, files and the script of `bash -c`. A here-string is accepted
@@ -1694,7 +1714,8 @@ Severity: `warning` | CWE: CWE-776 | Applies to: `**/*.py`
 
 Flags calls that read XML with the Python standard library: `parse`,
 `iterparse`, `fromstring`, `fromstringlist`, `XML` and `XMLID` of
-`xml.etree.ElementTree`, `parse` and `parseString` of `xml.dom.minidom`,
+`xml.etree.ElementTree` and `xml.etree.cElementTree`, `parse` and `parseString`
+of `xml.dom.minidom`,
 `xml.dom.pulldom` and `xml.sax`, `xml.sax.make_parser` and
 `xml.parsers.expat.ParserCreate`. These parsers expand entities, so with older
 versions of the expat library a small XML file can use up memory or processor
