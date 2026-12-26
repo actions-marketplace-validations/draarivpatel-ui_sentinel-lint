@@ -154,6 +154,42 @@ test('checks a shared script under each job matrix, including structured axis va
   assert.deepEqual(byRule(result, 'actions/env-file-injection').map((finding) => finding.line), [8]);
 });
 
+test('tracks matrix properties without reporting their fixed siblings', async (t) => {
+  const header = [
+    'on: issue_comment',
+    'jobs:',
+    '  matrix_job:',
+    '    strategy:',
+    '      matrix:',
+    '        target:',
+    '          - {os: linux, ref: "${{ github.head_ref }}", entries: [{name: fixed, note: "${{ github.event.comment.body }}"}, {note: fixed}]}',
+    '          - {os: macos, ref: fixed}',
+    '        include:',
+    '          - extra: {os: linux, ref: "${{ github.head_ref }}"}',
+    '    steps:',
+  ];
+  const expressions = [
+    ['matrix.target.os', false],
+    ['matrix.target.ref', true],
+    ['toJSON(matrix.target)', true],
+    ["join(matrix.target.*, ' ')", true],
+    ['matrix.target[vars.FIELD]', true],
+    ['matrix.target.entries[0].name', false],
+    ['matrix.target.entries[0].note', true],
+    ['matrix.target.entries[1].note', false],
+    ['matrix.extra.os', false],
+    ["matrix.extra['ref']", true],
+  ];
+  const result = await scanTree(t, workflow([
+    ...header,
+    ...expressions.map(([expression]) => '      - run: echo "A=${{ ' + expression + ' }}" >> "$GITHUB_ENV"'),
+  ]));
+  const expected = expressions.flatMap(([, untrusted], index) => untrusted ? [header.length + index + 1] : []);
+  for (const rule of ['actions/script-injection', 'actions/env-file-injection']) {
+    assert.deepEqual(byRule(result, rule).map((finding) => finding.line), expected, rule);
+  }
+});
+
 test('actions/script-injection ignores commented out scripts', async (t) => {
   const result = await scanTree(
     t,

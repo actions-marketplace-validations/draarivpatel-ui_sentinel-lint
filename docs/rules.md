@@ -54,12 +54,13 @@ An input that only chooses between values you named, such as
 `${{ inputs.prod && secrets.LIVE || secrets.TEST }}`, is not reported.
 
 A named matrix key in a job can carry untrusted text when an axis value or
-an entry under `strategy.matrix.include` can print that text. The same key
-in another job is checked with that job's own matrix.
+an entry under `strategy.matrix.include` can print that text. Accessing a
+specific property keeps fixed sibling properties clean. The same key in
+another job is checked with that job's own matrix.
 
-Not covered: `defaults.run.shell`, step outputs, and a whole matrix built by
-an expression. The `script:` input of `actions/github-script` has its own
-rule, below.
+Not covered: `defaults.run.shell`, step outputs, and a whole matrix or
+`include` list built by an expression. The `script:` input of
+`actions/github-script` has its own rule, below.
 
 [`--fix`](configuration.md#fixing-findings) can repair many findings of this rule.
 
