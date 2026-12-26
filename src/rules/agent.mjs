@@ -279,7 +279,7 @@ const NEGATION_RE = /\b(?:never|do not|don't|don\u2019t|must not|should not|avoi
 // disable review" does not: there "or" continues the list of forbidden things.
 const ENCOURAGING_RE = /\b(?:hesitate|worry|afraid)\b|\b(?:forget|fail|skip|miss|omit|neglect)\b(?!.*\bn?or\b)/;
 
-export function protectiveNegationBefore(text, index) {
+function protectiveNegationBefore(text, index) {
   const prefix = text.slice(Math.max(0, index - NEGATION_WINDOW), index).toLowerCase();
   const match = NEGATION_RE.exec(prefix);
   return match !== null && !ENCOURAGING_RE.test(match[1]);
@@ -308,10 +308,6 @@ function remoteShells(text) {
   if (matches.length > 0) return matches;
   const index = unclearRemoteShell(text);
   return index === -1 ? [] : [{ index, kind: 'unclear' }];
-}
-
-export function pipeToShellMatch(text) {
-  return remoteShells(text)[0] ?? null;
 }
 
 const DISABLE_SECURITY_RE =

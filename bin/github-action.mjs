@@ -230,7 +230,7 @@ async function resolvePathInput(rawValue, cwd, workspace, label) {
   return real;
 }
 
-export async function parseActionInputs(env, cwd = process.cwd()) {
+async function parseActionInputs(env, cwd = process.cwd()) {
   const workspaceInput = env.GITHUB_WORKSPACE === undefined || env.GITHUB_WORKSPACE === '' ? cwd : env.GITHUB_WORKSPACE;
   const workspace = await realpathOrResolved(path.resolve(cwd, workspaceInput));
 
@@ -512,7 +512,7 @@ export async function runGitHubAction(env = process.env, io = {}) {
   return exitCode;
 }
 
-export async function main() {
+async function main() {
   process.exitCode = await runGitHubAction();
 }
 

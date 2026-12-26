@@ -8,6 +8,8 @@
  * here-document bodies.
  */
 
+import { compareText } from '../text.mjs';
+
 const VARIABLE_START = /[A-Za-z_]/;
 const VARIABLE_PART = /[A-Za-z0-9_]/;
 const POSIX_SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh']);
@@ -46,10 +48,6 @@ function renderedWord(word) {
     else text += '\u0000';
   }
   return text;
-}
-
-function isLiteralWord(word, value) {
-  return word.parts.every((part) => part.kind === 'literal') && renderedWord(word) === value;
 }
 
 function staticWordText(word) {
@@ -1859,7 +1857,7 @@ function markCasePatterns(tokens) {
           state.patternDepth -= 1;
           tokens[index] = operatorAsCasePatternWord(token);
         } else {
-          tokens[index] = { ...token, operator: ';', casePatternEnd: true };
+          tokens[index] = { ...token, operator: ';' };
           state.mode = 'body';
           atCommandPosition = true;
         }
@@ -1903,7 +1901,7 @@ function markCasePatterns(tokens) {
       if (joined) {
         state.mode = 'pattern-start';
         if (tokens[index + 1]?.operator === '&' && tokens[index + 1].start === token.end) {
-          tokens[index + 1] = { ...tokens[index + 1], operator: ';', caseTerminator: true };
+          tokens[index + 1] = { ...tokens[index + 1], operator: ';' };
         }
       }
     }
@@ -2193,11 +2191,6 @@ class TaintState {
   deleteFile(name) {
     if (this.outer === null) this.ownFiles.delete(name);
     else this.ownFiles.set(name, undefined);
-  }
-
-  deleteArray(name) {
-    if (this.outer === null) this.ownArrays.delete(name);
-    else this.ownArrays.set(name, undefined);
   }
 
   delete(name) {
@@ -2594,9 +2587,9 @@ function assignmentTaint(word, state, context) {
 }
 
 /** One element of a bash array assignment, with the text it is known to hold. */
-function arrayElementModel(word, state, context, splitting) {
+function arrayElementModel(word, state, context) {
   const scan = strongestUse(word.parts, state, context, 0);
-  const countCertain = !splitting || word.parts.every((part) => {
+  const countCertain = word.parts.every((part) => {
     if (part.arraySubscript === '@' || part.arraySubscript === '*') return false;
     if (part.kind === 'literal' && part.name === undefined) return true;
     return part.quoted === 'double';
@@ -2644,7 +2637,7 @@ function staticArrayPiece(text, sourceWord) {
  * `${OTHER[@]}` copies exactly the elements that are known about OTHER.
  */
 function arrayWordPieces(word, state, scanState, context) {
-  const direct = arrayElementModel(word, scanState, context, true);
+  const direct = arrayElementModel(word, scanState, context);
   const part = word.parts.length === 1 ? word.parts[0] : null;
   if (part?.kind === 'var' && (part.arraySubscript === null || part.arraySubscript === undefined)) {
     const fixed = context.fixedValue?.(part.name) ?? null;
@@ -3038,7 +3031,6 @@ function classifyCommand(words) {
     candidates: [],
     identityCertain: true,
     frameOps: [],
-    compoundOwner: false,
     candidateCapHit: false,
   };
   const frameOps = [];
@@ -3099,7 +3091,6 @@ function classifyCommand(words) {
       candidates: [],
       identityCertain: true,
       frameOps,
-      compoundOwner: compoundHeredocOwner(words),
       candidateCapHit: false,
     };
   }
@@ -3112,7 +3103,6 @@ function classifyCommand(words) {
       candidates: [],
       identityCertain: true,
       frameOps,
-      compoundOwner: compoundHeredocOwner(words),
       candidateCapHit: false,
     };
   }
@@ -3184,34 +3174,19 @@ function classifyCommand(words) {
     candidates,
     identityCertain: candidateCapHit !== true && certain === true && candidates.length <= 1,
     frameOps,
-    compoundOwner: compoundHeredocOwner(words),
     candidateCapHit,
   };
 }
 
-function commandResolution(words, classification) {
-  let commandIndex = -1;
-  for (let index = 0; index < words.length; index += 1) {
-    if (assignmentInfo(words[index]) !== null) continue;
-    commandIndex = index;
-    break;
-  }
+function commandResolution(classification) {
   const candidate = classification.candidates[0] ?? null;
   const effectiveIndex = candidate === null ? -1 : candidate.effectiveIndex;
-  const commandWord = effectiveIndex === -1 ? null : words[effectiveIndex];
   const commandText = candidate === null ? null : candidate.commandName;
   return {
-    commandIndex,
     effectiveIndex,
-    commandWord,
     commandName: commandText,
     baseName: commandBaseName(commandText),
-    classification,
   };
-}
-
-function resolveCommand(words) {
-  return commandResolution(words, classifyCommand(words));
 }
 
 /** True when a word is nothing but one `${NAME[@]}` expansion. */
@@ -3576,11 +3551,6 @@ function readTargetInfo(words, commandIndex, resolveWord) {
   return { names: all, arrayNames: [...new Set(arrayNames)], unknown, fd, fdUnknown };
 }
 
-/** Backwards-compatible name list for callers that only need fixed targets. */
-function readTargetNames(words, commandIndex) {
-  return readTargetInfo(words, commandIndex, staticWordText).names;
-}
-
 const MAPFILE_OPTIONS_WITH_ARGUMENTS = new Set(['-d', '-n', '-O', '-s', '-u', '-C', '-c']);
 
 /** The array and input descriptor of `mapfile` or `readarray`, with dynamic parts marked unknown. */
@@ -3616,11 +3586,6 @@ function mapfileTargetInfo(words, commandIndex, resolveWord) {
     break;
   }
   return { target: target ?? 'MAPFILE', unknown, fd, fdUnknown };
-}
-
-/** The array that fixed operands of `mapfile` or `readarray` receive. */
-function mapfileTargetName(words, commandIndex) {
-  return mapfileTargetInfo(words, commandIndex, staticWordText).target;
 }
 
 const INPUT_FILES = new Set(['/dev/stdin', '/dev/fd/0', '/proc/self/fd/0']);
@@ -4255,8 +4220,9 @@ function associativeArrayDeclaration(words, candidates, wordIndex) {
   });
 }
 
-function unsetVariableNames(words, commandIndex) {
-  const names = [];
+/** The fixed operands of `unset`. With an option other than -v, it does not remove variables. */
+function unsetOperands(words, commandIndex) {
+  const operands = [];
   let options = true;
   for (let index = commandIndex + 1; index < words.length; index += 1) {
     const text = staticWordText(words[index]);
@@ -4269,26 +4235,19 @@ function unsetVariableNames(words, commandIndex) {
       return [];
     }
     options = false;
-    if (text !== null && /^[A-Za-z_][A-Za-z0-9_]*$/.test(text)) names.push(text);
+    if (text !== null) operands.push(text);
   }
-  return names;
+  return operands;
+}
+
+function unsetVariableNames(words, commandIndex) {
+  return unsetOperands(words, commandIndex).filter((text) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(text));
 }
 
 function unsetArrayElementNames(words, commandIndex) {
   const names = [];
-  let options = true;
-  for (let index = commandIndex + 1; index < words.length; index += 1) {
-    const text = staticWordText(words[index]);
-    if (options && text === '--') {
-      options = false;
-      continue;
-    }
-    if (options && text !== null && text.startsWith('-')) {
-      if (text === '-v') continue;
-      return [];
-    }
-    options = false;
-    const match = text === null ? null : /^([A-Za-z_][A-Za-z0-9_]*)\[([^\]]+)\]$/.exec(text);
+  for (const text of unsetOperands(words, commandIndex)) {
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)\[([^\]]+)\]$/.exec(text);
     if (match !== null) names.push({ name: match[1], subscript: match[2] });
   }
   return names;
@@ -4377,7 +4336,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const words = command.filter((item) => item.type === 'word').map((item) => item.word);
     const wordIndexes = new Map(words.map((word, index) => [word, index]));
     const classification = command.classification ?? classifyCommand(words);
-    const resolved = commandResolution(words, classification);
+    const resolved = commandResolution(classification);
     const isDoubleBracketTest = words.some((word) => word.testRegion === true && unquotedStaticWordText(word) === '[[');
     const testRoles = isDoubleBracketTest ? testCommandRoles(words) : null;
     const shTestRoles = !isDoubleBracketTest && resolved.baseName === '[[' ? testCommandRoles(words) : null;
@@ -4990,10 +4949,6 @@ export function analyzeShellTaint(script, initialTaint, { shell = 'bash' } = {})
   }
   events.sort((left, right) => left.start - right.start || left.end - right.end || compareText(left.sourceEnv, right.sourceEnv));
   return { events, tokens: analyzed.tokens, heredocs: analyzed.heredocs, diagnostics };
-}
-
-function compareText(left, right) {
-  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 export const internals = Object.freeze({

@@ -11,8 +11,9 @@
 import { promises as fs } from 'node:fs';
 import { fingerprintFor } from './reporters/sarif.mjs';
 import { RULE_ID_PATTERN } from './rule-api.mjs';
+import { compareText as compareStrings } from './text.mjs';
 
-export const BASELINE_VERSION = 1;
+const BASELINE_VERSION = 1;
 // Far above any real baseline: 100,000 entries take about 20 MB.
 export const MAX_BASELINE_BYTES = 50 * 1024 * 1024;
 
@@ -27,10 +28,6 @@ export class BaselineError extends Error {
     super(message);
     this.name = 'BaselineError';
   }
-}
-
-function compareStrings(left, right) {
-  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 function compareEntries(left, right) {
