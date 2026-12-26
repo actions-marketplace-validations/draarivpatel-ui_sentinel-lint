@@ -820,7 +820,7 @@ function fdInputUseForCommand(command, context) {
 }
 
 /** Attach the input behind `done`, `}`, `fi`, `esac` or `)` to the frame that the commands inside share, and note where its output goes. */
-function attachFrameInputs(commands) {
+function attachFrameRedirections(commands) {
   for (const command of commands) {
     if (command.frame !== null && command.classification.frameOps.some(({ op }) => op === 'close')) command.frame.outputStays = command.pipesToNext !== true && writesPlainly(command);
     const inputs = [];
@@ -828,12 +828,15 @@ function attachFrameInputs(commands) {
       const redirection = inputRedirection(command, index, item);
       if (redirection !== null) inputs.push(redirection);
     }
-    if (inputs.length === 0 && command.readsFrom === -1) continue;
     const closes = command.classification.frameOps.some((operation) => operation.op === 'close');
     const frame = command.closedSubshell ?? (closes ? command.frame : null);
     if (frame === null || frame === undefined) continue;
     if (inputs.length > 0) frame.inputs = [...(frame.inputs ?? []), ...inputs];
     if (command.readsFrom !== -1) frame.readsFrom = command.readsFrom;
+    const stdoutFile = stdoutFileTarget(command);
+    if (stdoutFile !== undefined || command.pipesToNext === true) {
+      frame.outputFiles = new Set(stdoutFile == null ? [] : [stdoutFile.text]);
+    }
   }
 }
 
@@ -3516,13 +3519,13 @@ function sedProgramActs(texts) {
 }
 
 const PSQL_SHORT_OPTIONS_WITH_VALUE = /^[A-Za-z]*?([cdfhLoPpUv])(.*)$/;
-const MAKE_SHORT_FILE_OPTION = /^[A-Za-z]*?(f)(.*)$/;
+const MAKE_SHORT_OPTIONS_WITH_VALUE = /^[A-Za-z]*?([CIWoOjlEf])(.*)$/;
 const PSQL_LONG_OPTIONS_WITH_VALUE = /^--(?:command|dbname|host|log-file|output|port|pset|set|username|variable)$/;
 
 /** True when a file option selects standard input, including the attached spelling. */
 function readsStdinFile(texts, program) {
   const psql = program === 'psql';
-  const shortOption = psql ? PSQL_SHORT_OPTIONS_WITH_VALUE : MAKE_SHORT_FILE_OPTION;
+  const shortOption = psql ? PSQL_SHORT_OPTIONS_WITH_VALUE : MAKE_SHORT_OPTIONS_WITH_VALUE;
   const isStdin = (text) => text === '-' || INPUT_FILES.has(text);
   for (let index = 0; index < texts.length; index += 1) {
     const text = texts[index];
@@ -3539,7 +3542,10 @@ function readsStdinFile(texts, program) {
       const match = shortOption.exec(text.slice(1));
       if (match === null) continue;
       const [, flag, attached] = match;
-      const value = attached || texts[++index];
+      // Make also allows -j, -l and -O without a value. Leave the next option alone.
+      const valueIsOptional = !psql && /^[jlO]$/.test(flag);
+      const next = texts[index + 1];
+      const value = attached || (valueIsOptional && next?.startsWith('-') ? undefined : texts[++index]);
       if (flag === 'f' && isStdin(value)) return true;
     }
   }
@@ -3735,17 +3741,23 @@ function shellInputSource(words, { commandName, baseName, effectiveIndex }) {
  * when it still uses the output from outside this command.
  */
 function stdoutFileTarget(command) {
-  let found;
+  let descriptors;
   for (const [index, item] of command.entries()) {
-    if (item.type !== 'redirection-target' || redirectionFdBefore(command, index - 1, 1) !== 1) continue;
+    if (item.type !== 'redirection-target') continue;
     if (item.operator === '>&') {
-      if (staticWordText(item.word) !== '1') found = null;
-    } else if (['>', '>>', '>|'].includes(item.operator)) {
-      const text = fileKey(item.word);
-      found = text === '' ? null : { text, append: item.operator === '>>' };
+      const target = redirectionFdBefore(command, index - 1, 1);
+      const value = staticWordText(item.word);
+      const source = /^\d+$/.test(value ?? '') ? Number(value) : null;
+      const file = descriptors?.has(source) ? descriptors.get(source) : source === 1 ? undefined : null;
+      (descriptors ??= new Map()).set(target, file);
+    } else if (['>', '>>', '>|', '<', '<>', '<&'].includes(item.operator)) {
+      const output = item.operator.startsWith('>');
+      const fd = redirectionFdBefore(command, index - 1, output ? 1 : 0);
+      const text = output ? fileKey(item.word) : '';
+      (descriptors ??= new Map()).set(fd, text === '' ? null : { text, append: item.operator === '>>' });
     }
   }
-  return found;
+  return descriptors?.get(1);
 }
 
 /** True when this cat command copies its standard input rather than a file argument. */
@@ -3783,19 +3795,20 @@ function noteFileWrite(command, words, inputUse, stdoutTargets, preCommandState,
   if (targets.length === 0) return;
   const printsArguments = ARGUMENT_COPIES.has(candidate.baseName) && !context.functionNames.has(candidate.commandName);
   let outputUse = inputUse;
+  let fixedOutput = false;
   if (printsArguments) {
     const args = words.slice(candidate.effectiveIndex + 1);
     const texts = args.map(staticWordText);
-    const format = candidate.baseName === 'printf'
-      ? (texts[0]?.startsWith('-v') ? 'plain' : printfOutputKind(texts))
-      : 'arguments';
+    const assignsVariable = candidate.baseName === 'printf' && texts[0]?.startsWith('-v') === true;
+    const format = assignsVariable ? 'plain' : candidate.baseName === 'printf' ? printfOutputKind(texts) : 'arguments';
+    fixedOutput = assignsVariable || texts.every((text) => text !== null && !/[$`*?\[~]/.test(text));
     outputUse = format === 'plain' ? null : strongestUse(args.flatMap((word) => word.parts), preCommandState, context, 0).found;
     if (outputUse !== null && format === 'quoted') outputUse = { ...outputUse, shellQuoted: true };
   }
   for (const { text, append } of targets) {
     const replaces = (copies || printsArguments) && identityCertain === true && command.executionCertain === true && !append;
     if (outputUse === null || outputUse === undefined) {
-      if (replaces) state.deleteFile(text);
+      if (replaces && (copies || fixedOutput)) state.deleteFile(text);
       continue;
     }
     const use = { ...outputUse, derived: true };
@@ -4089,7 +4102,7 @@ function unsetArrayElementNames(words, commandIndex) {
 /** True when `exec` only changes redirections and does not start a command. */
 function bareExecCommand(words, classification) {
   if (classification.candidates.length !== 0) return false;
-  let index = 0;
+  let index = classification.prefixEnd;
   while (index < words.length && assignmentInfo(words[index]) !== null) index += 1;
   let text = staticWordText(words[index]);
   if (text === 'command' || text === 'builtin') {
@@ -4107,7 +4120,7 @@ function noteTaintAdditionForCommand(command, name) {
 
 function analyzeTokens(tokens, state, events, outerContext) {
   const commands = splitSimpleCommands(tokens);
-  attachFrameInputs(commands);
+  attachFrameRedirections(commands);
   const writes = collectWrites(commands);
   // What the script around this one found to be a number can be written here.
   if (writes.unknown.count > 0) state.forgetsNumbers = true;
@@ -4247,10 +4260,14 @@ function analyzeTokens(tokens, state, events, outerContext) {
     };
 
     const stdoutFile = stdoutFileTarget(command);
+    let outputFrame = command.frame;
+    while (outputFrame !== null && outputFrame.outputFiles === undefined) outputFrame = outputFrame.parent;
+    const inheritedOutputFiles = outputFrame?.outputFiles ?? persistentOutputFiles;
     let stdoutTargets = [];
     if (stdoutFile === undefined && command.pipesToNext !== true) {
-      if (!chargeAnalysisWork(context, persistentOutputFiles.size)) return;
-      stdoutTargets = [...persistentOutputFiles].map((text) => ({ text, append: true }));
+      if (!chargeAnalysisWork(context, inheritedOutputFiles.size)) return;
+      // The shell opened these files earlier. The command does not truncate them.
+      stdoutTargets = [...inheritedOutputFiles].map((text) => ({ text, append: true }));
     } else if (stdoutFile !== null && stdoutFile !== undefined) {
       stdoutTargets = [stdoutFile];
     }
@@ -4276,9 +4293,9 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const bareExec = bareExecCommand(words, classification);
     if (bareExec) {
       if (stdoutFile !== undefined && !command.ownShell && !command.inFunctionBody && frames.every((frame) => frame.ownShell !== true)) {
-        if (command.executionCertain === true) persistentOutputFiles.clear();
+        if (command.executionCertain === true) inheritedOutputFiles.clear();
         if (stdoutFile !== null) {
-          persistentOutputFiles.add(stdoutFile.text);
+          inheritedOutputFiles.add(stdoutFile.text);
           if (command.executionCertain === true && !stdoutFile.append) state.deleteFile(stdoutFile.text);
         }
       }
