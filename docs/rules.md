@@ -2037,6 +2037,31 @@ The string `"true"` counts too, because Terraform reads it as `true`. Comments,
 strings and heredoc text are skipped. Only direct attributes of the two
 resources are checked, and variables are not resolved. Findings are capped at 100 per file.
 
+## terraform/redshift-publicly-accessible
+
+Severity: `error` | CWE: CWE-284 | Applies to: `**/*.tf`
+
+Flags `aws_redshift_cluster` resources that explicitly set
+`publicly_accessible = true`. The cluster then gets a public address, and
+only its security group keeps the internet out.
+
+```hcl
+# finding
+resource "aws_redshift_cluster" "example" {
+  publicly_accessible = true
+}
+
+# safe
+resource "aws_redshift_cluster" "example" {
+  publicly_accessible = false
+}
+```
+
+Set `publicly_accessible = false` and place the cluster in private subnets.
+The string `"true"` counts too, because Terraform reads it as `true`. Comments,
+strings and heredoc text are skipped. Only direct attributes of the resource
+are checked, and variables are not resolved. Findings are capped at 100 per file.
+
 ## terraform/kms-key-rotation-disabled
 
 Severity: `warning` | CWE: CWE-324 | Applies to: `**/*.tf`
