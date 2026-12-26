@@ -284,6 +284,17 @@ test('the rules command accepts a JSON format', async (t) => {
   assert.equal(typeof rules[0].docsUrl, 'string');
 });
 
+test('rules reports unknown config keys and rule ids without changing JSON output', async (t) => {
+  const root = await makeTree(t, {
+    '.sentinelrc.json': JSON.stringify({ extends: 'team', rules: { 'team/typo': 'error' } }),
+  });
+  const result = await runCli(['rules', '--json'], root);
+  assert.equal(result.code, EXIT_CODES.ok);
+  assert.equal(JSON.parse(result.stdout).length, RULE_COUNT);
+  assert.match(result.stderr, /unknown configuration key "extends"/);
+  assert.match(result.stderr, /unknown rule "team\/typo"/);
+});
+
 test('init writes a starter config', async (t) => {
   const root = await makeTempDir(t);
   const result = await runCli(['init', '.'], root);

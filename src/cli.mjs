@@ -404,6 +404,12 @@ export async function loadRulesForScan(configResult, cliPlugins) {
   return [...builtin, ...pluginRules];
 }
 
+function writeWarnings(io, warnings) {
+  for (const warning of warnings) {
+    write(io.stderr, `sentinel-lint: warning: ${singleLine(warning)}\n`);
+  }
+}
+
 async function commandScan(options, io) {
   const target = path.resolve(io.cwd, options.target ?? '.');
   let stat;
@@ -421,9 +427,7 @@ async function commandScan(options, io) {
     cwd: io.cwd,
     ...(options.config === null ? {} : { configPath: options.config }),
   });
-  for (const warning of configResult.warnings) {
-    write(io.stderr, `sentinel-lint: warning: ${singleLine(warning)}\n`);
-  }
+  writeWarnings(io, configResult.warnings);
 
   const config = {
     ...configResult.config,
@@ -572,7 +576,9 @@ async function commandRules(options, io) {
   });
 
   const rules = await loadRulesForScan(configResult, options.plugins);
-  const { rules: active } = resolveRules(rules, configResult.config);
+  const { rules: active, diagnostics } = resolveRules(rules, configResult.config);
+  writeWarnings(io, configResult.warnings);
+  writeWarnings(io, diagnostics.map((entry) => entry.message));
 
   if (options.format === 'json') {
     write(
