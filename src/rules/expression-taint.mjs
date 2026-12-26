@@ -3298,7 +3298,7 @@ function optionOperands(words, commandIndex, codeOperands, baseName, context = {
   for (let index = last + 1; index < words.length; index += 1) {
     const whole = expandedStaticWordText(words[index], context);
     // An unquoted empty variable is no word at all.
-    if (whole === '' && words[index].parts.every((part) => part.kind !== 'literal' && part.quoted === 'unquoted')) continue;
+    if (whole === '' && words[index].parts.length > 0 && words[index].parts.every((part) => part.kind !== 'literal' && part.quoted === 'unquoted')) continue;
     if (whole === '--') {
       if (baseName.startsWith('lua') && startsUnknown(words[index + 1])) found.push(index + 1);
       break;
