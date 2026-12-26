@@ -3135,7 +3135,7 @@ function reportExactArrayCommand(part, arrayProvenance, model, events) {
     ? shellCodeOperand(arrayWords, candidate.effectiveIndex)
     : -1;
   const codeOperands = candidate.commandName === null ? [] : inlineCodeOperands(arrayWords, candidate.effectiveIndex, candidate.baseName);
-  const optionIndexes = optionOperands(arrayWords, codeOperands, candidate.baseName);
+  const optionIndexes = optionOperands(arrayWords, candidate.effectiveIndex, codeOperands, candidate.baseName);
   const trapped = candidate.commandName === 'trap' ? trapOperand(arrayWords, candidate.effectiveIndex) : -1;
   const runsOperands = candidate.commandName === 'eval' || candidate.commandName === 'source' || candidate.commandName === '.';
   const reported = new Set();
@@ -3271,19 +3271,31 @@ function inlineCodeOperands(words, commandIndex, baseName) {
 }
 
 /**
- * The words behind inline code that the program can still read as an option, as
- * in `node -e 'code' "$X"`, where a text such as `--eval=...` runs. A `--` or
- * any fixed word in front ends the options. lua runs its first operand as a
- * script, also behind `--`.
+ * The words behind inline code that the program does not take as plain data. As
+ * in `node -e 'code' "$X"`, where a text such as `--eval=...` runs, programs go on
+ * reading options there. A `--` or any fixed word in front ends the options.
+ * lua runs its first operand as a script, also behind `--`. perl opens its
+ * operands with `-n`, `-p` and `<>`, and a name that ends in `|` is a command.
+ * Rscript reads a later `-e`, which takes the word behind it as code.
  */
-const READS_OPTIONS_BEHIND_CODE_RE = /^(?:(?:perl|ruby|php|lua)[\d.]*|node|nodejs|bun|osascript)$/;
+const READS_OPTIONS_BEHIND_CODE_RE = /^(?:(?:perl|ruby|php|lua)[\d.]*|node|nodejs|bun|osascript|rscript)$/;
+const PERL_READS_FILES_RE = /^-[acfgnpsStTuUwWX0-7l]*[np]/;
+const PERL_DIAMOND_RE = /(?:^|[^<])<(?:ARGV)?>/;
 
-function optionOperands(words, codeOperands, baseName) {
+function optionOperands(words, commandIndex, codeOperands, baseName) {
   const found = [];
   if (codeOperands.length === 0 || !READS_OPTIONS_BEHIND_CODE_RE.test(baseName)) return found;
+  const last = codeOperands.at(-1);
+  if (baseName.startsWith('perl') && (
+    words.slice(commandIndex + 1, last + 1).some((word) => PERL_READS_FILES_RE.test(staticPrefix(word))) ||
+    codeOperands.some((index) => PERL_DIAMOND_RE.test(renderedWord(words[index])))
+  )) {
+    for (let index = last + 1; index < words.length; index += 1) if (staticWordText(words[index]) === null) found.push(index);
+    return found;
+  }
   const { value } = INLINE_CODE.find(({ names }) => names.test(baseName));
   const startsUnknown = (word) => word !== undefined && word.parts.length > 0 && word.parts[0].kind !== 'literal';
-  for (let index = codeOperands.at(-1) + 1; index < words.length; index += 1) {
+  for (let index = last + 1; index < words.length; index += 1) {
     const whole = staticWordText(words[index]);
     if (whole === '--') {
       if (baseName.startsWith('lua') && startsUnknown(words[index + 1])) found.push(index + 1);
@@ -3293,7 +3305,8 @@ function optionOperands(words, codeOperands, baseName) {
     else if (whole !== null && value?.test(whole)) index += 1;
     else if (whole === '-' || !staticPrefix(words[index]).startsWith('-')) break;
   }
-  return found;
+  // One value alone can only be an option without code.
+  return baseName === 'rscript' && found.length < 2 ? [] : found;
 }
 
 /** The words that `set` makes the arguments of the script, or null when it only sets options. */
@@ -3909,9 +3922,9 @@ function streamedUse(tokens, start, end, state, context) {
 }
 
 /** Report attacker text in the output of commands that a shell runs. */
-function reportOutput(source, state, events, context, consumer) {
+function reportOutput(source, state, events, context, consumer, kind = 'shell-input') {
   const { found } = outputTaint(source, state, context, 0);
-  if (useRank(found) === 3) addEvent(events, found.part, found.provenance, 'shell-input', consumer);
+  if (useRank(found) === 3) addEvent(events, found.part, found.provenance, kind, consumer);
 }
 
 function analyzeArraySubscript(subscript, start, state, events, context, associative = false) {
@@ -4262,7 +4275,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
         for (const operand of operands) {
           if (!codeConsumers.has(operand)) codeConsumers.set(operand, candidate.baseName);
         }
-        for (const operand of optionOperands(words, operands, candidate.baseName)) {
+        for (const operand of optionOperands(words, candidate.effectiveIndex, operands, candidate.baseName)) {
           if (!codeConsumers.has(operand)) optionConsumers.set(operand, candidate.baseName);
         }
       }
@@ -4495,6 +4508,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
       ));
       const consumer = dangerousEval?.commandName ?? operandConsumers.get(wordIndex)?.commandName ?? (wordIndex === trapped ? 'trap' : undefined);
       const interpreter = codeConsumers.get(wordIndex);
+      const optionReader = optionConsumers.get(wordIndex);
 
       for (const written of word.parts) {
         // Text from a here-document in a substitution is used like a variable.
@@ -4502,6 +4516,8 @@ function analyzeTokens(tokens, state, events, outerContext) {
         const part = use === null ? written : { ...written, kind: 'var', name: use.part.name };
         if (part.kind === 'substitution' && part.arithmetic !== true && (consumer ?? interpreter) !== undefined && !assignmentContext) {
           reportOutput(part, preCommandState, events, context, consumer ?? interpreter);
+        } else if (part.kind === 'substitution' && part.arithmetic !== true && optionReader !== undefined && (written === word.parts[0] || optionReader.startsWith('perl'))) {
+          reportOutput(part, preCommandState, events, context, optionReader, 'interpreter-option');
         }
         if (part.name === undefined) continue;
         let provenance = use === null ? preCommandState.get(part.name) : use.provenance;
@@ -4549,8 +4565,8 @@ function analyzeTokens(tokens, state, events, outerContext) {
           addEvent(events, part, provenance, 'dangerous-consumer', consumer);
         } else if (interpreter !== undefined && provenance.weak !== true && provenance.number !== true) {
           addEvent(events, part, provenance, 'interpreter-code', interpreter);
-        } else if (optionConsumers.has(wordIndex) && part === word.parts[0] && provenance.weak !== true && provenance.number !== true) {
-          addEvent(events, part, provenance, 'interpreter-option', optionConsumers.get(wordIndex));
+        } else if (optionReader !== undefined && (written === word.parts[0] || optionReader.startsWith('perl')) && provenance.weak !== true && provenance.number !== true) {
+          addEvent(events, part, provenance, 'interpreter-option', optionReader);
         } else if (commandWordIndexes.has(wordIndex)) {
           addEvent(events, part, provenance, 'command-word');
         } else if (part.quoted === 'unquoted' && provenance.weak !== true && word.casePattern !== true && word.caseSubject !== true) {

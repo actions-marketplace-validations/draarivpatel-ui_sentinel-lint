@@ -943,12 +943,25 @@ test('actions/expression-dataflow reports text that a program can read as an opt
     'lua -e "print(1)" "$T"',
     'lua -e "print(1)" -- "$T"',
     'cmd=(node -e "run()" "$T")\n"${cmd[@]}"',
+    'node -e "run()" "$(echo "$T")"',
+    'node -e "run()" $(echo "$T")',
+    'perl -ne "print" -- "$T"',
+    'perl -i.bak -pe "s/a/b/" first "./$T"',
+    'perl -n -e "print" -- "$(echo "$T")"',
+    'perl -e "while (<>) { print }" -- "$T"',
+    'Rscript -e "f()" "$T" "$OTHER"',
   ]);
   await accepts(t, [
     'node -e "run()" first "$T"',
     'node -e "run()" "title: $T"',
     'node -e "run()" -- "$T"',
     'ruby -e "print 1" -- "$T"',
+    'node -e "run()" -- "$(echo "$T")"',
+    'node -e "run()" "title $(echo "$T")"',
+    'node -e "run()" "$(echo "$T" | wc -c)"',
+    'perl -e "print 1" -- "$T"',
+    'perl -e "while (<<>>) { print }" -- "$T"',
+    'perl -e "print \\$ENV{T}" -- fixed.txt',
     'osascript -e "return 1" -- "$T"',
     'perl -e "print 1" - "$T"',
     'lua -e "print(1)" script.lua "$T"',
@@ -960,12 +973,14 @@ test('actions/expression-dataflow reports text that a program can read as an opt
     'cmd=(node -e "run()" -- "$T")\n"${cmd[@]}"',
   ]);
   const messages = [];
-  for (const script of ['node -e "run()" "$T"', 'lua -e "print(1)" "$T"']) {
+  for (const script of ['node -e "run()" "$T"', 'lua -e "print(1)" "$T"', 'perl -ne "print" -- "$T"', 'x="$T"\nnode -e "run()" "$x"']) {
     const [finding] = byRule(await scanTree(t, { [WORKFLOW]: workflow(script) }), 'actions/expression-dataflow');
     messages.push(finding.message);
   }
   assert.match(messages[0], /node can read step env variable "T" as one of its own options.*Put -- in front/);
   assert.match(messages[1], /lua runs the first argument.*os\.getenv/);
+  assert.match(messages[2], /perl .*as a command.*step env variable "T"\. Read the value with %ENV/);
+  assert.match(messages[3], /shell variable "x", a copy of step env variable "T", as one of its own options/);
 });
 
 test('actions/expression-dataflow names the program that runs the text', async (t) => {

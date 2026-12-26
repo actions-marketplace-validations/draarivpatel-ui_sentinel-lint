@@ -122,14 +122,20 @@ Code on the command line of another program is reported in the same way:
 `php -r`, `Rscript -e`, `lua -e`, `osascript -e` and the program of `awk`.
 Keep that code fixed and read the value from the environment inside it, as in
 `python3 -c 'import os; print(os.environ["NAME"])'`. An argument behind the code
-is accepted for `python3`, `deno` and `Rscript`, and `awk` takes the value with
-`-v name="$NAME"`. `perl`, `ruby`, `node`, `bun`, `php` and `osascript` go on
-reading options behind the code, so a value that starts with a dash, such as
-`--eval=...` for `node`, can change what runs. There, put `--` in front of it, as in
-`node -e 'console.log(process.argv[1])' -- "$NAME"`. `lua` runs its first
-argument as a script even then, so read the value with `os.getenv`. A program behind
-`sudo` or `env` is followed too, but not one that another tool starts, such as
-`uv run python -c`.
+is accepted for `python3` and `deno`, and `awk` takes the value with
+`-v name="$NAME"`. Other programs do not take it as plain data:
+
+- `node`, `bun`, `ruby`, `php` and `osascript` go on reading options, so a value
+  that starts with a dash, such as `--eval=...` for `node`, can change what runs.
+  Put `--` in front of it, as in
+  `node -e 'console.log(process.argv[1])' -- "$NAME"`.
+- `perl` does the same, and with `-n`, `-p` or `<>` it also opens its arguments,
+  where a name that ends in `|` runs as a command. Use `$ENV{NAME}`.
+- `lua` runs its first argument as a script, so use `os.getenv`.
+- `Rscript` reads a later `-e`, so use `Sys.getenv` for more than one value.
+
+A program behind `sudo` or `env` is followed too, but not one that another tool
+starts, such as `uv run python -c`.
 
 The input of a command counts as well. A here-string such as `<<< "$NAME"` and
 text in a pipe are followed into shells, interpreters such as `python3`, `read`,

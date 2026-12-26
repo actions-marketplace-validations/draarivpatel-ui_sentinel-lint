@@ -298,7 +298,19 @@ const expressionDataflow = defineRule({
         const endPosition = sourcePositionAt(source, first.end);
         const copiedName = first.copied ? first.copyName ?? first.variableName : null;
         let message;
-        if (first.copied) {
+        if (first.kind === 'interpreter-option') {
+          const text = first.copied ? `shell variable "${copiedName}", a copy of step env variable "${sourceEnv}",` : `step env variable "${sourceEnv}"`;
+          if (/^(?:lua|perl|rscript)/.test(first.consumer)) {
+            const [does, how] = first.consumer.startsWith('lua')
+              ? ['runs the first argument behind its inline code as a script', 'os.getenv']
+              : first.consumer.startsWith('perl')
+                ? ['reads an argument behind its inline code as an option when it starts with a dash, and can run it as a command when it opens it as a file', '%ENV']
+                : ['reads -e behind its inline code too, and then runs the next argument as code', 'Sys.getenv'];
+            message = `${first.consumer} ${does}, and here that is ${text.replace(/,$/, '')}. Read the value with ${how} in the code instead.`;
+          } else {
+            message = `${first.consumer} can read ${text} as one of its own options, so text that starts with a dash can change what runs. Put -- in front of the value, or read it from the environment in the code.`;
+          }
+        } else if (first.copied) {
           message = `Tainted shell variable "${copiedName}" is derived from step env variable "${sourceEnv}" and is expanded unsafely in this shell script. Quote the original env use as data or remove the copy into shell code.`;
         } else if (first.kind === 'command-word') {
           message = `Tainted step env variable "${sourceEnv}" controls part of the shell command word even though command selection must not be attacker controlled. Replace it with a fixed command and validated arguments.`;
@@ -314,10 +326,6 @@ const expressionDataflow = defineRule({
           message = `Tainted step env variable "${sourceEnv}" is part of the command that trap runs later. Quoting does not make that safe. Put the trap command in single quotes and "$${sourceEnv}" inside it.`;
         } else if (first.kind === 'interpreter-code') {
           message = `Tainted step env variable "${sourceEnv}" is part of the code that ${first.consumer} gets on its command line. Quoting does not make that safe. Keep the code fixed and read ${sourceEnv} from the environment inside it.`;
-        } else if (first.kind === 'interpreter-option') {
-          message = first.consumer.startsWith('lua')
-            ? `${first.consumer} runs the first argument behind its inline code as a script or reads it as an option, and here that is step env variable "${sourceEnv}". Read it with os.getenv in the code instead.`
-            : `${first.consumer} can read step env variable "${sourceEnv}" as one of its own options, so text that starts with a dash can change what runs. Put -- in front of the value, or read it from the environment in the code.`;
         } else if (first.kind === 'dangerous-consumer' || first.kind === 'shell-fed-heredoc') {
           message = `Tainted step env variable "${sourceEnv}" is passed to eval, source or a shell -c command. Quoting does not make that safe because the consumer interprets the value as code.`;
         } else {
