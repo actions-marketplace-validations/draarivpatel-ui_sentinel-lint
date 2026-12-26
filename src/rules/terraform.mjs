@@ -129,12 +129,14 @@ function heredocEnd(text, start, name) {
  * `block` around it is `{ type, labels, parent, offset }`. An object and every other
  * pair of braces is a block with the type null.
  * Only the names in `listNames` get a `list`; an object in another list is read like the rest.
+ * With an `initialBlock` the text is the inside of an object that starts at `baseOffset`.
  */
 function readAssignments(text, names, listNames = names, initialBlock = null, baseOffset = 0) {
   const found = [];
   // Strings, and the interpolations in them. An interpolation keeps what was read around it.
   const open = [];
   let block = initialBlock;
+  const inObject = initialBlock !== null;
   // The words of this line that can be the head of a block, such as `resource "type" "name"`.
   let head = [];
   // The assignment whose value comes next.
@@ -173,7 +175,8 @@ function readAssignments(text, names, listNames = names, initialBlock = null, ba
         pending.text = value;
         literal = pending;
       } else if (head.length > 0) head.push({ value });
-      else if (value !== undefined) head.push({ value, offset: string.start - 1 + baseOffset });
+      // Only the keys of an object can stand in quotes.
+      else if (inObject && value !== undefined) head.push({ value, offset: string.start - 1 + baseOffset });
       pending = null;
     }
   };
@@ -222,7 +225,7 @@ function readAssignments(text, names, listNames = names, initialBlock = null, ba
     if (match[0] === '[' && pending !== null && listNames.has(pending.name)) {
       pending.list = [];
       pending.listOffset = match.index + baseOffset;
-      list = { items: pending.list, item: undefined, fresh: true, depth: 1 };
+      list = { items: pending.list, item: undefined, fresh: true, depth: 1, setting: pending };
       pending = null;
       continue;
     }
@@ -239,6 +242,7 @@ function readAssignments(text, names, listNames = names, initialBlock = null, ba
       else if ('[({'.includes(match[0])) list.depth += 1;
       else if ('])}'.includes(match[0])) list.depth -= 1;
       if (list.depth === 0) {
+        list.setting.listEnd = index + baseOffset;
         list = null;
         head = [];
       }
@@ -261,13 +265,14 @@ function readAssignments(text, names, listNames = names, initialBlock = null, ba
 
     if (heredoc !== undefined) {
       index = heredocEnd(text, index + 1, heredoc);
-    } else if (match[0] === '=' && head.length === 1 && open.length === 0 && names.has(head[0].value)) {
+    } else if ((match[0] === '=' || (inObject && match[0] === ':')) && head.length === 1 && open.length === 0 && names.has(head[0].value)) {
       pending = {
         name: head[0].value,
         text: undefined,
         word: undefined,
         list: undefined,
         listOffset: undefined,
+        listEnd: undefined,
         block,
         offset: head[0].offset,
       };
@@ -292,18 +297,20 @@ function readAssignments(text, names, listNames = names, initialBlock = null, ba
   return found;
 }
 
-/** Top-level object literals in a closed list. Expressions and incomplete lists are ignored. */
-function literalObjectRanges(text, listOffset) {
+/**
+ * The plain objects of the list from `listOffset` to `listEnd`. Expressions are left out. The
+ * reader above found the end, so a file with many broken lists is still read only once.
+ */
+function literalObjectRanges(text, listOffset, listEnd) {
   const ranges = [];
   const delimiters = [{ close: ']' }];
   let objectStart;
   let itemStart = true;
   let afterObject = false;
   let index = listOffset + 1;
-  while (index < text.length) {
+  while (index < listEnd) {
     CODE_RE.lastIndex = index;
     const match = CODE_RE.exec(text);
-    if (match === null) return [];
     const { heredoc, skip } = match.groups;
     index = CODE_RE.lastIndex;
     if (skip !== undefined) continue;
@@ -314,7 +321,7 @@ function literalObjectRanges(text, listOffset) {
       continue;
     }
     if (match[0] === '"') {
-      index = stringEnd(text, match.index, text.length);
+      index = stringEnd(text, match.index, listEnd);
       if (delimiters.length === 1) {
         if (itemStart) itemStart = false;
         afterObject = false;
@@ -707,8 +714,8 @@ const openSecurityGroupIngress = defineRule({
     const assignments = readAssignments(ctx.text, SECURITY_GROUP_NAMES);
     const objectAssignments = [];
     for (const assignment of assignments) {
-      if (assignment.name !== 'ingress' || assignment.listOffset === undefined) continue;
-      for (const range of literalObjectRanges(ctx.text, assignment.listOffset)) {
+      if (assignment.name !== 'ingress' || assignment.listEnd === undefined) continue;
+      for (const range of literalObjectRanges(ctx.text, assignment.listOffset, assignment.listEnd)) {
         const block = { type: 'ingress', labels: [], parent: assignment.block, offset: range.start };
         objectAssignments.push(
           ...readAssignments(

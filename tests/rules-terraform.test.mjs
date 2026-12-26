@@ -911,6 +911,32 @@ test('reads newline-separated literal ingress objects but ignores dynamic and in
   );
 });
 
+test('reads one line ingress objects and leaves out what has to be worked out', async (t) => {
+  const open = 'from_port = 22, to_port = 22, protocol = "tcp", cidr_blocks = ["0.0.0.0/0"]';
+  const sg = (value) => `resource "aws_security_group" "a" {\n  ingress = ${value}\n}\n`;
+  const result = await scanTree(t, {
+    'two.tf': sg(`[{ ${open} }, { ${open.replaceAll('22', '3389')} }]`),
+    'colon.tf': sg(`[{ ${open.replaceAll(' =', ':')} }]`),
+    'quoted-colon.tf': sg('[{ "from_port": 22, "to_port": 22, "protocol": "tcp", "cidr_blocks": ["0.0.0.0/0"] }]'),
+    'beside.tf': sg(`[merge({ ${open} }, var.more), { ${open} }]`),
+    'private.tf': sg(`[{ ${open.replace('0.0.0.0/0', '10.0.0.0/8')} }]`),
+    'https.tf': sg(`[{ ${open.replaceAll('22', '443')} }]`),
+    'for.tf': sg(`[for port in var.ports : { ${open} }]`),
+    'conditional.tf': sg(`var.open ? [{ ${open} }] : []`),
+    'conditional-item.tf': sg(`[var.open ? { ${open} } : { ${open} }]`),
+    'concat.tf': sg(`concat([{ ${open} }], var.more)`),
+    'variable-port.tf': sg(`[{ ${open.replaceAll('= 22', '= var.port')} }]`),
+    'comment.tf': sg(`[ # { ${open} }\n  ]`),
+    'egress.tf': sg(`[]\n  egress = [{ ${open} }]`),
+    'module.tf': `module "a" {\n  ingress = [{ ${open} }]\n}\n`,
+    'nested.tf': `resource "aws_security_group" "a" {\n  other {\n    ingress = [{ ${open} }]\n  }\n}\n`,
+  });
+  assert.deepEqual(
+    byRule(result, OPEN_SECURITY_GROUP_RULE_ID).map((finding) => [finding.file, finding.line]).sort(),
+    [['beside.tf', 2], ['colon.tf', 2], ['quoted-colon.tf', 2], ['two.tf', 2], ['two.tf', 2]],
+  );
+});
+
 test('keeps an ingress clean that is not open, or not known to be open', async (t) => {
   const result = await scanTree(t, {
     'udp.tf': group(['from_port = 22', 'to_port = 22', 'protocol = "udp"', OPEN]),
