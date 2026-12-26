@@ -26,7 +26,10 @@ commas are accepted.
 
 Rule values are `info`, `warning`, `error`, `critical` or `off`. Unknown rule
 ids and unknown top level keys produce diagnostics instead of being ignored
-silently. `trustedActions` is a narrow owner or repository prefix allowlist for
+silently. Both `scan` and `rules` print configuration warnings to standard
+error before loading plugins. Unknown rule ids are checked after plugins load.
+
+`trustedActions` is a narrow owner or repository prefix allowlist for
 `actions/unpinned-action`; prefer a full commit SHA and use the allowlist only
 for a deliberate exception. `trustedNonRootImages` is the matching deliberate
 exception list for image families whose documented tag contract runs without

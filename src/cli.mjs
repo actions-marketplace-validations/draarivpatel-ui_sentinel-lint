@@ -575,10 +575,10 @@ async function commandRules(options, io) {
     cwd: io.cwd,
     ...(options.config === null ? {} : { configPath: options.config }),
   });
+  writeWarnings(io, configResult.warnings);
 
   const rules = await loadRulesForScan(configResult, options.plugins);
   const { rules: active, diagnostics } = resolveRules(rules, configResult.config);
-  writeWarnings(io, configResult.warnings);
   writeWarnings(io, diagnostics.map((entry) => entry.message));
 
   if (options.format === 'json') {

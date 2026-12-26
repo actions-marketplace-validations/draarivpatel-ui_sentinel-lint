@@ -22,6 +22,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
+- `rules` now prints configuration warnings even when a plugin fails to load.
 - `scan --changed` breaks out repository-wide omissions in the terminal and dry-run summaries and includes `omittedRepository` in JSON and SARIF. The total left out has not changed.
 - `repo/child-process-injection` no longer reports `exec` on a regular expression, such as `/^a/.exec(text + x)` or a `const` that holds one. Contributed by [@musaaak](https://github.com/musaaak) in [#122](https://github.com/draarivpatel-ui/sentinel-lint/pull/122).
 - `repo/dangerous-html-sink` no longer reports a value that is fixed as a whole: fixed strings joined with `+`, and a fixed string or `null` in brackets. Contributed by [@gravion-ux](https://github.com/gravion-ux) in [#175](https://github.com/draarivpatel-ui/sentinel-lint/pull/175).
