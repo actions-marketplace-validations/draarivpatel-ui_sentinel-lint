@@ -152,7 +152,7 @@ run() (
 const UNREADABLE = 'syntax error near|syntax error: unexpected|unexpected EOF|unexpected end of file|Syntax error|Unterminated|Bad substitution|bad substitution|parse error|unmatched';
 // What dash does not have. It would run some of this as something else.
 const BASH_ONLY = /\[\[|<<<|<\(|(?<!\$)\(\(|printf -v|\$'|\+=|=\(|\bdeclare\b|\btime\b|\$\{\w+[/:](?![-+=?])/;
-const OLD_BASH = spawnSync('bash', ['-c', '[ "${BASH_VERSINFO[0]}" -lt 4 ]']).status === 0;
+export const OLD_BASH = spawnSync('bash', ['-c', '[ "${BASH_VERSINFO[0]}" -lt 4 ]']).status === 0;
 const JUDGES = [
   { name: 'bash', command: ['bash', '--noprofile', '--norc'], probe: '[ -n "$BASH_VERSION" ]', reads: (script) => !OLD_BASH || !/[$]\([^]*<<(?!<)/.test(script) },
   { name: 'dash', command: ['dash'], probe: ':', reads: (script) => !BASH_ONLY.test(script) },

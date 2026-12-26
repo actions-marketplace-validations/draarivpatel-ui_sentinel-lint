@@ -1555,13 +1555,13 @@ function commandBlocks(commands) {
  * number does as well as `exit`.
  * @returns {Map<number, object[]>} By command, the names to add or to take away.
  */
-function numberGuards(commands, writes) {
+function numberGuards(commands, writes, blocks) {
   const steps = new Map();
   const isPlain = (command) => command.every((item) => item.type === 'word');
   const wordsOf = (command) => command.filter((item) => item.type === 'word').map((item) => item.word);
   const tests = commands.map((command) => (isPlain(command) ? numberTest(wordsOf(command)) : { whenTrue: [], whenFalse: [] }));
   if (!tests.some((found) => found.whenTrue.length + found.whenFalse.length > 0)) return steps;
-  const blocks = commandBlocks(commands);
+  if (blocks === undefined) blocks = commandBlocks(commands);
   if (blocks === null) return steps;
 
   const addStep = (index, name, change) => {
@@ -1977,6 +1977,7 @@ function splitSimpleCommands(tokens) {
         options.async === true;
       const opensControl = classification.frameOps.some((operation) => operation.op === 'open' && operation.kind !== 'group');
       current.classification = classification;
+      current.conditional = conditional;
       current.executionCertain = !uncertainContext && !opensControl;
       current.groupFrame = innermostGroup();
       current.appliesGroupBuffers = [];
@@ -2749,6 +2750,55 @@ function copyProvenance(name, word, { provenance, derived }, weak) {
   };
 }
 
+// A replacement takes effect immediately inside its branch. Save only the
+// names that change. At a join the old split may still reach the next use.
+// A subshell or a local declaration also has to put back an absent mark.
+function arraySplitScopes(commands, blocks, state) {
+  const functionEnds = new Map();
+  for (const [index, command] of commands.entries()) {
+    if (command.inFunctionBody) functionEnds.set(command.functionBody, index + 1);
+  }
+  const saved = new Map();
+  function save(end, name, split, isolated) {
+    if (!saved.has(end)) saved.set(end, new Map());
+    const previous = saved.get(end);
+    const old = previous.get(name);
+    if (old && (old.isolated || !isolated)) return false;
+    previous.set(name, { split, isolated });
+    return true;
+  }
+  function enter(index) {
+    for (const [name, { split, isolated }] of saved.get(index) ?? []) {
+      if (!isolated && !split) continue;
+      const model = state.getArray(name);
+      if (model?.split !== split) state.setArray(name, { ...unknownArrayModel(), split });
+    }
+    saved.delete(index);
+  }
+  function write(index, name, local = false) {
+    const command = commands[index];
+    const split = state.getArray(name)?.split;
+    if (command.ownShell) save(index + 1, name, split, true);
+    let frame = command.frame;
+    while (frame !== null && !frame.ownShell) frame = frame.parent;
+    if (frame !== null) save(frame.closedAt, name, split, true);
+    if (local && command.inFunctionBody && save(functionEnds.get(command.functionBody), name, split, true)) {
+      if (split) state.setArray(name, unknownArrayModel());
+    }
+    if (command.executionCertain) return;
+    // Plain braces run in the surrounding shell. Only an optional group,
+    // function body or separate process needs its own boundary.
+    let block = blocks?.[index];
+    for (let depth = 0; block?.statement?.kind === '{' && depth < MAX_FRAME_STACK; depth += 1) {
+      const first = commands[block.start];
+      if (first.conditional || first.frame?.ownShell || block.end === functionEnds.get(command.functionBody)) break;
+      block = block.statement.outer;
+    }
+    if (block?.statement) save(block.end, name, split, false);
+  }
+  return { enter, write };
+}
+
 // Bash splits an ordinary unquoted element before storing it. Keep the source
 // separate from the strongest use, which might be a different, quoted element.
 function splitArraySource(word, assignment, state, scanState, context) {
@@ -2775,13 +2825,13 @@ function splitArraySource(word, assignment, state, scanState, context) {
   return null;
 }
 
-function propagateAssignment(word, state, scanState, canClear, mustRun, context, clearName, keep, noteTaintAddition = null, forceUnknownArray = false) {
+function propagateAssignment(word, state, scanState, canClear, mustRun, context, clearName, keep, noteTaintAddition = null, forceUnknownArray = false, replacesArray = mustRun) {
   const assignment = assignmentInfo(word);
   if (assignment === null) return false;
   const scan = assignmentTaint(word, scanState, context);
   const arrayModel = arrayModelAfterAssignment(word, state, scanState, context, assignment, mustRun, forceUnknownArray);
   if (context.bashArrays && word.arrayAssignment && !arrayModel.associative) {
-    const previous = assignment.appends || !mustRun ? state.getArray(assignment.name)?.split : null;
+    const previous = assignment.appends || !replacesArray ? state.getArray(assignment.name)?.split : null;
     arrayModel.split = previous ?? splitArraySource(word, assignment, state, scanState, context);
   }
   const updateArrayShape = () => {
@@ -4214,7 +4264,9 @@ function analyzeTokens(tokens, state, events, outerContext) {
   for (const name of writes.names.keys()) if (state.get(name)?.number === true) state.set(name, { ...state.get(name), number: false });
   const functions = definedFunctionNames(tokens);
   const ownExit = ['exit', 'return'].some((name) => functions.has(name) || outerContext.functionNames.has(name));
-  const guards = ownExit ? new Map() : numberGuards(commands, writes);
+  const blocks = outerContext.bashArrays ? commandBlocks(commands) : undefined;
+  const splitScopes = outerContext.bashArrays ? arraySplitScopes(commands, blocks, state) : null;
+  const guards = ownExit ? new Map() : numberGuards(commands, writes, blocks);
   const guarded = new Map();
   // Names with one fixed value from here on, and whether that is empty.
   const fixed = new Map();
@@ -4250,6 +4302,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
   for (const [commandIndex, command] of commands.entries()) {
     if (!chargeAnalysisWork(context, Math.max(1, command.length))) return;
     current = commandIndex;
+    splitScopes?.enter(current);
     while (subshells.length > 0 && subshells.at(-1).frame.closedAt <= commandIndex) {
       for (const [name, provenance] of subshells.pop().previous) {
         // An assignment in a subshell counts also behind it.
@@ -4277,6 +4330,19 @@ function analyzeTokens(tokens, state, events, outerContext) {
       }
     }
     const canClearTaint = context.taintClearingEnabled !== false && command.executionCertain !== false && classification.identityCertain === true;
+    // Inside a block, only a conditional command or a separate process
+    // can skip a replacement on the path to the next command.
+    const startsGroup = command.groupFrame !== null && classification.frameOps.some((op) => op.kind === 'group' && op.op === 'open');
+    const replacesArray = context.taintClearingEnabled !== false && classification.identityCertain && (!command.conditional || startsGroup) && !command.ownShell;
+    if (splitScopes && replacesArray && command.inFunctionBody && (resolved.commandName === 'declare' || resolved.commandName === 'local')) {
+      for (const word of words.slice(resolved.effectiveIndex + 1)) {
+        const text = staticWordText(word);
+        if (/^-[a-zA-Z]*[gpfF]/.test(text ?? '')) break;
+        if (text?.startsWith('-')) continue;
+        const name = assignmentInfo(word)?.name ?? text;
+        if (/^[A-Za-z_]\w*$/.test(name ?? '')) splitScopes.write(current, name, true);
+      }
+    }
     // A function has arguments of its own. They start unknown to this
     // analysis, but `set` and `shift` inside the same body are followed.
     let ownPositionals = null;
@@ -4513,6 +4579,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
         const forceUnknownArray = associativeArrayDeclaration(words, candidates, wordIndex)
           ? 'associative'
           : writes.names.get(assignment.name)?.later === true;
+        splitScopes?.write(current, assignment.name);
         propagateAssignment(
           word,
           state,
@@ -4524,6 +4591,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
           keep,
           (name) => noteTaintAdditionForCommand(command, name),
           forceUnknownArray,
+          replacesArray,
         );
         const { count } = writes.names.get(assignment.name) ?? {};
         if (count === 1 && !assignment.appends) {
@@ -4645,7 +4713,13 @@ function analyzeTokens(tokens, state, events, outerContext) {
     analyzeArithmetic(arithmetic, preCommandState, events, context);
 
     if (resolved.commandName === 'unset') {
-      if (canClearTaint) for (const name of unsetVariableNames(words, resolved.effectiveIndex)) clearName(name);
+      for (const name of unsetVariableNames(words, resolved.effectiveIndex)) {
+        if (canClearTaint) clearName(name);
+        if (replacesArray && state.getArray(name)?.split) {
+          splitScopes.write(current, name);
+          weakenArrayModel(state, name, true);
+        }
+      }
       for (const element of unsetArrayElementNames(words, resolved.effectiveIndex)) {
         if (state.getArray(element.name)?.exact === true) state.setArray(element.name, unknownArrayModel());
       }
@@ -4671,7 +4745,10 @@ function analyzeTokens(tokens, state, events, outerContext) {
       if (read.unknown) weakenAllArrayModels(state);
       else {
         const replaced = new Set(read.arrayNames);
-        for (const name of read.names) weakenArrayModel(state, name, canClearTaint && replaced.has(name));
+        for (const name of read.names) {
+          if (replaced.has(name)) splitScopes?.write(current, name);
+          weakenArrayModel(state, name, replacesArray && replaced.has(name));
+        }
       }
       const use = read.fdUnknown
         ? strongestFdUse(fdInputs)
@@ -4690,7 +4767,10 @@ function analyzeTokens(tokens, state, events, outerContext) {
     } else if (resolved.commandName === 'mapfile' || resolved.commandName === 'readarray') {
       const mapfile = mapfileTargetInfo(words, resolved.effectiveIndex, resolveOperand);
       if (mapfile.unknown) weakenAllArrayModels(state);
-      else weakenArrayModel(state, mapfile.target, canClearTaint && !words.some((word) => /^-\w*O/.test(staticWordText(word) ?? '')));
+      else {
+        splitScopes?.write(current, mapfile.target);
+        weakenArrayModel(state, mapfile.target, replacesArray && !words.some((word) => /^-\w*O/.test(staticWordText(word) ?? '')));
+      }
       const use = mapfile.fdUnknown
         ? strongestFdUse(fdInputs)
         : mapfile.fd !== null

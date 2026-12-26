@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { analyzeShellTaint } from '../src/rules/expression-taint.mjs';
+import { safeArrays, splitArrays } from './array-scripts.mjs';
 import { byRule, scanTree } from './helpers.mjs';
 
 const WORKFLOW = '.github/workflows/a.yml';
@@ -143,6 +144,14 @@ test('actions/expression-dataflow distinguishes split array arguments from store
     'files=($T); mapfile -t files <<< "$T"; tar "${files[@]}"',
   ]);
   await accepts(t, ['files=($T); tar "${files[@]}"'], { shell: 'zsh' });
+});
+
+test('actions/expression-dataflow clears split arrays in the block that replaces them', async (t) => {
+  await accepts(t, safeArrays);
+});
+
+test('actions/expression-dataflow keeps split arrays across optional or isolated replacements', async (t) => {
+  await reports(t, splitArrays);
 });
 
 test('actions/expression-dataflow follows the split element rather than a quoted neighbor', () => {
