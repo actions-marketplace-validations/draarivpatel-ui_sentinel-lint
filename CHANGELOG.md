@@ -6,7 +6,14 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
+- Added `terraform/docdb-unencrypted-cluster`, which reports a DocumentDB cluster that sets `storage_encrypted = false`. Contributed by [@Devesh-Yadav10](https://github.com/Devesh-Yadav10) in [#212](https://github.com/draarivpatel-ui/sentinel-lint/pull/212).
 - Added `terraform/redshift-publicly-accessible`, which reports a Redshift cluster that sets `publicly_accessible = true`. Contributed by [@vivekaashyap](https://github.com/vivekaashyap) in [#209](https://github.com/draarivpatel-ui/sentinel-lint/pull/209).
+
+### Fixed
+
+- `actions/expression-dataflow` now reports `tar "${files[@]}"` when Bash has already split an untrusted value in `files=($CHANGED_FILES)`. Quoting the array at that point does not put the words back together.
+- `actions/expression-dataflow` follows text written to a script through a shell-allocated file descriptor when the same command opens and uses it. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#211](https://github.com/draarivpatel-ui/sentinel-lint/pull/211).
+- `container/curl-pipe-shell` no longer reports a download whose address is printed by a command substitution that only downloads and filters, such as `curl -Lo a.zip $(sh -c 'curl -s https://example.com/latest | grep url')`. The finding stays when the substitution could name the output file, and when the same line starts anything but a few known tools, such as `./go`, `gosu nobody ./go` or `./unzip`. Fixes [#164](https://github.com/draarivpatel-ui/sentinel-lint/issues/164). Contributed by [@gravion-ux](https://github.com/gravion-ux) in [#204](https://github.com/draarivpatel-ui/sentinel-lint/pull/204).
 
 ## [0.13.0] - 2026-12-25
 

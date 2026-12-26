@@ -363,6 +363,53 @@ resource "aws_db_instance" "nested" {
   assert.deepEqual(byRule(result, RDS_RULE_ID), []);
 });
 
+const DOCDB_RULE_ID = 'terraform/docdb-unencrypted-cluster';
+
+test('detects DocumentDB clusters with explicitly unencrypted storage', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_docdb_cluster" "primary" {
+  storage_encrypted = false
+}
+resource aws_docdb_cluster text { storage_encrypted = "false" }`,
+  });
+
+  const findings = byRule(result, DOCDB_RULE_ID);
+
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [[2, 3], [4, 35]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-311');
+  assert.match(findings[0].message, /storage_encrypted/);
+});
+
+test('does not flag encrypted or unresolved DocumentDB settings', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_docdb_cluster" "encrypted" {
+  storage_encrypted = true
+}
+resource "aws_docdb_cluster" "defaulted" {
+  engine = "docdb"
+}
+resource "aws_docdb_cluster" "variable" {
+  storage_encrypted = var.encrypted
+}
+resource "aws_docdb_cluster" "commented" {
+  # storage_encrypted = false
+  description = "storage_encrypted = false"
+  policy = <<-EOT
+    storage_encrypted = false
+  EOT
+}
+resource "aws_rds_cluster" "other" { storage_encrypted = false }
+resource "aws_docdb_cluster_instance" "instance" { storage_encrypted = false }
+data "aws_docdb_cluster" "read" { storage_encrypted = false }
+module "docdb" { storage_encrypted = false }
+`,
+  });
+
+  assert.deepEqual(byRule(result, DOCDB_RULE_ID), []);
+});
+
 const RDS_PUBLICLY_ACCESSIBLE_RULE_ID = 'terraform/rds-publicly-accessible';
 
 test('detects RDS instances that are publicly accessible', async (t) => {

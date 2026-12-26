@@ -117,6 +117,16 @@ for a shell to run, as in `echo "$NAME" | bash`, `eval "$(echo "$NAME")"` and
 `bash <(echo "$NAME")`. Text quoted with `printf %q` or `@sh` of `jq` is
 accepted there.
 
+In Bash, `files=($CHANGED_FILES)` splits the value into words and expands
+filename patterns before storing the elements. The rule reports the use in
+`tar "${files[@]}"` and points back to the assignment. The quotes around the
+array cannot put a file name with spaces back together. For a single value,
+use `files=("$CHANGED_FILES")`. To replace the entire array with one file name
+per line in Bash 4 or later, use `mapfile -t files <<< "$CHANGED_FILES"`.
+This gives one empty element for empty input. To keep other arguments, quote
+the value in place or read the lines into a separate array and append them
+with `files+=("${extra[@]}")`. Keep the quotes around `"${files[@]}"`.
+
 Code on the command line of another program is reported in the same way:
 `python3 -c`, `perl -e`, `ruby -e`, `node -e` and `-p`, `bun -e`, `deno eval`,
 `php -r`, `Rscript -e`, `lua -e`, `osascript -e` and the program of `awk`.
@@ -2011,6 +2021,34 @@ encrypted copy of its snapshot. The string `"false"` counts too, because
 Terraform reads it as `false`. Comments, strings and heredoc text are skipped.
 Only direct attributes of the resource are checked, and variables are not
 resolved. Findings are capped at 100 per file.
+
+## terraform/docdb-unencrypted-cluster
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags `aws_docdb_cluster` resources that explicitly set
+`storage_encrypted = false`. The cluster data and snapshots are then stored
+without encryption at rest.
+
+```hcl
+# finding
+resource "aws_docdb_cluster" "example" {
+  storage_encrypted = false
+}
+
+# safe
+resource "aws_docdb_cluster" "example" {
+  storage_encrypted = true
+}
+```
+
+Set `storage_encrypted = true` when creating the cluster. An existing
+unencrypted cluster cannot be encrypted in place; create an encrypted
+replacement and migrate its data. The string `"false"` counts too, because
+Terraform reads it as `false`. Comments, strings and heredoc text are skipped.
+Only direct attributes of `aws_docdb_cluster` resources are checked, and
+variables are not resolved. Missing attributes are outside this rule's scope.
+Findings are capped at 100 per file.
 
 ## terraform/rds-publicly-accessible
 
