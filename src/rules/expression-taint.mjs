@@ -3182,11 +3182,12 @@ function shellCodeOperand(words, commandIndex) {
  * an option whose value is code. With `cluster`, that is the last letter of a
  * group such as `-lane`, and the value can follow in the same word. `value`
  * matches an option that takes the next word, and `last` one that ends the options.
+ * No pattern may repeat a group that repeats itself: a long word would then hang the scan.
  */
 const INLINE_CODE = [
   { names: /^(?:python|pypy)[\d.]*$/, code: /^-[bBdEhiIOPqRsSuvVx]*c/, cluster: true, value: /^(?:-[bBdEhiIOPqRsSuvVx]*[WX]|--check-hash-based-pycs)$/, last: /^-[A-Za-z]*[cm]/ },
-  { names: /^perl[\d.]*$/, code: /^-(?:[acfgnpsStTuUwWX]|[0l][0-7]*)*[eE]/, cluster: true, value: /^-I$/ },
-  { names: /^ruby[\d.]*$/, code: /^-(?:[alnpsSvwWU]|0[0-7]*)*e/, cluster: true, value: /^(?:-[ICErX]|--(?:encoding|external-encoding|internal-encoding))$/ },
+  { names: /^perl[\d.]*$/, code: /^-[acfgnpsStTuUwWX0-7l]*[eE]/, cluster: true, value: /^-I$/ },
+  { names: /^ruby[\d.]*$/, code: /^-[alnpsSvwWU0-7]*e/, cluster: true, value: /^(?:-[ICErX]|--(?:encoding|external-encoding|internal-encoding))$/ },
   { names: /^(?:node|nodejs|bun)$/, code: /^(?:-e|-p|-pe|--eval|--print)$/, value: /^(?:-[rC]|--(?:require|import|loader|experimental-loader|conditions|env-file|input-type|preload|cwd|config))$/ },
   { names: /^php[\d.]*$/, code: /^-[nqC]*[rBRE]/, cluster: true, value: /^-[cdz]$/, last: /^-[fFS]/ },
   { names: /^rscript$/, code: /^-e$/ },

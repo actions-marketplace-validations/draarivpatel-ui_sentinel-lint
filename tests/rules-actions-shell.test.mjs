@@ -928,3 +928,11 @@ test('actions/expression-dataflow names the program that runs the text', async (
   const [finding] = byRule(result, 'actions/expression-dataflow');
   assert.match(finding.message, /"T" is part of the code that python3 gets on its command line/);
 });
+
+test('actions/expression-dataflow reads a long group of options in a short time', async (t) => {
+  const zeros = '0'.repeat(20_000);
+  const started = performance.now();
+  await accepts(t, [`perl -${zeros}x a.txt "$T"`, `ruby -${zeros}x a.txt "$T"`, `perl -l${zeros}x a.txt "$T"`]);
+  await reports(t, [`perl -${zeros}e "$T"`, `ruby -${zeros}e "$T"`]);
+  assert.ok(performance.now() - started < 10_000);
+});
