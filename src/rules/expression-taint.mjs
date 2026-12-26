@@ -8,6 +8,8 @@
  * here-document bodies.
  */
 
+import { compareText } from '../text.mjs';
+
 const VARIABLE_START = /[A-Za-z_]/;
 const VARIABLE_PART = /[A-Za-z0-9_]/;
 const POSIX_SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh']);
@@ -4218,8 +4220,9 @@ function associativeArrayDeclaration(words, candidates, wordIndex) {
   });
 }
 
-function unsetVariableNames(words, commandIndex) {
-  const names = [];
+/** The fixed operands of `unset`. With an option other than -v, it does not remove variables. */
+function unsetOperands(words, commandIndex) {
+  const operands = [];
   let options = true;
   for (let index = commandIndex + 1; index < words.length; index += 1) {
     const text = staticWordText(words[index]);
@@ -4232,26 +4235,19 @@ function unsetVariableNames(words, commandIndex) {
       return [];
     }
     options = false;
-    if (text !== null && /^[A-Za-z_][A-Za-z0-9_]*$/.test(text)) names.push(text);
+    if (text !== null) operands.push(text);
   }
-  return names;
+  return operands;
+}
+
+function unsetVariableNames(words, commandIndex) {
+  return unsetOperands(words, commandIndex).filter((text) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(text));
 }
 
 function unsetArrayElementNames(words, commandIndex) {
   const names = [];
-  let options = true;
-  for (let index = commandIndex + 1; index < words.length; index += 1) {
-    const text = staticWordText(words[index]);
-    if (options && text === '--') {
-      options = false;
-      continue;
-    }
-    if (options && text !== null && text.startsWith('-')) {
-      if (text === '-v') continue;
-      return [];
-    }
-    options = false;
-    const match = text === null ? null : /^([A-Za-z_][A-Za-z0-9_]*)\[([^\]]+)\]$/.exec(text);
+  for (const text of unsetOperands(words, commandIndex)) {
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)\[([^\]]+)\]$/.exec(text);
     if (match !== null) names.push({ name: match[1], subscript: match[2] });
   }
   return names;
@@ -4953,10 +4949,6 @@ export function analyzeShellTaint(script, initialTaint, { shell = 'bash' } = {})
   }
   events.sort((left, right) => left.start - right.start || left.end - right.end || compareText(left.sourceEnv, right.sourceEnv));
   return { events, tokens: analyzed.tokens, heredocs: analyzed.heredocs, diagnostics };
-}
-
-function compareText(left, right) {
-  return left < right ? -1 : left > right ? 1 : 0;
 }
 
 export const internals = Object.freeze({

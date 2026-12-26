@@ -20,7 +20,7 @@ import { describeExpression, findExpressions, isUntrustedPath } from './rules/ex
 import { BUILTIN_RULES } from './rules/index.mjs';
 import { readWorkflow } from './rules/workflow-steps.mjs';
 import { lowerText, mapEntries, scalarNode, scalarOffset, visitEntries } from './rules/yaml-reader.mjs';
-import { singleLine } from './text.mjs';
+import { compareText, singleLine } from './text.mjs';
 import { writeTarget } from './write-target.mjs';
 
 const FIXABLE_RULE = 'actions/script-injection';
@@ -48,10 +48,6 @@ const REASONS = Object.freeze({
   verify: 'the edited file did not pass the check that follows the edit',
   size: 'the file would become larger than maxFileSize',
 });
-
-function compareText(left, right) {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
 
 function applyEdits(text, edits) {
   let output = '';

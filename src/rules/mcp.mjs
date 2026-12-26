@@ -17,7 +17,7 @@ import {
 } from './helpers.mjs';
 import { getMember, stringValue } from '../json-pos.mjs';
 import { collectMcpCredentials } from './mcp-credentials.mjs';
-import { buildMcpToxicGraph, filesystemServerArgumentScope } from './mcp-graph.mjs';
+import { buildMcpToxicGraph, filesystemServerArgumentScope, packageNameOf } from './mcp-graph.mjs';
 
 const DOCS = 'docs/rules.md#';
 
@@ -40,17 +40,6 @@ export function collectInsecureUrls(text) {
     match = regex.exec(text);
   }
   return urls;
-}
-
-export function packageNameOf(spec) {
-  if (spec.startsWith('@')) {
-    const slash = spec.indexOf('/');
-    const at = spec.indexOf('@', 1);
-    if (at === -1) return spec;
-    return at > slash ? spec.slice(0, at) : spec;
-  }
-  const at = spec.indexOf('@');
-  return at === -1 ? spec : spec.slice(0, at);
 }
 
 export function isPinnedPackageSpec(spec) {

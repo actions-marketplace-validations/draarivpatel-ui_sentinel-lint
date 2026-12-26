@@ -7,14 +7,7 @@
 
 import { getMembers, parseJsonDocument } from '../json-pos.mjs';
 import { noteLimit } from '../limits.mjs';
-
-const MCP_BASENAMES = new Set([
-  'mcp.json',
-  '.mcp.json',
-  'claude_desktop_config.json',
-  'mcp-config.json',
-  'mcp_servers.json',
-]);
+import { MCP_NAMES } from '../surfaces.mjs';
 
 const MCP_SNIFF_CACHE = new WeakMap();
 
@@ -28,7 +21,7 @@ const MCP_SNIFF_CACHE = new WeakMap();
 export function isMcpConfigFile(file) {
   if (file === null || typeof file !== 'object') return false;
   const name = (file.name ?? '').toLowerCase();
-  if (MCP_BASENAMES.has(name)) return true;
+  if (MCP_NAMES.has(name)) return true;
   if (!name.endsWith('.json')) return false;
   if (MCP_SNIFF_CACHE.has(file)) return MCP_SNIFF_CACHE.get(file);
   const text = String(file.text ?? '');

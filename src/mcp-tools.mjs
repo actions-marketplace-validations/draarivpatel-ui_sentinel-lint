@@ -7,7 +7,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { changedSince, filterChanged } from './changed.mjs';
-import { CONFIG_FILE, DEFAULT_CONFIG, parseConfigText, validateConfig } from './config.mjs';
+import { CONFIG_FILE, DEFAULT_CONFIG, isPlainObject, parseConfigText, validateConfig } from './config.mjs';
 import { scan } from './engine.mjs';
 import { explainRule } from './explain.mjs';
 import { formatFixDiff, planFixes } from './fix.mjs';
@@ -102,10 +102,6 @@ export class ToolArgumentsError extends Error {
     super(message);
     this.name = 'ToolArgumentsError';
   }
-}
-
-function isPlainObject(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function checkKeys(args, allowed) {

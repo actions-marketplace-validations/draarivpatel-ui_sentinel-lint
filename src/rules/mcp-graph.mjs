@@ -7,6 +7,7 @@
 import path from 'node:path';
 import { getEntries, getMember, stringValue } from '../json-pos.mjs';
 import { arrayStrings, getMcpServers } from './helpers.mjs';
+import { compareText } from '../text.mjs';
 
 const SOURCE_TOKENS = Object.freeze(new Set([
   'fetch', 'browser', 'playwright', 'puppeteer', 'selenium', 'search', 'websearch', 'brave', 'tavily', 'exa',
@@ -47,10 +48,6 @@ const VERIFIED_IMAGE_EXECUTABLES = new Map([
   ['mcp-server-filesystem', new Set(['mcp-server-filesystem'])],
   ['git-mcp-server', new Set(['git-mcp-server'])],
 ]);
-
-function compareText(left, right) {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
 
 export function packageNameOf(spec) {
   const value = String(spec ?? '');

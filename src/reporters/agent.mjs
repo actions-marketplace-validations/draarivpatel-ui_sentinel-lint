@@ -9,7 +9,7 @@
  */
 
 import { meetsThreshold, severityRank } from '../rule-api.mjs';
-import { singleLine } from '../text.mjs';
+import { plural, singleLine } from '../text.mjs';
 import { VERSION } from '../version.mjs';
 
 const MAX_GROUPS = 50;
@@ -38,10 +38,6 @@ function inline(text, limit) {
 function inlineOrNone(text, limit) {
   const clean = inline(text, limit);
   return clean.length === 0 ? '(none)' : clean;
-}
-
-function plural(count, singular, pluralForm) {
-  return count === 1 ? singular : pluralForm ?? `${singular}s`;
 }
 
 /** Shell quote one argument: bare when safe, single quoted otherwise. */

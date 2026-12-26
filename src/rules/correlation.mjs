@@ -1,6 +1,7 @@
 /** Evidence ordering, chain selection and deterministic correlation. Pure module. */
 
 import { safeEvidenceLabel } from './helpers.mjs';
+import { compareText } from '../text.mjs';
 
 const CHAIN_KINDS = Object.freeze([
   'privileged-ci-agent-control',
@@ -21,10 +22,6 @@ const SURFACE_CLASSES = Object.freeze({
   'supply-chain-ci-agent-control': new Set(['control', 'evasion']),
   'supply-chain-ci-mcp-privilege': new Set(['credential', 'privilege']),
 });
-
-function compareText(left, right) {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
 
 function evidenceRank(entry, kind = null) {
   if (kind !== null && kind.startsWith('supply-chain-') && entry.type === 'workflow/unpinned-action') return -1;

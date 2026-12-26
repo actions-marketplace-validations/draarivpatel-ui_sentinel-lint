@@ -18,10 +18,7 @@ import {
 } from './mcp.mjs';
 import { collectMcpCredentials } from './mcp-credentials.mjs';
 import { filesystemServerArgumentScope } from './mcp-graph.mjs';
-
-function compareText(left, right) {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
+import { compareText } from '../text.mjs';
 
 function add(entries, type, className, file, line, column, message) {
   entries.push({ type, class: className, file: file.path, line, column, message, kind: type });
