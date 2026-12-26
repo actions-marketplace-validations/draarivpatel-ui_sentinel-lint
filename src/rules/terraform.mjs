@@ -129,12 +129,14 @@ function heredocEnd(text, start, name) {
  * `block` around it is `{ type, labels, parent, offset }`. An object and every other
  * pair of braces is a block with the type null.
  * Only the names in `listNames` get a `list`; an object in another list is read like the rest.
+ * With an `initialBlock` the text is the inside of an object that starts at `baseOffset`.
  */
-function readAssignments(text, names, listNames = names) {
+function readAssignments(text, names, listNames = names, initialBlock = null, baseOffset = 0) {
   const found = [];
   // Strings, and the interpolations in them. An interpolation keeps what was read around it.
   const open = [];
-  let block = null;
+  let block = initialBlock;
+  const inObject = initialBlock !== null;
   // The words of this line that can be the head of a block, such as `resource "type" "name"`.
   let head = [];
   // The assignment whose value comes next.
@@ -173,6 +175,8 @@ function readAssignments(text, names, listNames = names) {
         pending.text = value;
         literal = pending;
       } else if (head.length > 0) head.push({ value });
+      // Only the keys of an object can stand in quotes.
+      else if (inObject && value !== undefined) head.push({ value, offset: string.start - 1 + baseOffset });
       pending = null;
     }
   };
@@ -220,7 +224,8 @@ function readAssignments(text, names, listNames = names) {
     }
     if (match[0] === '[' && pending !== null && listNames.has(pending.name)) {
       pending.list = [];
-      list = { items: pending.list, item: undefined, fresh: true, depth: 1 };
+      pending.listOffset = match.index + baseOffset;
+      list = { items: pending.list, item: undefined, fresh: true, depth: 1, setting: pending };
       pending = null;
       continue;
     }
@@ -237,6 +242,7 @@ function readAssignments(text, names, listNames = names) {
       else if ('[({'.includes(match[0])) list.depth += 1;
       else if ('])}'.includes(match[0])) list.depth -= 1;
       if (list.depth === 0) {
+        list.setting.listEnd = index + baseOffset;
         list = null;
         head = [];
       }
@@ -248,7 +254,7 @@ function readAssignments(text, names, listNames = names) {
       continue;
     }
     if (word !== undefined && pending === null && !dotted) {
-      head.push({ value: word, offset: match.index });
+      head.push({ value: word, offset: match.index + baseOffset });
       continue;
     }
     if (word !== undefined && pending !== null) {
@@ -259,8 +265,17 @@ function readAssignments(text, names, listNames = names) {
 
     if (heredoc !== undefined) {
       index = heredocEnd(text, index + 1, heredoc);
-    } else if (match[0] === '=' && head.length === 1 && open.length === 0 && names.has(head[0].value)) {
-      pending = { name: head[0].value, text: undefined, word: undefined, list: undefined, block, offset: head[0].offset };
+    } else if ((match[0] === '=' || (inObject && match[0] === ':')) && head.length === 1 && open.length === 0 && names.has(head[0].value)) {
+      pending = {
+        name: head[0].value,
+        text: undefined,
+        word: undefined,
+        list: undefined,
+        listOffset: undefined,
+        listEnd: undefined,
+        block,
+        offset: head[0].offset,
+      };
       parentheses = 0;
       found.push(pending);
     } else if (match[0] === '{') {
@@ -268,7 +283,7 @@ function readAssignments(text, names, listNames = names) {
         type: head[0]?.value ?? null,
         labels: head.slice(1).map((label) => label.value),
         parent: block,
-        offset: head[0]?.offset ?? match.index,
+        offset: head[0]?.offset ?? match.index + baseOffset,
       };
     } else if (match[0] === '}' && block !== null) {
       block = block.parent;
@@ -280,6 +295,84 @@ function readAssignments(text, names, listNames = names) {
     head = [];
   }
   return found;
+}
+
+/**
+ * The plain objects of the list from `listOffset` to `listEnd`. Expressions are left out. Only
+ * the text of the list is read, so many broken lists do not each search the rest of the file.
+ */
+function literalObjectRanges(file, listOffset, listEnd) {
+  const text = file.slice(listOffset, listEnd);
+  const ranges = [];
+  const delimiters = [{ close: ']' }];
+  let objectStart;
+  let itemStart = true;
+  let afterObject = false;
+  let index = 1;
+  while (index < text.length) {
+    CODE_RE.lastIndex = index;
+    const match = CODE_RE.exec(text);
+    const { heredoc, skip } = match.groups;
+    index = CODE_RE.lastIndex;
+    if (skip !== undefined) continue;
+    if (match[0] === '/*') {
+      const end = text.indexOf('*/', index);
+      if (end === -1) return [];
+      index = end + 2;
+      continue;
+    }
+    if (match[0] === '"') {
+      index = stringEnd(text, match.index, text.length);
+      if (delimiters.length === 1) {
+        if (itemStart) itemStart = false;
+        afterObject = false;
+      }
+      continue;
+    }
+    if (heredoc !== undefined) {
+      index = heredocEnd(text, index + 1, heredoc);
+      if (delimiters.length === 1) {
+        if (itemStart) itemStart = false;
+        afterObject = false;
+      }
+      continue;
+    }
+
+    const current = delimiters.at(-1);
+    if (delimiters.length === 1) {
+      if (match[0] === ']') return ranges;
+      if (match[0] === '\n') {
+        if (itemStart || afterObject) itemStart = true;
+        afterObject = false;
+        continue;
+      }
+      if (match[0] === ',') {
+        itemStart = true;
+        afterObject = false;
+        continue;
+      }
+      if (match[0] === '{' && itemStart) {
+        objectStart = match.index;
+        delimiters.push({ close: '}', object: true });
+        itemStart = false;
+        afterObject = false;
+        continue;
+      }
+      itemStart = false;
+      afterObject = false;
+    }
+    if ('[({'.includes(match[0])) {
+      delimiters.push({ close: { '[': ']', '(': ')', '{': '}' }[match[0]] });
+    } else if (')]}'.includes(match[0])) {
+      if (current.close !== match[0]) return [];
+      const closed = delimiters.pop();
+      if (closed.object) {
+        ranges.push({ start: listOffset + objectStart, end: listOffset + match.index + 1 });
+        afterObject = true;
+      }
+    }
+  }
+  return [];
 }
 
 // Every rule for one setting needs the same reading, so each file is read once for all of them.
@@ -549,6 +642,7 @@ const kmsKeyRotationDisabled = defineRule({
 
 const SECURITY_GROUP_NAMES = new Set([
   'type',
+  'ingress',
   'from_port',
   'to_port',
   'protocol',
@@ -618,8 +712,21 @@ const openSecurityGroupIngress = defineRule({
   fix: 'Restrict cidr_blocks, ipv6_cidr_blocks, cidr_ipv4 or cidr_ipv6 to trusted addresses and narrow the port range to the ports you need.',
   appliesTo: ['**/*.tf'],
   check(ctx) {
+    const assignments = readAssignments(ctx.text, SECURITY_GROUP_NAMES);
+    const objectAssignments = [];
+    for (const assignment of assignments) {
+      if (assignment.name !== 'ingress' || assignment.listEnd === undefined) continue;
+      for (const range of literalObjectRanges(ctx.text, assignment.listOffset, assignment.listEnd)) {
+        const block = { type: 'ingress', labels: [], parent: assignment.block, offset: range.start };
+        const inside = ctx.text.slice(range.start + 1, range.end - 1);
+        for (const setting of readAssignments(inside, SECURITY_GROUP_NAMES, SECURITY_GROUP_NAMES, block, range.start + 1)) {
+          objectAssignments.push(setting);
+        }
+      }
+    }
+
     const groups = new Map();
-    for (const assignment of readAssignments(ctx.text, SECURITY_GROUP_NAMES)) {
+    for (const assignment of [...assignments, ...objectAssignments]) {
       if (assignment.block === null) continue;
       let group = groups.get(assignment.block);
       if (group === undefined) {

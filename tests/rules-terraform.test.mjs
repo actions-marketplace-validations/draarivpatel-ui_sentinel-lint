@@ -836,6 +836,118 @@ test('reads every way to write an open ingress', async (t) => {
   assert.match(found.find((finding) => finding.file === 'all.tf').message, /exposes all ports to 0\.0\.0\.0\/0\./);
 });
 
+test('reads literal ingress object lists and reports each object line', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_security_group" "a" {
+  ingress = [
+    {
+      from_port = 22
+      to_port = 22
+      protocol = "tcp"
+      cidr_blocks = ["0.0.0.0/0"]
+      description = <<-EOT
+        } ] braces in a heredoc do not end the object or list
+      EOT
+    },
+    # Quoted attribute names and commas both work.
+    {
+      "from_port" = 3389
+      "to_port" = 3389
+      "protocol" = "tcp"
+      "ipv6_cidr_blocks" = ["::/0"]
+    }
+  ]
+}
+`,
+  });
+  const findings = byRule(result, OPEN_SECURITY_GROUP_RULE_ID);
+  assert.deepEqual(findings.map((finding) => finding.line), [3, 13]);
+});
+
+test('reads newline-separated literal ingress objects but ignores dynamic and incomplete lists', async (t) => {
+  const result = await scanTree(t, {
+    'literal.tf': `resource "aws_security_group" "a" {
+  ingress = [
+    {
+      from_port = 22
+      to_port = 22
+      protocol = "tcp"
+      cidr_blocks = ["0.0.0.0/0"]
+    }
+    {
+      from_port = 3389
+      to_port = 3389
+      protocol = "tcp"
+      cidr_blocks = ["0.0.0.0/0"]
+    }
+  ]
+}
+`,
+    'dynamic.tf': `resource "aws_security_group" "a" {
+  ingress = [
+    for rule in var.rules :
+    {
+      from_port = 22
+      to_port = 22
+      protocol = "tcp"
+      cidr_blocks = ["0.0.0.0/0"]
+    }
+  ]
+}
+`,
+    'incomplete.tf': `resource "aws_security_group" "a" {
+  ingress = [
+    {
+      from_port = 22
+      to_port = 22
+      protocol = "tcp"
+      cidr_blocks = ["0.0.0.0/0"]
+    }
+`,
+  });
+  assert.deepEqual(
+    byRule(result, OPEN_SECURITY_GROUP_RULE_ID).map((finding) => [finding.file, finding.line]),
+    [['literal.tf', 3], ['literal.tf', 9]],
+  );
+});
+
+test('reads one line ingress objects and leaves out what has to be worked out', async (t) => {
+  const open = 'from_port = 22, to_port = 22, protocol = "tcp", cidr_blocks = ["0.0.0.0/0"]';
+  const sg = (value) => `resource "aws_security_group" "a" {\n  ingress = ${value}\n}\n`;
+  const result = await scanTree(t, {
+    'two.tf': sg(`[{ ${open} }, { ${open.replaceAll('22', '3389')} }]`),
+    'colon.tf': sg(`[{ ${open.replaceAll(' =', ':')} }]`),
+    'quoted-colon.tf': sg('[{ "from_port": 22, "to_port": 22, "protocol": "tcp", "cidr_blocks": ["0.0.0.0/0"] }]'),
+    'beside.tf': sg(`[merge({ ${open} }, var.more), { ${open} }]`),
+    'private.tf': sg(`[{ ${open.replace('0.0.0.0/0', '10.0.0.0/8')} }]`),
+    'https.tf': sg(`[{ ${open.replaceAll('22', '443')} }]`),
+    'for.tf': sg(`[for port in var.ports : { ${open} }]`),
+    'conditional.tf': sg(`var.open ? [{ ${open} }] : []`),
+    'conditional-item.tf': sg(`[var.open ? { ${open} } : { ${open} }]`),
+    'concat.tf': sg(`concat([{ ${open} }], var.more)`),
+    'variable-port.tf': sg(`[{ ${open.replaceAll('= 22', '= var.port')} }]`),
+    'comment.tf': sg(`[ # { ${open} }\n  ]`),
+    'egress.tf': sg(`[]\n  egress = [{ ${open} }]`),
+    'module.tf': `module "a" {\n  ingress = [{ ${open} }]\n}\n`,
+    'nested.tf': `resource "aws_security_group" "a" {\n  other {\n    ingress = [{ ${open} }]\n  }\n}\n`,
+  });
+  assert.deepEqual(
+    byRule(result, OPEN_SECURITY_GROUP_RULE_ID).map((finding) => [finding.file, finding.line]).sort(),
+    [['beside.tf', 2], ['colon.tf', 2], ['quoted-colon.tf', 2], ['two.tf', 2], ['two.tf', 2]],
+  );
+});
+
+test('reads many broken ingress lists and a huge ingress object', async (t) => {
+  const open = '  ingress {\n    from_port = 22\n    to_port = 22\n    protocol = "tcp"\n    cidr_blocks = ["0.0.0.0/0"]\n  }\n';
+  const started = performance.now();
+  const result = await scanTree(t, {
+    'broken.tf': 'ingress = ["\n"<<X"]\n'.repeat(25_000) + 'ingress = ["\n"/*"]\n'.repeat(25_000),
+    'huge.tf': `resource "aws_security_group" "a" {\n${open}  ingress = [{ ${'type=1,'.repeat(130_000)} }]\n}\n`,
+  });
+  assert.deepEqual(byRule(result, OPEN_SECURITY_GROUP_RULE_ID).map((finding) => [finding.file, finding.line]), [['huge.tf', 2]]);
+  assert.ok(performance.now() - started < 10_000);
+});
+
 test('keeps an ingress clean that is not open, or not known to be open', async (t) => {
   const result = await scanTree(t, {
     'udp.tf': group(['from_port = 22', 'to_port = 22', 'protocol = "udp"', OPEN]),
