@@ -4724,7 +4724,9 @@ function analyzeTokens(tokens, state, events, outerContext) {
         }
       }
       for (const element of unsetArrayElementNames(words, resolved.effectiveIndex)) {
-        if (state.getArray(element.name)?.exact === true) state.setArray(element.name, unknownArrayModel());
+        const whole = replacesArray && (element.subscript === '@' || element.subscript === '*');
+        if (whole) splitScopes?.write(current, element.name);
+        weakenArrayModel(state, element.name, whole);
       }
     }
 
