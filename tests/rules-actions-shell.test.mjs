@@ -175,6 +175,20 @@ test('actions/expression-dataflow keeps the array source when only one element c
   assert.deepEqual(events.map((event) => event.sourceEnv), ['T']);
 });
 
+test('actions/expression-dataflow reports each split array source once', async (t) => {
+  const script = 'files=($T $U); tar "${files[@]}"';
+  const yaml = workflow(script).replace('        run:', '          U: ${{ github.event.pull_request.body }}\n        run:');
+  const result = await scanTree(t, { [WORKFLOW]: yaml });
+  const findings = byRule(result, 'actions/expression-dataflow');
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings.map((finding) => finding.related[0].line).sort(), [8, 9]);
+  for (const finding of findings) assert.doesNotMatch(finding.message, /mapfile/);
+
+  const copied = 'files=("$A" $T $U $T); args=("${files[@]}"); tar "${args[@]}"';
+  const { events } = analyzeShellTaint(copied, ['A', 'T', 'U'].map((name) => ({ name, sourceEnv: name })));
+  assert.deepEqual(events.map((event) => event.sourceEnv), ['T', 'U']);
+});
+
 test('actions/expression-dataflow keeps one report for an already unsafe array use', () => {
   for (const [use, kind] of [
     ['"${files[@]}"', 'command-word'],

@@ -2802,7 +2802,8 @@ function arraySplitScopes(commands, blocks, state) {
 
 // Bash splits an ordinary unquoted element before storing it. Keep the source
 // separate from the strongest use, which might be a different, quoted element.
-function splitArraySource(word, assignment, state, scanState, context) {
+function splitArraySources(word, assignment, state, scanState, context) {
+  const sources = new Map();
   const splits = context.fixedValue('IFS') !== '';
   for (const element of word.arrayElements) {
     if (!chargeAnalysisWork(context, element.parts.length)) return null;
@@ -2811,7 +2812,11 @@ function splitArraySource(word, assignment, state, scanState, context) {
       if (part.name === undefined) continue;
       if (part.arraySubscript === '@' && !part.arrayOperation) {
         const previous = state.getArray(part.name)?.split;
-        if (previous) return previous;
+        if (previous) {
+          if (!chargeAnalysisWork(context, previous.length)) return null;
+          for (const source of previous) if (!sources.has(source.sourceEnv)) sources.set(source.sourceEnv, source);
+          continue;
+        }
       }
       if (!splits || part.quoted !== 'unquoted') continue;
       const source = scanState.get(part.name);
@@ -2822,10 +2827,10 @@ function splitArraySource(word, assignment, state, scanState, context) {
       if (provenance.weak || (provenance.number && isWholeValue(part))) continue;
       const split = copyProvenance(assignment.name, word, { provenance }, false);
       split.canUseMapfile = !assignment.appends && word.arrayElements.length === 1 && element.parts.length === 1 && isWholeValue(part) && provenance.original === true;
-      return split;
+      if (!sources.has(split.sourceEnv)) sources.set(split.sourceEnv, split);
     }
   }
-  return null;
+  return sources.size > 0 ? [...sources.values()] : null;
 }
 
 function propagateAssignment(word, state, scanState, canClear, mustRun, context, clearName, keep, noteTaintAddition = null, forceUnknownArray = false, replacesArray = mustRun) {
@@ -2835,7 +2840,7 @@ function propagateAssignment(word, state, scanState, canClear, mustRun, context,
   const arrayModel = arrayModelAfterAssignment(word, state, scanState, context, assignment, mustRun, forceUnknownArray);
   if (context.bashArrays && word.arrayAssignment && !arrayModel.associative) {
     const previous = assignment.appends || !replacesArray ? state.getArray(assignment.name)?.split : null;
-    arrayModel.split = previous ?? splitArraySource(word, assignment, state, scanState, context);
+    arrayModel.split = previous ?? splitArraySources(word, assignment, state, scanState, context);
   }
   const updateArrayShape = () => {
     if (arrayModel !== null) state.setArray(assignment.name, arrayModel);
@@ -4679,7 +4684,8 @@ function analyzeTokens(tokens, state, events, outerContext) {
           addEvent(events, part, provenance, 'unquoted');
         } else if (part.quoted === 'double' && part.arraySubscript === '@' && !part.arrayOperation && !word.casePattern && !word.caseSubject) {
           const split = state.getArray(part.name)?.split;
-          if (split) addEvent(events, part, split, 'array-splitting');
+          if (split && !chargeAnalysisWork(context, split.length)) return;
+          for (const source of split ?? []) addEvent(events, part, source, 'array-splitting');
         }
       }
 
