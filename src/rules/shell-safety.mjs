@@ -37,6 +37,9 @@ const RUNNERS = new Set([
 const INERT = new Set(['echo', 'printf', 'mkdir', 'rm', 'chmod', 'chown', 'test']);
 // These may repeat too. They are not INERT, as a variable can name a downloaded package.
 const PACKAGE_MANAGERS = new Set(['apt-get', 'apt', 'apk', 'yum', 'dnf']);
+// Next to a download with a printed address, these start nothing either.
+const FILE_COMMANDS = new Set(['cd', 'set', 'mv', 'cp', 'ln', 'install']);
+const SYSTEM_PROGRAM = /^(?:\/usr(?:\/local)?)?\/s?bin\/[^/]+$/;
 // A path, pattern, package file, config file or setting can hand them a download.
 const OWN_INPUT = /[/*?[\]~]|\.(?:deb|rpm|apk)$|^-(?:[A-Za-z]*[co]|-(?:con|opt|repo|setopt))/;
 
@@ -80,12 +83,16 @@ function isPlainCommand(words, piped, state, depth) {
   // What a substitution prints is unknown text. It is only harmless as the
   // address of a download, and only where no option is waiting for a value:
   // the word before it is not an option, or is a cluster that takes no value.
-  for (const [index, word] of args.entries()) {
+  let before = null;
+  for (const word of args) {
+    // The shell takes the target of a redirection away, so an option still waits.
+    if (word.target) continue;
+    const option = before;
+    before = word;
     if (!word.substitution) continue;
     if (programName !== 'curl' && programName !== 'wget') return false;
-    const before = words[index];
-    if (index > 0 && !before.substitution && before.text.startsWith('-')) {
-      const cluster = /^-(\w+)$/.exec(before.text);
+    if (option !== null && !option.substitution && option.text.startsWith('-')) {
+      const cluster = /^-(\w+)$/.exec(option.text);
       if (cluster === null || ![...cluster[1]].every((letter) => NO_VALUE_OPTIONS[programName].has(letter))) return false;
     }
     state.substitution = true;
@@ -119,14 +126,13 @@ function isPlainCommand(words, piped, state, depth) {
   // An argument can name a shell, or be a command for something else. A
   // substitution is judged by reading what is inside it, not by its text.
   if (args.some((word) => !word.substitution && (NAMES_A_SHELL.test(word.text) || (word.text.includes('|') && DOWNLOADER.test(word.text))))) return false;
+  // Written as a path it can be a downloaded file with the name of a known tool.
+  const asPath = program.text.includes('/');
+  if (asPath) state.runsOther = true;
   if (name === 'command' && args.length === 2 && args[0].text === '-v') return true;
   if (RUNNERS.has(name)) return false;
   if (FILTERS.has(name)) {
-    // Written as a path it can be a downloaded file with the name of a known tool.
-    if (program.text.includes('/')) {
-      state.started.push(name);
-      state.runsPath = true;
-    }
+    if (asPath && !SYSTEM_PROGRAM.test(program.text)) state.started.push(name);
     return true;
   }
   if (piped) return false;
@@ -134,10 +140,7 @@ function isPlainCommand(words, piped, state, depth) {
   if (repeatable) state.repeatable.set(name, (state.repeatable.get(name) ?? 0) + 1);
   else if (name !== 'curl' && name !== 'wget') {
     state.started.push(name);
-    // A program written as a path can be the file a download was saved as,
-    // but only a substitution can have chosen that path: without one,
-    // `wget -qO- x.test | wc -c && /usr/bin/true` stays plain.
-    if (program.text.includes('/')) state.runsPath = true;
+    if (!FILE_COMMANDS.has(program.text)) state.runsOther = true;
   }
   return true;
 }
@@ -188,7 +191,8 @@ function isPlainScript(text, state, depth) {
     }
     const redirection = words.length === 0 ? null : take(REDIRECTION, text, index);
     if (redirection !== null) {
-      redirectTarget = true;
+      // `2>&1` names no file.
+      redirectTarget = !/&\d$/.test(redirection[0]);
       index += redirection[0].length;
       continue;
     }
@@ -213,8 +217,9 @@ function isPlainScript(text, state, depth) {
     }
     const word = take(WORD, text, index);
     if (word === null) return false;
+    const target = redirectTarget;
     redirectTarget = false;
-    words.push({ text: word[1] ?? word[2] ?? word[3], quoted: word[3] === undefined, expands: word[2]?.includes('$') === true });
+    words.push({ text: word[1] ?? word[2] ?? word[3], quoted: word[3] === undefined, expands: word[2]?.includes('$') === true, target });
     index += word[0].length;
   }
   return isPlainCommand(words, piped, state, depth);
@@ -222,18 +227,17 @@ function isPlainScript(text, state, depth) {
 
 /** True when the whole command is understood and no shell gets a download. */
 function isPlain(text) {
-  const state = { names: new Map(), started: [], repeatable: new Map(), runsFile: false, runsPath: false, substitution: false };
+  const state = { names: new Map(), started: [], repeatable: new Map(), runsFile: false, runsOther: false, substitution: false };
   // A file that is named twice can be a download that is started afterwards.
   if (!isPlainScript(text, state, 0) || state.started.some((name) => state.names.get(name) !== 1)) return false;
   // Such a command may repeat, but a download saved under its name is still noticed.
   if ([...state.repeatable].some(([name, uses]) => state.names.get(name) !== uses)) return false;
-  // Wget picks the name of the file itself, and so does curl -O. What a
-  // substitution prints can also hold options, so once one was accepted as an
-  // address, running a file or a path can be running that download.
-  // A known tool written as a path is only a worry with a substitution: the
-  // printed text can hold options that save the download under that path,
-  // while `curl x.test | /usr/bin/tar xz` stays plain.
-  return !(state.runsFile && (state.names.has('wget') || state.substitution)) && !(state.runsPath && state.substitution);
+  // What a substitution prints can also hold options that choose the file. Next
+  // to one, any program that is not known here can start that download, such as
+  // `./go`, `/tmp/unzip` or `gosu nobody ./go`.
+  if (state.substitution && (state.runsFile || state.runsOther)) return false;
+  // Wget picks the name of the file itself.
+  return !(state.runsFile && state.names.has('wget'));
 }
 
 /**
