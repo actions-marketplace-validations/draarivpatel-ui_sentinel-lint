@@ -28,6 +28,9 @@ export const safeArrays = [
 ];
 
 export const splitArrays = [
+  'function log { echo "$1"; }; files=($T); if false; then files=("$T"); fi; tar "${files[@]}"',
+  'files=($T); if false; then files=(); fi; tar "${files[@]}"; function log { echo "$1"; }',
+  'case x in\n(if) :;; esac; files=($T); if false; then files=(); fi; tar "${files[@]}"',
   'function f { local files=($T); tar "${files[@]}"; }; f',
   'files=($T); function f {\n local files=(); }; f; if false; then files=(); fi; tar "${files[@]}"',
   'U="$T"; files=($T $U); tar "${files[@]}"',

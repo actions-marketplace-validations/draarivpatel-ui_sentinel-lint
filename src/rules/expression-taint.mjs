@@ -2051,8 +2051,7 @@ function splitSimpleCommands(tokens, bashArrays = false) {
       // from the declaration. Give the body the same boundary as f() { ... }.
       if (hasArrays && current.length === 2 && unquotedStaticWordText(token) === '{' &&
           unquotedStaticWordText(current[0].word) === 'function' && current[1].type === 'word') {
-        const next = tokens[index + 1];
-        if (next?.operator === 'newline' || next?.arrayAssignment || (next?.type === 'word' && ['local', 'declare'].includes(staticWordText(next)))) finish();
+        finish();
       }
       if (pendingRedirection !== null) {
         current.push({ type: 'redirection-target', operator: pendingRedirection, word: token });
@@ -4350,7 +4349,9 @@ function analyzeTokens(tokens, state, events, outerContext) {
     // Inside a block, only a conditional command or a separate process
     // can skip a replacement on the path to the next command.
     const startsGroup = command.groupFrame !== null && classification.frameOps.some((op) => op.kind === 'group' && op.op === 'open');
-    const replacesArray = context.taintClearingEnabled !== false && classification.identityCertain && (!command.conditional || startsGroup) && !command.ownShell;
+    // Without matching blocks there is nowhere to restore an optional write.
+    const replacesArray = context.taintClearingEnabled !== false && classification.identityCertain &&
+      (blocks !== null || command.executionCertain) && (!command.conditional || startsGroup) && !command.ownShell;
     if (splitScopes && replacesArray && command.inFunctionBody && (resolved.commandName === 'declare' || resolved.commandName === 'local')) {
       for (const word of words.slice(resolved.effectiveIndex + 1)) {
         const text = staticWordText(word);
