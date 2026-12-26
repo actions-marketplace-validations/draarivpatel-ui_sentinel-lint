@@ -7,7 +7,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { changedSince, filterChanged } from './changed.mjs';
-import { CONFIG_FILE, DEFAULT_CONFIG, validateConfig } from './config.mjs';
+import { CONFIG_FILE, DEFAULT_CONFIG, parseConfigText, validateConfig } from './config.mjs';
 import { scan } from './engine.mjs';
 import { explainRule } from './explain.mjs';
 import { formatFixDiff, planFixes } from './fix.mjs';
@@ -215,7 +215,7 @@ async function safeConfig(folder) {
     if (!stat.isFile()) throw new Error(`${CONFIG_FILE} is not a regular file`);
     if (stat.size > MAX_CONFIG_BYTES) throw new Error(`${CONFIG_FILE} is larger than 1 MiB`);
     present = true;
-    raw = JSON.parse((await fs.readFile(candidate, 'utf8')).replace(/^\uFEFF/, ''));
+    raw = parseConfigText(await fs.readFile(candidate, 'utf8'));
   } catch (error) {
     if (present || error.message.startsWith(CONFIG_FILE)) throw error;
     if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
