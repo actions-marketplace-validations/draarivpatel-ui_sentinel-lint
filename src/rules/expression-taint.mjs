@@ -12,7 +12,8 @@ const VARIABLE_START = /[A-Za-z_]/;
 const VARIABLE_PART = /[A-Za-z0-9_]/;
 const POSIX_SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh']);
 const ASSIGNMENT_BUILTINS = new Set(['export', 'readonly', 'declare', 'local']);
-const REDIRECTION_OPERATORS = new Set(['<', '>', '>>', '<<', '<<-', '>|', '<>', '<&']);
+const REDIRECTION_OPERATORS = new Set(['<', '>', '>>', '<<', '<<-', '>|', '<>', '<&', '>&']);
+const OUTPUT_FD_DUPLICATION_RE = /^>&[ \t]*(?:\d+|-|"\d+"|"-"|'\d+'|'-')(?=$|[\s;&|<>()])/;
 const BOTH_OUTPUTS_RE = /^(?:&>>?(?![>(&])|>&(?=[ \t]*(?:"(?!\$)|[^\s\d$;&|<>()"-])))/;
 const SEPARATOR_OPERATORS = new Set(['newline', ';', ';;', '&', '&&', '||', '(', ')']);
 const RESERVED_COMMAND_PREFIXES = new Set(['then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', 'time', '{']);
@@ -531,6 +532,12 @@ export function lexShell(input, baseOffset = 0, depth = 0, diagnostics = [], bud
       const two = text.slice(index, index + 2);
       const three = text.slice(index, index + 3);
       // `&> file`, `&>> file` and `>& file` write the output and the errors to one file.
+      if (two === '>&' && OUTPUT_FD_DUPLICATION_RE.test(text.slice(index, index + 64))) {
+        finishWord();
+        pushOperator(tokens, '>&', baseOffset + index, baseOffset + index + 2);
+        index += 2;
+        continue;
+      }
       const both = two === '&>' || two === '>&' ? BOTH_OUTPUTS_RE.exec(text.slice(index, index + 64))?.[0] : undefined;
       if (both !== undefined) {
         finishWord();
@@ -705,13 +712,13 @@ function fileKey(word) {
 }
 
 /** The descriptor in front of a redirection operator, or the default standard input. */
-function redirectionFdBefore(command, operatorIndex) {
+function redirectionFdBefore(command, operatorIndex, defaultFd = 0) {
   const before = command[operatorIndex - 1];
-  if ((before?.type !== 'word' && before?.type !== 'redirection-fd') || before.word.end !== command[operatorIndex]?.token.start) return 0;
+  if ((before?.type !== 'word' && before?.type !== 'redirection-fd') || before.word.end !== command[operatorIndex]?.token.start) return defaultFd;
   const text = staticWordText(before.word);
   if (text !== null && /^\d+$/.test(text)) return Number(text);
   const dynamic = text === null ? null : /^\{[A-Za-z_]\w*\}$/.test(text);
-  return dynamic === true ? text : 0;
+  return dynamic === true ? text : defaultFd;
 }
 
 /** One input redirection target, with the descriptor it uses and whether it is a here-string. */
@@ -1578,11 +1585,9 @@ function numberGuards(commands, writes) {
   const endOfList = (index) => {
     const isEnd = (at) => ['newline', ';', ';;', ')', undefined].includes(behind(at)[0]);
     if (isPlain(commands[index])) return isEnd(index) ? index : -1;
-    const [last] = commands[index].slice(-1);
-    const target = commands[index + 1];
-    const toDescriptor = last.type === 'redirection-operator' && last.token.operator === '>' && isPlain(commands[index].slice(0, -1)) &&
-      behind(index).length === 1 && behind(index)[0] === '&' && target?.length === 1 && /^\d$/.test(staticWordText(target[0].word) ?? '');
-    return toDescriptor && isEnd(index + 1) ? index + 1 : -1;
+    const [operator, target] = commands[index].slice(-2);
+    const toDescriptor = operator?.token?.operator === '>&' && /^\d$/.test(staticWordText(target?.word) ?? '') && isPlain(commands[index].slice(0, -2));
+    return toDescriptor && isEnd(index) ? index : -1;
   };
   const opens = (index) => commands[index].classification.frameOps.some((operation) => operation.op === 'open');
   const leaves = (index) => {
@@ -2359,6 +2364,7 @@ function commandOutputKind(command, words, context, uses, state) {
 function mergesErrorOutput(tokens) {
   return tokens.some((token, index) => {
     const next = tokens[index + 1];
+    if (token.operator === '>&') return staticWordText(next) !== '2';
     if (token.type !== 'operator' || next?.type !== 'operator' || next.operator !== '&' || next.start !== token.end) return false;
     return token.operator === '|' || (token.operator === '>' && staticWordText(tokens[index + 2]) !== '2');
   });
@@ -2414,7 +2420,7 @@ function heredocUse(tokens, state, context, depth) {
 
 // The shell keeps text of an earlier command in these, such as its last argument in $_.
 const EARLIER_TEXT_NAMES = new Set(['_', 'BASH_ARGV', 'BASH_COMMAND', 'BASH_REMATCH', 'MATCH', 'match']);
-const PLAIN_LIST_OPERATORS = new Set(['newline', ';', '&&', '||', '|', '<', '>', '>>', '>|', '<>', '<&']);
+const PLAIN_LIST_OPERATORS = new Set(['newline', ';', '&&', '||', '|', '<', '>', '>>', '>|', '<>', '<&', '>&']);
 
 /**
  * The commands of a substitution when it is a plain list of pipelines, or null.
@@ -3418,6 +3424,43 @@ function sedProgramActs(texts) {
   });
 }
 
+const PSQL_SHORT_OPTIONS_WITH_VALUE = /^[A-Za-z]*?([cdfhLoPpUv])(.*)$/;
+const MAKE_SHORT_FILE_OPTION = /^[A-Za-z]*?(f)(.*)$/;
+const PSQL_LONG_OPTIONS_WITH_VALUE = /^--(?:command|dbname|host|log-file|output|port|pset|set|username|variable)$/;
+
+/** True when a file option selects standard input, including the attached spelling. */
+function readsStdinFile(texts, program) {
+  const psql = program === 'psql';
+  const shortOption = psql ? PSQL_SHORT_OPTIONS_WITH_VALUE : MAKE_SHORT_FILE_OPTION;
+  const isStdin = (text) => text === '-' || INPUT_FILES.has(text);
+  for (let index = 0; index < texts.length; index += 1) {
+    const text = texts[index];
+    if (text === '--') break;
+    if (text?.startsWith('--')) {
+      const equals = text.indexOf('=');
+      const option = equals === -1 ? text : text.slice(0, equals);
+      if (option === '--file' || (!psql && option === '--makefile')) {
+        if (isStdin(equals === -1 ? texts[++index] : text.slice(equals + 1))) return true;
+      } else if (psql && equals === -1 && PSQL_LONG_OPTIONS_WITH_VALUE.test(option)) {
+        index += 1;
+      }
+    } else if (text?.startsWith('-')) {
+      const match = shortOption.exec(text.slice(1));
+      if (match === null) continue;
+      const [, flag, attached] = match;
+      const value = attached || texts[++index];
+      if (flag === 'f' && isStdin(value)) return true;
+    }
+  }
+  return false;
+}
+
+function inputProgramRole(name, texts) {
+  if (name === 'psql' && readsStdinFile(texts, name)) return 'code';
+  if (texts.some((text) => text === null || /^(?:-[A-Za-z]*[cef]|--(?:command|execute|file)\b.*)$/.test(text))) return null;
+  return name === 'sqlite3' && texts.filter((text) => !text.startsWith('-')).length > 1 ? null : 'code';
+}
+
 /** What ssh does with its input: a remote shell runs it, and a plain remote program reads it. */
 function sshInputRole(texts) {
   let index = 0;
@@ -3426,9 +3469,18 @@ function sshInputRole(texts) {
   if (remote.length === 0) return 'code';
   if (remote.includes(null)) return null;
   const line = remote.join(' ');
+  // Read quoted arguments as words without interpreting them as remote commands.
+  if (line.length <= 1024 && /^(?:[\w \t./=:,@%+-]|'[^'\r\n]*'|"[^"$`\\\r\n]*")*$/.test(line)) {
+    const [program = null, ...args] = lexShell(line).map(staticWordText);
+    const name = commandBaseName(program);
+    if (INPUT_PROGRAMS.has(name)) return inputProgramRole(name, args);
+    if (/^g?make$/.test(name)) return readsStdinFile(args, name) ? 'code' : null;
+    // The arguments to a plain reader are text, even if they name a shell.
+    if (DATA_READERS.has(name) && !/^(?:[gm]?awk|sed|sort|tee)$/.test(name)) return 'data';
+  }
   const names = line.split(/[\s;&|(){}"'`]+/).map(commandBaseName);
   if (names.some((name) => POSIX_SHELLS.has(name) || INTERPRETER_RE.test(name) || INPUT_RUNNERS.has(name) || /^(?:eval|source|xargs|parallel)$/.test(name))) return 'code';
-  return DATA_READERS.has(names[0]) && /^[\w\s./=:,@%+-]*$/.test(line) && !/^(?:g?awk|mawk|sed|sort|tee)$/.test(names[0]) ? 'data' : null;
+  return null;
 }
 
 /** What a program does with its input: 'data', 'code', or null when that is not known. */
@@ -3455,8 +3507,8 @@ function inputRole(words, { commandName, baseName, effectiveIndex }) {
   }
   if (baseName === 'ssh') return sshInputRole(texts);
   if (INPUT_RUNNERS.has(baseName)) return 'code';
-  if (INPUT_PROGRAMS.has(baseName)) return texts.some((text) => text === null || /^(?:-[A-Za-z]*[cef]|--(?:command|execute|file)\b.*)$/.test(text)) || (baseName === 'sqlite3' && texts.filter((text) => !text.startsWith('-')).length > 1) ? null : 'code';
-  if (/^g?make$/.test(baseName)) return texts.some((text, index) => /^(?:-[A-Za-z]*f|--(?:make)?file=?)(?:-|\/dev\/stdin)$/.test(text ?? '') || (/^(?:-[A-Za-z]*f|--(?:make)?file)$/.test(text ?? '') && (texts[index + 1] === '-' || INPUT_FILES.has(texts[index + 1])))) ? 'code' : null;
+  if (INPUT_PROGRAMS.has(baseName)) return inputProgramRole(baseName, texts);
+  if (/^g?make$/.test(baseName)) return readsStdinFile(texts, baseName) ? 'code' : null;
   if (SHELL_CARRIERS.has(baseName)) return baseName === 'su' || texts.some((text) => POSIX_SHELLS.has(commandBaseName(text)) || INTERPRETER_RE.test(commandBaseName(text) ?? '')) ? 'code' : null;
   if (baseName === 'git') return /^(?:commit|tag|notes|hash-object|interpret-trailers|stripspace|check-ignore)$/.test(texts[0] ?? '') ? 'data' : null;
   if (baseName === 'gh') return /^(?:api|issue|pr|release|gist)$/.test(texts[0] ?? '') ? 'data' : null;
@@ -3587,13 +3639,20 @@ function shellInputSource(words, { commandName, baseName, effectiveIndex }) {
   return isShell ? { stdin: true } : null;
 }
 
-/** The output file redirection target, or null when there is none. */
-function outputFileTarget(command) {
-  let found = null;
-  for (const item of command) {
-    if (item.type !== 'redirection-target' || !['>', '>>', '>|'].includes(item.operator)) continue;
-    const text = fileKey(item.word);
-    found = text === '' ? null : { text, append: item.operator === '>>' };
+/**
+ * The last stdout redirection: a file, null for a descriptor, or undefined
+ * when it still uses the output from outside this command.
+ */
+function stdoutFileTarget(command) {
+  let found;
+  for (const [index, item] of command.entries()) {
+    if (item.type !== 'redirection-target' || redirectionFdBefore(command, index - 1, 1) !== 1) continue;
+    if (item.operator === '>&') {
+      if (staticWordText(item.word) !== '1') found = null;
+    } else if (['>', '>>', '>|'].includes(item.operator)) {
+      const text = fileKey(item.word);
+      found = text === '' ? null : { text, append: item.operator === '>>' };
+    }
   }
   return found;
 }
@@ -3616,7 +3675,7 @@ function teeTargets(words, commandIndex) {
 }
 
 /** Remember what a command such as `cat input > file` or `tee file` put into a file. */
-function noteFileWrite(command, words, inputUse, state) {
+function noteFileWrite(command, words, inputUse, stdoutTargets, preCommandState, state, context) {
   const { candidates, identityCertain } = command.classification;
   const copy = candidates.find(({ baseName }) => /^(?:cp|mv|ln|install)$/.test(baseName));
   if (copy !== undefined) {
@@ -3629,15 +3688,26 @@ function noteFileWrite(command, words, inputUse, state) {
   if (candidate === undefined || QUIET_COMMANDS.has(candidate.baseName) || DIGEST_COMMANDS.has(candidate.baseName)) return;
   const copies = candidate.baseName === 'cat' && catCopiesStdin(words, candidate.effectiveIndex);
   if (candidate.baseName === 'cat' && !copies) return;
-  const target = outputFileTarget(command);
-  const targets = [...(target === null ? [] : [target]), ...(candidate.baseName === 'tee' ? teeTargets(words, candidate.effectiveIndex) : [])];
+  const targets = candidate.baseName === 'tee' ? [...stdoutTargets, ...teeTargets(words, candidate.effectiveIndex)] : stdoutTargets;
+  if (targets.length === 0) return;
+  const printsArguments = ARGUMENT_COPIES.has(candidate.baseName) && !context.functionNames.has(candidate.commandName);
+  let outputUse = inputUse;
+  if (printsArguments) {
+    const args = words.slice(candidate.effectiveIndex + 1);
+    const texts = args.map(staticWordText);
+    const format = candidate.baseName === 'printf'
+      ? (texts[0]?.startsWith('-v') ? 'plain' : printfOutputKind(texts))
+      : 'arguments';
+    outputUse = format === 'plain' ? null : strongestUse(args.flatMap((word) => word.parts), preCommandState, context, 0).found;
+    if (outputUse !== null && format === 'quoted') outputUse = { ...outputUse, shellQuoted: true };
+  }
   for (const { text, append } of targets) {
-    const replaces = copies && identityCertain === true && command.executionCertain === true && !append;
-    if (inputUse === null || inputUse === undefined) {
+    const replaces = (copies || printsArguments) && identityCertain === true && command.executionCertain === true && !append;
+    if (outputUse === null || outputUse === undefined) {
       if (replaces) state.deleteFile(text);
       continue;
     }
-    const use = { ...inputUse, derived: true };
+    const use = { ...outputUse, derived: true };
     state.setFile(text, replaces ? use : strongerUse(state.getFile(text) ?? null, use));
   }
 }
@@ -3983,6 +4053,8 @@ function analyzeTokens(tokens, state, events, outerContext) {
   // Descriptors that the command around this code already opened, and later the
   // ones that a bare exec opens. Nothing is known about other shell input.
   const persistentFdInputs = new Map(outerContext.fdInputs ?? []);
+  // A bare exec can redirect the output of later commands into the same file.
+  const persistentOutputFiles = new Set();
 
   for (const [commandIndex, command] of commands.entries()) {
     if (!chargeAnalysisWork(context, Math.max(1, command.length))) return;
@@ -4077,6 +4149,15 @@ function analyzeTokens(tokens, state, events, outerContext) {
       store(name, { ...provenance, stored: current === undefined || current.stored === true });
     };
 
+    const stdoutFile = stdoutFileTarget(command);
+    let stdoutTargets = [];
+    if (stdoutFile === undefined && command.pipesToNext !== true) {
+      if (!chargeAnalysisWork(context, persistentOutputFiles.size)) return;
+      stdoutTargets = [...persistentOutputFiles].map((text) => ({ text, append: true }));
+    } else if (stdoutFile !== null && stdoutFile !== undefined) {
+      stdoutTargets = [stdoutFile];
+    }
+
     // Inputs visible on numbered descriptors here: persistent ones, then the
     // redirection of a surrounding loop, then the command's own redirections.
     const directInputUses = inputRedirectionUses(command, preCommandState, context);
@@ -4090,13 +4171,20 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const script = scriptSource(command, words, tokens, context);
     if (script !== null) reportOutput(script, preCommandState, events, context, script.consumer);
     if (command.pipedFrom !== null || command.readsFrom !== -1) {
-      const reads = candidates.some((candidate) => READS_INPUT.has(candidate.commandName) || inputRole(words, candidate) === 'code' || outputFileTarget(command) !== null || context.functionsRunInput);
+      const reads = candidates.some((candidate) => READS_INPUT.has(candidate.commandName) || inputRole(words, candidate) === 'code' || stdoutTargets.length > 0 || context.functionsRunInput);
       const [start, end] = command.readsFrom === -1 ? [command.pipedFrom.start, command.pipedFrom.end] : [command.readsFrom + 1, groupEnd(tokens, command.readsFrom)];
       fdInputs.set(0, reads ? streamedUse(tokens, start, end, preCommandState, context) : null);
     }
     mergeInputUses(fdInputs, directInputUses);
     const bareExec = bareExecCommand(words, classification);
     if (bareExec) {
+      if (stdoutFile !== undefined && !command.ownShell && !command.inFunctionBody && frames.every((frame) => frame.ownShell !== true)) {
+        if (command.executionCertain === true) persistentOutputFiles.clear();
+        if (stdoutFile !== null) {
+          persistentOutputFiles.add(stdoutFile.text);
+          if (command.executionCertain === true && !stdoutFile.append) state.deleteFile(stdoutFile.text);
+        }
+      }
       for (const [fd, use] of directInputUses) {
         persistentFdInputs.set(fd, command.executionCertain === true ? use : strongerUse(persistentFdInputs.get(fd) ?? null, use));
       }
@@ -4116,7 +4204,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
     const stdinInputUse = inputAtFd(stdinFd, stdinFdUnknown);
     context.fdInputs = fdInputs;
     context.stdinInputUse = stdinInputUse;
-    noteFileWrite(command, words, stdinInputUse, state);
+    noteFileWrite(command, words, stdinInputUse, stdoutTargets, preCommandState, state, context);
 
     for (const candidate of candidates) {
       const source = shellInputSource(words, candidate);

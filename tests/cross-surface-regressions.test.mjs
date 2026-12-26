@@ -3325,6 +3325,51 @@ test('text in a pipe or a process substitution is followed into what runs it', (
   ]) assert.deepEqual(events(script), [], script);
 });
 
+test('script files carry tainted output from arguments and inherited stdout', () => {
+  for (const script of [
+    'echo "$TAINTED" > fixture.sh\nbash fixture.sh',
+    'printf "%s\\n" "$TAINTED" >> fixture.sh\nbash fixture.sh',
+    'exec > fixture.sh\ncat <<< "$TAINTED"\nbash fixture.sh',
+    'exec 1> fixture.sh\nprintf "%s" "$TAINTED"\nbash fixture.sh',
+    'cat <<< "$TAINTED" 2>&1 > fixture.sh\nbash fixture.sh',
+  ]) {
+    assert.ok(events(script).some(({ kind, consumer }) => kind === 'shell-input' && consumer === 'bash'), script);
+  }
+  for (const script of [
+    'echo "$TAINTED" > fixture.txt\nwc -c fixture.txt',
+    'exec > fixture.txt\necho "$TAINTED"\nwc -c fixture.txt',
+    'exec > fixture.sh\necho "$TAINTED" > fixture.txt\nbash fixture.sh',
+    'exec > fixture.sh\necho "$TAINTED" | wc -c\nbash fixture.sh',
+    'echo "$TAINTED" > fixture.sh\nprintf "%s" fixed > fixture.sh\nbash fixture.sh',
+    'printf "%d" "$TAINTED" > fixture.sh\nbash fixture.sh',
+    'printf -v stored "%s" "$TAINTED" > fixture.sh\nbash fixture.sh',
+    'exec > fixture.sh | cat\necho "$TAINTED"\nbash fixture.sh',
+    '(exec > fixture.sh)\necho "$TAINTED"\nbash fixture.sh',
+    'cat <<< "$TAINTED" 2>&1',
+  ]) assert.deepEqual(events(script), [], script);
+});
+
+test('known remote and local programs can use piped stdin as script input', () => {
+  for (const [target, consumer] of [
+    ['ssh example.invalid psql', 'ssh'],
+    ['ssh example.invalid "make -f -"', 'ssh'],
+    ['psql -f /dev/stdin', 'psql'],
+    ['psql --file=/dev/fd/0', 'psql'],
+    ['psql -f-', 'psql'],
+  ]) {
+    const found = events('printf "%s" "$TAINTED" | ' + target);
+    assert.deepEqual(found.map(({ kind, consumer }) => [kind, consumer]), [['shell-input', consumer]], target);
+  }
+  for (const target of [
+    'ssh example.invalid "grep -c bash fixture.log"',
+    `ssh example.invalid "grep -c 'bash' fixture.log"`,
+    'psql -c --file=/dev/stdin',
+    'ssh example.invalid "make -f fixture.mk"',
+    'ssh example.invalid "psql -f fixture.sql"',
+    'psql -f fixture.sql',
+  ]) assert.deepEqual(events('printf "%s" "$TAINTED" | ' + target), [], target);
+});
+
 test('a here-string whose output goes to a file with &> or >& is reported', () => {
   for (const script of [
     'cat <<< "$TAINTED" &> f.sh\nbash f.sh',
