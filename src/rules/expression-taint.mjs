@@ -2773,7 +2773,9 @@ function arraySplitScopes(commands, blocks, state) {
     const previous = saved.get(end);
     const old = previous.get(name);
     if (old && (old.isolated || !isolated)) return false;
-    previous.set(name, { split, isolated });
+    // A final pipeline or background command can end at the branch join.
+    // Its private copy cannot erase a split saved before the branch.
+    previous.set(name, { split: old?.split ?? split, isolated });
     return true;
   }
   function enter(index) {

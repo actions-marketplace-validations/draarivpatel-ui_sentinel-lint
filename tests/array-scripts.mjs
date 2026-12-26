@@ -34,6 +34,8 @@ export const safeArrays = [
 ];
 
 export const splitArrays = [
+  'files=($T); if false; then files=("$T"); files=() & fi; tar "${files[@]}"',
+  'files=($T); if false; then files=("$T"); echo x | files=(); fi; tar "${files[@]}"',
   'f() { typeset -a files=($T); tar "${files[@]}"; }; f',
   'files=($T); f() { typeset -a files=(); }; f; tar "${files[@]}"',
   'files=($T); if true; then :; elif files=(); then :; fi; tar "${files[@]}"',
