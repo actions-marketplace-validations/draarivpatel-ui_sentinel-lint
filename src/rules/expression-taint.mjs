@@ -3275,11 +3275,11 @@ function inlineCodeOperands(words, commandIndex, baseName) {
  * in `node -e 'code' "$X"`, where a text such as `--eval=...` runs, programs go on
  * reading options there. A `--` or any fixed word in front ends the options.
  * lua runs its first operand as a script, also behind `--`. perl opens its
- * operands with `-n`, `-p` and `<>`, and a name that ends in `|` is a command.
+ * operands with `-n`, `-p`, `-a`, `-F` and `<>`, and a name that ends in `|` is a command.
  * Rscript reads a later `-e`, which takes the word behind it as code.
  */
 const READS_OPTIONS_BEHIND_CODE_RE = /^(?:(?:perl|ruby|php|lua)[\d.]*|node|nodejs|bun|osascript|rscript)$/;
-const PERL_READS_FILES_RE = /^-[acfgnpsStTuUwWX0-7l]*[np]/;
+const PERL_READS_FILES_RE = /^-[acfgnpsStTuUwWX0-7l]*[npaF]/;
 const PERL_DIAMOND_RE = /(?:^|[^<])<(?:ARGV)?>/;
 
 function optionOperands(words, commandIndex, codeOperands, baseName) {

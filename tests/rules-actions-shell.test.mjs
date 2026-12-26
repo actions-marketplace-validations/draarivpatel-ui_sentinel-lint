@@ -948,6 +948,8 @@ test('actions/expression-dataflow reports text that a program can read as an opt
     'perl -ne "print" -- "$T"',
     'perl -i.bak -pe "s/a/b/" first "./$T"',
     'perl -n -e "print" -- "$(echo "$T")"',
+    'perl -a -e "print" -- "$T"',
+    'perl -F: -e "print" -- "$T"',
     'perl -e "while (<>) { print }" -- "$T"',
     'Rscript -e "f()" "$T" "$OTHER"',
   ]);

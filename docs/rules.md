@@ -129,8 +129,8 @@ is accepted for `python3` and `deno`, and `awk` takes the value with
   that starts with a dash, such as `--eval=...` for `node`, can change what runs.
   Put `--` in front of it, as in
   `node -e 'console.log(process.argv[1])' -- "$NAME"`.
-- `perl` does the same, and with `-n`, `-p` or `<>` it also opens its arguments,
-  where a name that ends in `|` runs as a command. Use `$ENV{NAME}`.
+- `perl` does the same, and with `-n`, `-p`, `-a`, `-F` or `<>` it also opens its
+  arguments, where a name that ends in `|` runs as a command. Use `$ENV{NAME}`.
 - `lua` runs its first argument as a script, so use `os.getenv`.
 - `Rscript` reads a later `-e`, so use `Sys.getenv` for more than one value.
 
