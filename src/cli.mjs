@@ -20,6 +20,7 @@ import { explainRule, ExplainError } from './explain.mjs';
 import { serveMcp } from './mcp.mjs';
 import { ConfigError, CONFIG_FILE, DEFAULT_CONFIG, loadConfig } from './config.mjs';
 import { resolveRules, scan } from './engine.mjs';
+import { assertValidGlob } from './globs.mjs';
 import { formatReport, REPORTER_NAMES } from './reporters/index.mjs';
 import { applyFixes, formatFixDiff, formatFixSummary, planFixes } from './fix.mjs';
 import { PluginError, loadPluginRules } from './plugins.mjs';
@@ -252,10 +253,13 @@ export function parseArgv(argv) {
         throw new UsageError('--max-findings must be a positive integer');
       }
       options.maxFindings = parsed;
-    } else if (name === 'include') {
-      options.include.push(value);
-    } else if (name === 'exclude') {
-      options.exclude.push(value);
+    } else if (name === 'include' || name === 'exclude') {
+      try {
+        assertValidGlob(value);
+      } catch (error) {
+        throw new UsageError(`--${name} contains an invalid glob: ${singleLine(error.message)}`);
+      }
+      options[name].push(value);
     } else if (name === 'plugin') {
       options.plugins.push(value);
     } else if (name === 'baseline' || name === 'write-baseline') {
@@ -400,6 +404,12 @@ export async function loadRulesForScan(configResult, cliPlugins) {
   return [...builtin, ...pluginRules];
 }
 
+function writeWarnings(io, warnings) {
+  for (const warning of warnings) {
+    write(io.stderr, `sentinel-lint: warning: ${singleLine(warning)}\n`);
+  }
+}
+
 async function commandScan(options, io) {
   const target = path.resolve(io.cwd, options.target ?? '.');
   let stat;
@@ -417,9 +427,7 @@ async function commandScan(options, io) {
     cwd: io.cwd,
     ...(options.config === null ? {} : { configPath: options.config }),
   });
-  for (const warning of configResult.warnings) {
-    write(io.stderr, `sentinel-lint: warning: ${singleLine(warning)}\n`);
-  }
+  writeWarnings(io, configResult.warnings);
 
   const config = {
     ...configResult.config,
@@ -568,7 +576,9 @@ async function commandRules(options, io) {
   });
 
   const rules = await loadRulesForScan(configResult, options.plugins);
-  const { rules: active } = resolveRules(rules, configResult.config);
+  const { rules: active, diagnostics } = resolveRules(rules, configResult.config);
+  writeWarnings(io, configResult.warnings);
+  writeWarnings(io, diagnostics.map((entry) => entry.message));
 
   if (options.format === 'json') {
     write(
@@ -678,7 +688,12 @@ async function commandInit(options, io) {
     }
   }
 
-  await writeInside(configPath, CONFIG_FILE, [target], `${JSON.stringify(STARTER_CONFIG, null, 2)}\n`);
+  try {
+    await writeInside(configPath, CONFIG_FILE, [target], `${JSON.stringify(STARTER_CONFIG, null, 2)}\n`);
+  } catch (error) {
+    if (error instanceof UsageError || !error.code) throw error;
+    throw new UsageError(`could not write ${CONFIG_FILE}: ${error.code}`);
+  }
   write(io.stdout, `sentinel-lint: wrote ${path.relative(io.cwd, configPath) || configPath}\n`);
   return EXIT_CODES.ok;
 }

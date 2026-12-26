@@ -31,7 +31,8 @@ function collectExports(moduleNamespace) {
     else candidates.push(moduleNamespace.default);
   }
   if (Array.isArray(moduleNamespace.rules)) candidates.push(...moduleNamespace.rules);
-  return candidates;
+  // A module can expose the same rule object through both export styles.
+  return [...new Set(candidates)];
 }
 
 /**
