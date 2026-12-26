@@ -4774,7 +4774,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
       if (mapfile.unknown) weakenAllArrayModels(state);
       else {
         splitScopes?.write(current, mapfile.target);
-        weakenArrayModel(state, mapfile.target, replacesArray && !words.some((word) => /^-\w*O/.test(staticWordText(word) ?? '')));
+        weakenArrayModel(state, mapfile.target, replacesArray && !words.some((word) => /^-\w*O/.test(resolveOperand(word) ?? '')));
       }
       const use = mapfile.fdUnknown
         ? strongestFdUse(fdInputs)

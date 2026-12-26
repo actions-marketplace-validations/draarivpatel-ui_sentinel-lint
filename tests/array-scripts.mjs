@@ -26,6 +26,7 @@ export const safeArrays = [
 ];
 
 export const splitArrays = [
+  'files=($T); offset=-O; mapfile "$offset" 2 files <<< fixed; tar "${files[@]}"',
   'files=($T); unset \'files[0]\'; tar "${files[@]}"',
   'files=($T); if false; then unset \'files[@]\'; fi; tar "${files[@]}"',
   'files=($T); f() { if false; then local files=(); fi; tar "${files[@]}"; }; f',
