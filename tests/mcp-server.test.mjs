@@ -52,7 +52,6 @@ const LEGACY_INIT = JSON.stringify({
   params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
 });
 const INITIALIZED = '{"jsonrpc":"2.0","method":"notifications/initialized"}';
-const MODERN_META = '"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}';
 
 function modernCall(id, name, args = {}) {
   return JSON.stringify({

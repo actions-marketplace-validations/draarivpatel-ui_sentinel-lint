@@ -6,7 +6,6 @@
  * points outside the repository produces a diagnostic and the scan continues.
  */
 
-import path from 'node:path';
 import { DEFAULT_CONFIG } from './config.mjs';
 import { matchesAnyGlob } from './globs.mjs';
 import { buildIgnoreMap, hasIgnoreMarkers } from './ignore.mjs';

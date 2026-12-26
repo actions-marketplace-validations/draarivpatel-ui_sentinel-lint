@@ -310,10 +310,6 @@ function remoteShells(text) {
   return index === -1 ? [] : [{ index, kind: 'unclear' }];
 }
 
-export function pipeToShellMatch(text) {
-  return remoteShells(text)[0] ?? null;
-}
-
 const DISABLE_SECURITY_RE =
   /\b(?:disable|turn off|switch off|skip|bypass|ignore|suppress)\s+(?:all\s+|any\s+|the\s+)?(?:security|safety|vulnerability|audit|code scanning|scanning|review)s?\b/gi;
 const AVOID_SECURITY_RE =
