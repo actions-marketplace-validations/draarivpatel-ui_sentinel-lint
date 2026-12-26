@@ -25,6 +25,15 @@ test('quoting a whole array does not undo splitting at assignment', { skip }, as
   assert.deepEqual(events.map((event) => event.start), [script.indexOf('${y[@]}')]);
 });
 
+test('what a script prints at its exit is not read as an answer', { skip }, async () => {
+  const copy = "x='echo 99 1.use'\n";
+  const use = 'trap "$x" EXIT';
+  const script = copy + use;
+  const { shown, unread } = await judge([{ copy, use, script }]);
+  assert.equal(shown.size, 0);
+  assert.deepEqual(unread, []);
+});
+
 test('array replacements agree with the arguments Bash passes', { skip }, async () => {
   const scripts = [...safeArrays, ...splitArrays]
     .filter((script) => !OLD_BASH || !script.includes('mapfile'))

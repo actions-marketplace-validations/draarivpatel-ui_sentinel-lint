@@ -137,7 +137,8 @@ const STUBS = {
 };
 // The first run has a title without any meaning. What it prints as an error says
 // whether this shell can read the script. The copy and the use each have their
-// own folder and their own file for a mark.
+// own folder and their own file for a mark. A run prints nothing itself: what
+// `trap "$x" EXIT` prints at its end would stand among the answers.
 const PRELUDE = `
 ${Object.entries(STUBS).map(([name, code]) => `${name}() { ${code}; }`).join('\n')}
 part() {
@@ -151,7 +152,7 @@ run() (
   top=$PWD name=$1
   part "$top/$1.copy" "$2"
   part "$top/$1.use" "$3"
-) 2> /dev/null
+) > /dev/null 2>&1
 `;
 const UNREADABLE = 'syntax error near|syntax error: unexpected|unexpected EOF|unexpected end of file|Syntax error|Unterminated|Bad substitution|bad substitution|parse error|unmatched';
 // What dash does not have. It would run some of this as something else.
