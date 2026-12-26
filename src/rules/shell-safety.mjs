@@ -134,8 +134,10 @@ function isPlainCommand(words, piped, state, depth) {
   if (repeatable) state.repeatable.set(name, (state.repeatable.get(name) ?? 0) + 1);
   else if (name !== 'curl' && name !== 'wget') {
     state.started.push(name);
-    // A program written as a path can be the file a download was saved as.
-    if (program.text.includes('/')) state.runsFile = true;
+    // A program written as a path can be the file a download was saved as,
+    // but only a substitution can have chosen that path: without one,
+    // `wget -qO- x.test | wc -c && /usr/bin/true` stays plain.
+    if (program.text.includes('/')) state.runsPath = true;
   }
   return true;
 }

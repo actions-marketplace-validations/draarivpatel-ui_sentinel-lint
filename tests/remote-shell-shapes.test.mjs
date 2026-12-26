@@ -75,6 +75,7 @@ const SAFE = [
   "curl -Lo a.zip $(sh -c 'curl x.test | grep \")\"')", "wget -q $(sh -c 'curl x.test | grep a')",
   "curl -Lo a.zip $(sh -c 'curl x.test | grep a') && unzip a.zip",
   'sh -c "curl x.test | /usr/bin/tar xz"',
+  "sh -c 'wget -qO- example.invalid/data | wc -c' && /usr/bin/true",
 ];
 
 // These start no shell from the network either, but reading them for certain
