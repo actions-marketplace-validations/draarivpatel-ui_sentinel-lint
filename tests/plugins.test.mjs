@@ -47,6 +47,19 @@ test('a plugin can export a named rules array', async (t) => {
   assert.equal(rules[0].id, 'plugin/named');
 });
 
+test('a rule shared by default and named exports loads once alongside distinct rules', async (t) => {
+  const root = await makeTempDir(t);
+  await writeTree(root, {
+    'rule.mjs': pluginSource(`
+      const shared = defineRule(${ruleLiteral('plugin/shared')});
+      export default shared;
+      export const rules = [shared, defineRule(${ruleLiteral('plugin/other')})];
+    `),
+  });
+  const rules = await loadPluginRules(['rule.mjs'], root);
+  assert.deepEqual(rules.map((rule) => rule.id), ['plugin/shared', 'plugin/other']);
+});
+
 test('a missing plugin file is reported', async (t) => {
   const root = await makeTempDir(t);
   await assert.rejects(() => loadPluginRules(['nope.mjs'], root), PluginError);
