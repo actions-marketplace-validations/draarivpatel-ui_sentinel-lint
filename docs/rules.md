@@ -117,6 +117,13 @@ for a shell to run, as in `echo "$NAME" | bash`, `eval "$(echo "$NAME")"` and
 `bash <(echo "$NAME")`. Text quoted with `printf %q` or `@sh` of `jq` is
 accepted there.
 
+In Bash, `files=($CHANGED_FILES)` splits the value into words and expands
+filename patterns before storing the elements. The rule reports the use in
+`tar "${files[@]}"` and points back to the assignment. The quotes around the
+array cannot put a file name with spaces back together. For a single value,
+use `files=("$CHANGED_FILES")`. For one file name per line, use
+`mapfile -t files <<< "$CHANGED_FILES"`. Keep the quotes around `"${files[@]}"`.
+
 Code on the command line of another program is reported in the same way:
 `python3 -c`, `perl -e`, `ruby -e`, `node -e` and `-p`, `bun -e`, `deno eval`,
 `php -r`, `Rscript -e`, `lua -e`, `osascript -e` and the program of `awk`.

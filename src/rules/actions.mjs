@@ -310,6 +310,8 @@ const expressionDataflow = defineRule({
           } else {
             message = `${first.consumer} can read ${text} as one of its own options, so text that starts with a dash can change what runs. Put -- in front of the value, or read it from the environment in the code.`;
           }
+        } else if (first.kind === 'array-splitting') {
+          message = `Bash can split text from step env variable "${sourceEnv}" into extra arguments and expand filename patterns when building "${copiedName}". Quoting the array here is too late. Quote the value in the assignment for one argument, or use mapfile -t ${copiedName} <<< "$${sourceEnv}" for one argument per line.`;
         } else if (first.copied) {
           message = `Tainted shell variable "${copiedName}" is derived from step env variable "${sourceEnv}" and is expanded unsafely in this shell script. Quote the original env use as data or remove the copy into shell code.`;
         } else if (first.kind === 'command-word') {

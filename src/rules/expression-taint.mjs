@@ -2667,8 +2667,9 @@ function unknownArrayModel(associative = false) {
   return { exact: false, elements: [], associative };
 }
 
-function weakenArrayModel(state, name) {
-  if (state.getArray(name)?.exact === true) state.setArray(name, unknownArrayModel());
+function weakenArrayModel(state, name, replaces = false) {
+  const model = state.getArray(name);
+  if (model?.exact === true || (replaces && model?.split)) state.setArray(name, unknownArrayModel());
 }
 
 function weakenAllArrayModels(state) {
@@ -2748,11 +2749,41 @@ function copyProvenance(name, word, { provenance, derived }, weak) {
   };
 }
 
+// Bash splits an ordinary unquoted element before storing it. Keep the source
+// separate from the strongest use, which might be a different, quoted element.
+function splitArraySource(word, assignment, state, scanState, context) {
+  const splits = context.fixedValue('IFS') !== '';
+  for (const element of word.arrayElements) {
+    if (!chargeAnalysisWork(context, element.parts.length)) return null;
+    if (explicitArrayElementKey(element) !== null) continue;
+    for (const part of element.parts) {
+      if (part.name === undefined) continue;
+      if (part.arraySubscript === '@' && !part.arrayOperation) {
+        const previous = state.getArray(part.name)?.split;
+        if (previous) return previous;
+      }
+      if (!splits || part.quoted !== 'unquoted') continue;
+      const source = scanState.get(part.name);
+      if (source === undefined) continue;
+      const indexed = exactIndexedArrayUse(part, source, state);
+      if (indexed?.use === null) continue;
+      const provenance = indexed?.provenance ?? source;
+      if (provenance.weak || (provenance.number && isWholeValue(part))) continue;
+      return copyProvenance(assignment.name, word, { provenance }, false);
+    }
+  }
+  return null;
+}
+
 function propagateAssignment(word, state, scanState, canClear, mustRun, context, clearName, keep, noteTaintAddition = null, forceUnknownArray = false) {
   const assignment = assignmentInfo(word);
   if (assignment === null) return false;
   const scan = assignmentTaint(word, scanState, context);
   const arrayModel = arrayModelAfterAssignment(word, state, scanState, context, assignment, mustRun, forceUnknownArray);
+  if (context.bashArrays && word.arrayAssignment && !arrayModel.associative) {
+    const previous = assignment.appends || !mustRun ? state.getArray(assignment.name)?.split : null;
+    arrayModel.split = previous ?? splitArraySource(word, assignment, state, scanState, context);
+  }
   const updateArrayShape = () => {
     if (arrayModel !== null) state.setArray(assignment.name, arrayModel);
     else if (state.getArray(assignment.name) !== undefined) state.setArray(assignment.name, unknownArrayModel());
@@ -4037,6 +4068,7 @@ function analyzeNestedShellCode(word, state, events, context, shell) {
     fdInputs: context.fdInputs,
     unproven: context.unproven,
     streamIsData: false,
+    bashArrays: shell === null ? context.bashArrays : commandBaseName(shell) === 'bash',
     doubleBrackets: shell === null ? context.doubleBrackets : DOUBLE_BRACKET_SHELLS.has(commandBaseName(shell)),
   });
 }
@@ -4573,6 +4605,9 @@ function analyzeTokens(tokens, state, events, outerContext) {
           addEvent(events, part, provenance, 'command-word');
         } else if (part.quoted === 'unquoted' && provenance.weak !== true && word.casePattern !== true && word.caseSubject !== true) {
           addEvent(events, part, provenance, 'unquoted');
+        } else if (part.quoted === 'double' && part.arraySubscript === '@' && !part.arrayOperation && !word.casePattern && !word.caseSubject) {
+          const split = state.getArray(part.name)?.split;
+          if (split) addEvent(events, part, split, 'array-splitting');
         }
       }
 
@@ -4634,7 +4669,10 @@ function analyzeTokens(tokens, state, events, outerContext) {
     if (resolved.commandName === 'read') {
       const read = readTargetInfo(words, resolved.effectiveIndex, resolveOperand);
       if (read.unknown) weakenAllArrayModels(state);
-      else for (const name of read.names) weakenArrayModel(state, name);
+      else {
+        const replaced = new Set(read.arrayNames);
+        for (const name of read.names) weakenArrayModel(state, name, canClearTaint && replaced.has(name));
+      }
       const use = read.fdUnknown
         ? strongestFdUse(fdInputs)
         : read.fd !== null
@@ -4652,7 +4690,7 @@ function analyzeTokens(tokens, state, events, outerContext) {
     } else if (resolved.commandName === 'mapfile' || resolved.commandName === 'readarray') {
       const mapfile = mapfileTargetInfo(words, resolved.effectiveIndex, resolveOperand);
       if (mapfile.unknown) weakenAllArrayModels(state);
-      else weakenArrayModel(state, mapfile.target);
+      else weakenArrayModel(state, mapfile.target, canClearTaint && !words.some((word) => /^-\w*O/.test(staticWordText(word) ?? '')));
       const use = mapfile.fdUnknown
         ? strongestFdUse(fdInputs)
         : mapfile.fd !== null
@@ -4762,6 +4800,7 @@ function analyzeShellText(text, initialState, events, options) {
     unproven: options.unproven,
     streamIsData: options.streamIsData !== false,
     script: text,
+    bashArrays: options.bashArrays,
     doubleBrackets,
   });
   return { tokens, heredocs, diagnostics };
@@ -4789,7 +4828,7 @@ export function analyzeShellTaint(script, initialTaint, { shell = 'bash' } = {})
   const events = [];
   const diagnostics = [];
   const unproven = [];
-  const analyzed = analyzeShellText(text, state, events, { baseOffset: 0, depth: 0, diagnostics, unproven, doubleBrackets: DOUBLE_BRACKET_SHELLS.has(shell) });
+  const analyzed = analyzeShellText(text, state, events, { baseOffset: 0, depth: 0, diagnostics, unproven, bashArrays: shell === 'bash', doubleBrackets: DOUBLE_BRACKET_SHELLS.has(shell) });
   // A here-string that is not certain to be data is reported, unless a use of the same text is.
   for (const { part, provenance } of unproven) {
     if (!events.some((event) => event.sourceEnv === provenance.sourceEnv)) addEvent(events, part, provenance, 'redirection-target', '<<<');
