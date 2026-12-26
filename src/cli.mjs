@@ -688,7 +688,12 @@ async function commandInit(options, io) {
     }
   }
 
-  await writeInside(configPath, CONFIG_FILE, [target], `${JSON.stringify(STARTER_CONFIG, null, 2)}\n`);
+  try {
+    await writeInside(configPath, CONFIG_FILE, [target], `${JSON.stringify(STARTER_CONFIG, null, 2)}\n`);
+  } catch (error) {
+    if (error instanceof UsageError || !error.code) throw error;
+    throw new UsageError(`could not write ${CONFIG_FILE}: ${error.code}`);
+  }
   write(io.stdout, `sentinel-lint: wrote ${path.relative(io.cwd, configPath) || configPath}\n`);
   return EXIT_CODES.ok;
 }

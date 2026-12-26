@@ -314,6 +314,15 @@ test('init refuses to overwrite without --force', async (t) => {
   assert.equal(forced.code, EXIT_CODES.ok);
 });
 
+test('init --force reports a directory at the config path as a usage error', async (t) => {
+  const root = await makeTree(t, { '.sentinelrc.json/keep.txt': 'keep' });
+  const result = await runCli(['init', '.', '--force'], root);
+  assert.equal(result.code, EXIT_CODES.usage);
+  assert.match(result.stderr, /could not write.*\.sentinelrc\.json/);
+  assert.equal(result.stdout, '');
+  assert.equal(await readFile(path.join(root, '.sentinelrc.json', 'keep.txt'), 'utf8'), 'keep');
+});
+
 test('--plugin loads an extra rule module', async (t) => {
   const root = await makeTree(t, CLEAN_TREE);
   const plugin = `import { defineRule } from ${JSON.stringify(API_URL)};
