@@ -8,6 +8,7 @@
  * holds no messages or source text.
  */
 
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { fingerprintFor } from './reporters/sarif.mjs';
 import { RULE_ID_PATTERN } from './rule-api.mjs';
@@ -41,9 +42,11 @@ function compareEntries(left, right) {
 /**
  * The SARIF fingerprint, except that the parse position is removed from the one
  * built in message that carries it, so a broken manifest still matches after
- * lines move.
+ * lines move. A finding with the lower severity of its rule gets a mark, because
+ * who accepted that has not accepted the higher one.
  */
-function baselineFingerprint(finding) {
+function baselineFingerprint(finding, isLesser = finding.lesser === true) {
+  if (isLesser) return createHash('sha256').update(`${baselineFingerprint(finding, false)} lesser`).digest('hex').slice(0, 32);
   if (finding.ruleId !== 'mcp/invalid-config') return fingerprintFor(finding);
   return fingerprintFor({ ...finding, message: finding.message.replace(/ at line \d+, column \d+\.$/, '.') });
 }
@@ -143,28 +146,28 @@ export async function loadBaseline(filePath, name = filePath) {
  * copy marks every finding "unchanged" (known) or "new" and lists the entries
  * that matched fewer findings than recorded. When more findings share a
  * fingerprint than the baseline records, the first ones in engine order are the
- * known ones.
+ * known ones. An entry for the higher severity of a rule also covers a finding
+ * with the lower one, after those with the higher one took their places.
  * @param {object} result Result returned by scan().
  * @param {Map<string, object>} entries Entries from loadBaseline().
  * @returns {object}
  */
 export function applyBaseline(result, entries) {
   const matched = new Map();
-  let known = 0;
-  const findings = result.findings.map((finding) => {
-    const fingerprint = baselineFingerprint(finding);
+  const covered = new Set();
+  function cover(finding, fingerprint) {
     const entry = entries.get(fingerprint);
     const used = matched.get(fingerprint) ?? 0;
     // Rule and file must agree too, so an edited entry cannot show one file to
     // a reviewer while it hides a finding in another.
-    const isKnown =
-      entry !== undefined && entry.ruleId === finding.ruleId && entry.file === finding.file && used < entry.count;
-    if (isKnown) {
-      matched.set(fingerprint, used + 1);
-      known += 1;
-    }
-    return { ...finding, baselineState: isKnown ? 'unchanged' : 'new' };
-  });
+    if (entry === undefined || entry.ruleId !== finding.ruleId || entry.file !== finding.file || used >= entry.count) return;
+    matched.set(fingerprint, used + 1);
+    covered.add(finding);
+  }
+  for (const finding of result.findings) cover(finding, baselineFingerprint(finding));
+  for (const finding of result.findings) if (finding.lesser === true && !covered.has(finding)) cover(finding, baselineFingerprint(finding, false));
+  const known = covered.size;
+  const findings = result.findings.map((finding) => ({ ...finding, baselineState: covered.has(finding) ? 'unchanged' : 'new' }));
 
   const stale = [...entries.values()]
     .filter((entry) => (matched.get(entry.fingerprint) ?? 0) < entry.count)

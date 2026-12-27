@@ -47,18 +47,19 @@ function shellQuote(argument) {
 }
 
 /**
- * The exact command that runs the same scan again, built from the normalized
- * options the CLI passes. Writing flags never appear: this command reads only.
+ * A command for the same scan with other flags, built from the normalized
+ * options the CLI passes.
  * @param {object} spec
+ * @param {string[]} flags
  * @returns {string}
  */
-export function recheckCommand(spec) {
+export function scanCommand(spec, flags) {
   // A target that starts with a dash would be read as an option when the
   // command is run again, so it is pinned down as a relative path.
   const rawTarget = spec.target ?? '.';
   const target = rawTarget.startsWith('-') ? `./${rawTarget}` : rawTarget;
   const parts = ['sentinel-lint', 'scan', shellQuote(target)];
-  parts.push('--format', 'agent');
+  parts.push(...flags);
   if (typeof spec.changed === 'string' && spec.changed.length > 0) parts.push(shellQuote(`--changed=${spec.changed}`));
   if (typeof spec.failOn === 'string' && spec.failOn.length > 0) parts.push('--fail-on', shellQuote(spec.failOn));
   for (const glob of spec.include ?? []) parts.push('--include', shellQuote(glob));
@@ -67,6 +68,16 @@ export function recheckCommand(spec) {
   if (typeof spec.baseline === 'string' && spec.baseline.length > 0) parts.push('--baseline', shellQuote(spec.baseline));
   for (const plugin of spec.plugins ?? []) parts.push('--plugin', shellQuote(plugin));
   return parts.join(' ');
+}
+
+/**
+ * The exact command that runs the same scan again. Writing flags never appear:
+ * this command reads only.
+ * @param {object} spec
+ * @returns {string}
+ */
+export function recheckCommand(spec) {
+  return scanCommand(spec, ['--format', 'agent']);
 }
 
 /** A fence one tick longer than any backtick run inside the fenced text. */
@@ -189,6 +200,7 @@ export function formatAgent(result, options = {}) {
       const known = finding.baselineState === 'unchanged' ? ' [known]' : '';
       out.push('');
       out.push(`- ${finding.severity}${known} \`${inline(finding.ruleId, 120)}\` at \`${where}\`${times}: \`${inlineOrNone(finding.message, MAX_MESSAGE)}\``);
+      if (finding.note !== undefined) out.push(`  note: \`${inlineOrNone(finding.note, MAX_MESSAGE)}\``);
       if (typeof finding.fix === 'string' && finding.fix.length > 0) {
         out.push(`  fix: \`${inlineOrNone(finding.fix, MAX_FIX)}\``);
       }

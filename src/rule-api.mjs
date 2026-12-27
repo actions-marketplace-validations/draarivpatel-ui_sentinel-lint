@@ -64,6 +64,7 @@ export function meetsThreshold(severity, threshold) {
  * @param {string} descriptor.id Stable id in the form "category/rule-name".
  * @param {string} descriptor.title One line human title.
  * @param {string} descriptor.severity One of info, warning, error, critical.
+ * @param {string} [descriptor.lesserSeverity] Severity of findings that set `lesser: true`. Must be below `severity`.
  * @param {string} [descriptor.category] Defaults to the id prefix.
  * @param {string} [descriptor.cwe] Optional CWE identifier, for example "CWE-798".
  * @param {string[]} [descriptor.owasp] Optional OWASP taxonomy labels for SARIF metadata.
@@ -96,6 +97,9 @@ export function defineRule(descriptor) {
     throw new RuleDefinitionError(
       `rule "${id}" has severity "${String(severity)}"; expected one of ${SEVERITIES.join(', ')}`,
     );
+  }
+  if (descriptor.lesserSeverity !== undefined && !(severityRank(descriptor.lesserSeverity) >= 0 && severityRank(descriptor.lesserSeverity) < severityRank(severity))) {
+    throw new RuleDefinitionError(`rule "${id}" has an invalid lesserSeverity; expected a severity below "${severity}"`);
   }
   if (typeof check !== 'function') {
     throw new RuleDefinitionError(`rule "${id}" needs a check(ctx) function`);

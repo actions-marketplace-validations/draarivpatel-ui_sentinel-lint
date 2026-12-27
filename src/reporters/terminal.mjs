@@ -8,6 +8,7 @@
 
 import { plural, singleLine } from '../text.mjs';
 import { VERSION } from '../version.mjs';
+import { nextStep, openFindings, overviewLines } from './overview.mjs';
 
 const ANSI = Object.freeze({
   reset: '\u001b[0m',
@@ -39,6 +40,52 @@ function paint(enabled, code, text) {
 const clean = singleLine;
 
 const MAX_STALE_SHOWN = 100;
+
+// A log or a file has no height. This many lines are about one page of a log.
+const PAGE_ROWS = 50;
+const SMALLEST_SCREEN = 24;
+const ANSI_CODE = /\u001b\[\d+m/g;
+
+/** Rows that these lines take on a screen of this width. */
+function rowsOf(lines, width) {
+  return lines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.replace(ANSI_CODE, '').length / width)), 0);
+}
+
+/** Lines of one finding below the name of its file. */
+function findingLines(finding, color) {
+  const position = `${finding.line}:${finding.column}`.padEnd(9);
+  const severity = finding.severity.toUpperCase().padEnd(8);
+  const head = [
+    paint(color, ANSI.gray, position),
+    paint(color, SEVERITY_COLOR[finding.severity] ?? ANSI.yellow, severity),
+    paint(color, ANSI.dim, finding.ruleId),
+  ].join(' ');
+  const known = finding.baselineState === 'unchanged' ? `${paint(color, ANSI.gray, '[known]')} ` : '';
+  const lines = [`  ${head}  ${known}${clean(finding.message)}`];
+  if (finding.note !== undefined) lines.push(`  ${' '.repeat(9)} ${paint(color, ANSI.gray, `note: ${clean(finding.note)}`)}`);
+  if (finding.fix !== null) lines.push(`  ${' '.repeat(9)} ${paint(color, ANSI.gray, `fix: ${clean(finding.fix)}`)}`);
+  return lines;
+}
+
+/**
+ * True when the findings that a baseline does not know fill more than one
+ * screen, so that the report ends with an overview.
+ * @param {object} result
+ * @param {{rows?: number, columns?: number}} [screen] Unknown for a file or a log.
+ */
+export function needsOverview(result, screen = {}) {
+  const limit = screen.rows > 0 ? Math.max(screen.rows, SMALLEST_SCREEN) : PAGE_ROWS;
+  const width = screen.columns > 0 ? screen.columns : Infinity;
+  let rows = 0;
+  let file;
+  for (const finding of openFindings(result)) {
+    if (finding.file !== file) rows += file === undefined ? 1 : 2;
+    file = finding.file;
+    rows += rowsOf(findingLines(finding, false), width);
+    if (rows > limit) return true;
+  }
+  return false;
+}
 
 /** A path at the start of a line must not read as a "::command::" of a runner. */
 function cleanPath(filePath) {
@@ -74,6 +121,9 @@ export function supportsColor(stream = process.stdout, env = process.env) {
  * @param {number} [options.maxFindings] Cap the number of printed findings.
  * @param {boolean} [options.quiet] Print only the summary line.
  * @param {string} [options.configPath] The config file that was used, printed below the scan root.
+ * @param {{rows?: number, columns?: number}} [options.screen] Size of the terminal, when the report goes to one.
+ * @param {{text: string, command: string} | null} [options.next] The command to name below a long report.
+ * @param {string} [options.repository] owner/name of the scanned repository on github.com, when it is known.
  * @returns {string}
  */
 export function formatTerminal(result, options = {}) {
@@ -110,18 +160,7 @@ export function formatTerminal(result, options = {}) {
       currentFile = finding.file;
       out.push(paint(color, ANSI.bold, cleanPath(currentFile ?? '(repository)')));
     }
-    const position = `${finding.line}:${finding.column}`.padEnd(9);
-    const severity = finding.severity.toUpperCase().padEnd(8);
-    const head = [
-      paint(color, ANSI.gray, position),
-      paint(color, SEVERITY_COLOR[finding.severity] ?? ANSI.yellow, severity),
-      paint(color, ANSI.dim, finding.ruleId),
-    ].join(' ');
-    const known = finding.baselineState === 'unchanged' ? `${paint(color, ANSI.gray, '[known]')} ` : '';
-    out.push(`  ${head}  ${known}${clean(finding.message)}`);
-    if (finding.fix !== null) {
-      out.push(`  ${' '.repeat(9)} ${paint(color, ANSI.gray, `fix: ${clean(finding.fix)}`)}`);
-    }
+    out.push(...findingLines(finding, color));
     printed += 1;
   }
 
@@ -154,6 +193,7 @@ export function formatTerminal(result, options = {}) {
   }
 
   if (out.length > 0) out.push('');
+  const end = out.length;
 
   const { bySeverity } = result.summary;
   const parts = [];
@@ -209,6 +249,26 @@ export function formatTerminal(result, options = {}) {
         out.push(paint(color, ANSI.gray, `  ... ${diagnostics.length - 10} more`));
       }
     }
+  }
+
+  // A terminal stops at the end of a long report, so the overview stands there.
+  if (!quiet && needsOverview(result, options.screen)) {
+    const { rows, columns } = options.screen ?? {};
+    const width = columns > 0 ? columns : Infinity;
+    // One row stays free for the prompt, and one line is between the parts.
+    const room = rows > 0 ? Math.max(rows, SMALLEST_SCREEN) - rowsOf(out.slice(end), width) - 2 : Infinity;
+    const lines = overviewLines(openFindings(result), {
+      style: {
+        title: (text) => paint(color, ANSI.bold, text),
+        dim: (text) => paint(color, ANSI.gray, text),
+        severity: (severity, text) => paint(color, SEVERITY_COLOR[severity] ?? ANSI.yellow, text),
+      },
+      fits: (drawn) => rowsOf(drawn, width) <= room,
+      width,
+      next: options.next === undefined ? nextStep(result) : options.next,
+      repository: options.repository,
+    });
+    out.splice(end, 0, ...lines, '');
   }
 
   return `${out.join('\n')}\n`;

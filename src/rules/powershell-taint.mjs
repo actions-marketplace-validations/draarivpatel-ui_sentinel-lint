@@ -192,8 +192,10 @@ class Reader {
     node.body = this.nested(() => this.statements('}')) ?? [];
     for (const statement of node.body) {
       if (statement.type === 'parameters') node.parameters.push(...statement.names);
-      const value = statement.pipelines?.[0]?.[0]?.value;
-      if (value?.type === 'type' && CMDLET_BINDING.test(value.name)) node.binding = value.name;
+      // `[CmdletBinding()][OutputType([string])]` reads as one type in front of another.
+      for (let value = statement.pipelines?.[0]?.[0]?.value; value?.type === 'type' || value?.type === 'cast'; value = value.value) {
+        if (CMDLET_BINDING.test(value.name)) node.binding = value.name;
+      }
     }
     return node;
   }
@@ -555,6 +557,11 @@ class Reader {
       if (this.isQuote(char)) {
         const { text } = this.string();
         chars.push("'", /^\[alias/i.test(chars.slice(0, 6).join('')) ? text.value.replace(/'/g, '') : '', "'");
+        continue;
+      }
+      // A quote in a comment opens nothing.
+      if (char === '#' ? /[\s({;,]/.test(this.peek(-1)) : char === '<' && this.peek(1) === '#') {
+        this.skipSpace(true);
         continue;
       }
       this.index += 1;
@@ -1169,7 +1176,8 @@ class Walk {
     }
     if (node.type === 'function') {
       const { name, block } = node;
-      this.functions.set(name, block);
+      if (!this.functions.has(name)) this.functions.set(name, new Map());
+      this.functions.get(name).set(block.id, block);
       // Something above calls it, and the next pass knows it from the start.
       if (this.missing.delete(name)) this.changed = true;
       const known = (key) => this.later.get(`${key} ${block.id}`) ?? NOTHING;
@@ -1461,37 +1469,72 @@ class Walk {
     return node.redirections.length > 0 ? NOTHING : result;
   }
 
+  /** The block of a job or of Invoke-Command and the arguments for it, wherever their options stand. */
+  jobParts(args, node, scope, input) {
+    const blocks = [];
+    const values = [];
+    const nodes = [];
+    let option = '';
+    const take = (value, from, isPart = false) => {
+      // A block behind the arguments is the one to run.
+      if (/^(?:a|ar\w*)$/.test(option) && (isPart || value.block === undefined || values.length === 0)) {
+        values.push(value);
+        nodes.push(from);
+        // -InitializationScript gets no arguments.
+      } else if (value.block !== undefined && !/^in/.test(option)) blocks.push({ block: value.block, isNamed: /^s/.test(option) });
+    };
+    for (const [index, value] of args.entries()) {
+      const from = node.args[index];
+      const parts = from?.type === 'word' ? from.parts : [];
+      const text = parts[0]?.type === 'text' ? parts[0].text.value : '';
+      const found = !node.continued.has(index) && DASHES.includes(text[0] ?? ' ') ? OPTION.exec(text) : null;
+      if (found === null) {
+        take(value, from, node.continued.has(index));
+        continue;
+      }
+      option = found[1].toLowerCase();
+      // `-Name:value` is one word.
+      if (parts.length === 2 && found[0].length === text.length) take(this.value(parts[1], scope, input), parts[1]);
+      else if (found[0].length < text.length || parts.length > 1) take(value, from);
+    }
+    return { block: (blocks.find(({ isNamed }) => isNamed) ?? blocks[0])?.block, values, nodes };
+  }
+
+  callFunction(block, args, scope, input, node) {
+    const handed = this.hand(block, node.args, args, node.continued, input);
+    for (const [key, value] of handed.given) this.remember(`call ${key} ${block.id}`, value);
+    if (handed.rest !== null) this.remember(`rest ${block.id}`, handed.rest);
+    const { presets } = this.shape(block);
+    for (const key of presets) {
+      if (handed.given.has(key)) continue;
+      presets.delete(key);
+      this.changed = true;
+    }
+    this.remember(`args ${block.id}`, handed.args);
+    if (input !== null) this.remember(`input ${block.id}`, input);
+    // A function can use what was assigned behind its definition.
+    if (!this.seen.has(block.id)) this.seen.set(block.id, new Map());
+    if (!this.charge(scope.names.size)) return NOTHING;
+    for (const [key, { value }] of scope.names) if (value.uses.length > 0 && key !== '_' && key !== 'input') this.remember(key, value, this.seen.get(block.id));
+    for (const [key, value] of this.effects.get(block.id) ?? []) this.bind(scope, key, join([scope.get(key)?.value, value]), scope.get(key)?.target ?? null);
+    return this.later.get(`out ${block.id}`) ?? NOTHING;
+  }
+
   call(name, args, scope, input, node) {
     const given = join([...args, input]);
-    const block = this.functions.get(name);
-    if (block !== undefined) {
-      const handed = this.hand(block, node.args, args, node.continued, input);
-      for (const [key, value] of handed.given) this.remember(`call ${key} ${block.id}`, value);
-      if (handed.rest !== null) this.remember(`rest ${block.id}`, handed.rest);
-      const { presets } = this.shape(block);
-      for (const key of presets) {
-        if (handed.given.has(key)) continue;
-        presets.delete(key);
-        this.changed = true;
-      }
-      this.remember(`args ${block.id}`, handed.args);
-      if (input !== null) this.remember(`input ${block.id}`, input);
-      // A function can use what was assigned behind its definition.
-      if (!this.seen.has(block.id)) this.seen.set(block.id, new Map());
-      if (!this.charge(scope.names.size)) return NOTHING;
-      for (const [key, { value }] of scope.names) if (value.uses.length > 0 && key !== '_' && key !== 'input') this.remember(key, value, this.seen.get(block.id));
-      for (const [key, value] of this.effects.get(block.id) ?? []) this.bind(scope, key, join([scope.get(key)?.value, value]), scope.get(key)?.target ?? null);
-      return this.later.get(`out ${block.id}`) ?? NOTHING;
+    // An `if` can choose between two definitions, so all of them count.
+    const definitions = this.functions.get(name);
+    if (definitions !== undefined) {
+      if (!this.charge(definitions.size)) return NOTHING;
+      const results = [...definitions.values()].map((block) => this.callFunction(block, args, scope, input, node));
+      return results.length === 1 ? results[0] : join(results);
     }
     this.missing.add(name);
     if (RUNS_BLOCK.test(name)) {
-      const block = args.find((arg) => arg.block !== undefined)?.block;
-      const at = args.findIndex((arg, index) => index > 0 && /^-(?:a|ar\w*)$/i.test(withoutDash(arg.head)) && node.args[index]?.type === 'word');
-      if (block !== undefined && at !== -1) {
-        const end = args.findIndex((arg, index) => index > at && /^-[A-Za-z]+$/.test(withoutDash(arg.head)));
-        const values = args.slice(at + 1, end === -1 ? args.length : end);
+      const { block, values, nodes } = this.jobParts(args, node, scope, input);
+      if (block !== undefined && values.length > 0) {
         // Each part of the list is an argument of the block.
-        if (values.length === 1 && values[0].uses.length > 0 && !isOneText(node.args[at + 1])) for (let count = 0; count < block.parameters.length; count += 1) values.push(values[0]);
+        if (values.length === 1 && values[0].uses.length > 0 && !isOneText(nodes[0])) for (let count = 0; count < block.parameters.length; count += 1) values.push(values[0]);
         // A job binds as a call does. Invoke-Command on the same machine goes by the order alone.
         const { all, order } = this.shape(block);
         const isPlain = !name.startsWith('i') || (order !== null && order.length === all.length && order.every((entry, place) => entry === all[place]));

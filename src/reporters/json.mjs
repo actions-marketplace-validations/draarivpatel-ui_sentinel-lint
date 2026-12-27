@@ -6,7 +6,7 @@
  * runs shows the numbers first and the findings second.
  */
 
-import { escapeJsonLog } from '../text.mjs';
+import { escapeJsonLog, singleLine } from '../text.mjs';
 import { VERSION } from '../version.mjs';
 
 export const JSON_REPORT_VERSION = 1;
@@ -51,6 +51,7 @@ export function toJson(result, options = {}) {
       line: finding.line,
       column: finding.column,
       message: finding.message,
+      ...(finding.note === undefined ? {} : { note: singleLine(finding.note) }),
       ...(finding.baselineState === undefined ? {} : { baselineState: finding.baselineState }),
       related: (finding.related ?? []).map((entry) => ({ ...entry })),
       fix: finding.fix,

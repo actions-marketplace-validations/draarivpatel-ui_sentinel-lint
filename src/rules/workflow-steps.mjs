@@ -9,7 +9,7 @@
  */
 
 import { noteLimit } from '../limits.mjs';
-import { EMPTY_SCOPE, describeExpression, findExpressions, nestScope, withMatrixScope } from './expressions.mjs';
+import { EMPTY_SCOPE, describeExpression, findExpressions, joinSources, nestScope, readsMore, withEnvWrites, withMatrixScope } from './expressions.mjs';
 import { MAX_YAML_DEPTH, lowerText, lowerWord, mapEntries, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
 
 export const MAX_WORKFLOW_LINES = 200000;
@@ -87,6 +87,7 @@ function readNamedValues(yaml, node) {
       valueLine: valuePosition.line,
       valueColumn: valuePosition.column,
       expressions: extractExpressions(source),
+      readsMore: readsMore(value.value),
     });
   }
   return values;
@@ -250,6 +251,42 @@ function readDeclaredInputTypes(triggerNode) {
   return types;
 }
 
+const RUNNER_FILE_RE = /GITHUB_(?:ENV|PATH)\b|\bgithub\.(?:env|path)\b|::(?:set-env|add-path)\b|\b(?:exportVariable|addPath)\b/;
+// One line that prints fixed text to such a file, as in `echo "$HOME/.local/bin" >> "$GITHUB_PATH"`.
+const FIXED_LINE_RE = /^\s*(?:echo\s+)?(?:"(?:[^"$`%\\;|&]|\$(?:HOME|GITHUB_WORKSPACE|RUNNER_TEMP)\b)*"|(?:[\w=./:-]|\$(?:HOME|GITHUB_WORKSPACE|RUNNER_TEMP)\b)+)\s*>>\s*(?:"\$GITHUB_(?:ENV|PATH)"|\$(?:env:)?GITHUB_(?:ENV|PATH))\s*$/;
+const rewriting = new WeakMap();
+
+/** True when a step writes more than fixed text to the files that set variables and PATH for later steps. */
+function rewritesRunnerNames(step) {
+  const texts = step.with.filter(({ name }) => name.toLowerCase() === 'script').map(({ value }) => value);
+  if (texts.some((text) => RUNNER_FILE_RE.test(text))) return true;
+  return step.runNodes.some((node) => {
+    if (!rewriting.has(node)) rewriting.set(node, RUNNER_FILE_RE.test(node.value) && node.value.split('\n').some((line) => RUNNER_FILE_RE.test(line) && !FIXED_LINE_RE.test(line)));
+    return rewriting.get(node);
+  });
+}
+
+/**
+ * Default values below `inputs`, named after their input. `take` counts a value
+ * that an alias repeats and returns false when there are too many.
+ */
+function readInputDefaults(yaml, parent, take) {
+  const defaults = [];
+  for (const inputs of mapEntries(parent, 'inputs')) {
+    const declared = resolveNode(inputs.value);
+    if (declared === null || declared.kind !== 'map') continue;
+    for (const input of declared.entries) {
+      const name = lowerText(scalarNode(input.key));
+      const value = lastScalar(mapEntries(input.value, 'default'));
+      if (name === undefined || value === null) continue;
+      if (!take(value)) return defaults;
+      if (!value.value.includes('${{') && !readsMore(value.value)) continue;
+      defaults.push({ name, ...yaml.position(value.start), expressions: findExpressions(value.value), readsMore: readsMore(value.value) });
+    }
+  }
+  return defaults;
+}
+
 /** Trigger names and the input types of the manual and reusable workflow triggers. */
 function readWorkflowControl(node) {
   const control = {
@@ -366,7 +403,9 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
     if (repeatBudget < 0) return;
     executableMaps.add(body);
     chargeNamedValues(body, 'env');
-    for (const entry of mapEntries(body, 'with')) dataMaps.add(resolveNode(entry.value));
+    chargeNamedValues(body, 'with');
+    chargeNamedValues(body, 'secrets');
+    chargeScalars(body, 'uses');
     chargeScalars(body, 'permissions');
     chargeDefaults(body);
     chargeMaps(body, 'strategy');
@@ -383,14 +422,19 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
     return true;
   }
 
+  function takeText(node) {
+    charge(node, ofText);
+    return !overBudget();
+  }
+
   // Cache the shape of each resolved node so aliases share subtrees.
   const matrixValues = new Map();
-  const unknownMatrixValue = { untrusted: true, multiline: true };
+  const unknownMatrixValue = { untrusted: true, multiline: true, outsider: true };
 
   function matrixVariants(values) {
     const variants = [...new Set(values.filter(Boolean))];
     if (variants.length < 2) return variants[0] ?? null;
-    return { variants, untrusted: true, multiline: variants.some((value) => value.multiline) };
+    return { variants, untrusted: true, multiline: variants.some((value) => value.multiline), ...joinSources(variants) };
   }
 
   function addMatrixKey(keys, name, taint) {
@@ -411,63 +455,97 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
       for (const expression of findExpressions(value.value)) {
         const described = describeExpression(expression.text);
         if (!described.prints) continue;
-        taint = { untrusted: true, multiline: described.multiline };
-        if (taint.multiline) break;
+        const known = taint === null ? [described] : [taint, described];
+        taint = { untrusted: true, multiline: known.some((item) => item.multiline), ...joinSources(known) };
+        if (taint.multiline && taint.outsider) break;
       }
     } else if (value.kind === 'seq') {
       const items = value.items.map((item) => matrixValue(item, depth + 1));
       const anyItem = matrixVariants(items);
-      if (anyItem !== null) taint = { items, anyItem, untrusted: true, multiline: anyItem.multiline };
+      if (anyItem !== null) taint = { items, anyItem, untrusted: true, multiline: anyItem.multiline, ...joinSources([anyItem]) };
     } else {
       const properties = new Map();
       for (const entry of value.entries) {
         addMatrixKey(properties, lowerText(scalarNode(entry.key)), matrixValue(entry.value, depth + 1));
       }
       if (properties.size > 0) {
-        taint = { properties, untrusted: true, multiline: [...properties.values()].some((child) => child.multiline) };
+        const children = [...properties.values()];
+        taint = { properties, untrusted: true, multiline: children.some((child) => child.multiline), ...joinSources(children) };
       }
     }
     matrixValues.set(value, taint);
     return taint;
   }
 
+  // Scalars with text from a step output or another place that is not followed.
+  const unknownNodes = new Map();
+  function hasUnknownText(node, depth = 0) {
+    const value = resolveNode(node);
+    if (value === null) return false;
+    if (unknownNodes.has(value)) return unknownNodes.get(value);
+    let found = depth >= MAX_YAML_DEPTH;
+    if (value.kind === 'scalar') found ||= readsMore(value.value) || findExpressions(value.value).some((expression) => describeExpression(expression.text).unknown);
+    else if (!found) found = (value.items ?? value.entries.map((entry) => entry.value)).some((child) => hasUnknownText(child, depth + 1));
+    unknownNodes.set(value, found);
+    return found;
+  }
+
   function readMatrixScope(parent, job) {
     const keys = new Map();
+    const unknown = new Set();
+    let allUnknown = false;
+    const finish = () => withMatrixScope(parent, keys, allUnknown || [...unknown]);
     for (const strategy of mapEntries(job, 'strategy')) {
+      if (resolveNode(strategy.value)?.kind !== 'map') allUnknown = true;
       for (const matrix of mapEntries(strategy.value, 'matrix')) {
         const values = resolveNode(matrix.value);
-        if (values?.kind !== 'map') continue;
+        if (values?.kind !== 'map') {
+          // One expression makes the whole matrix.
+          allUnknown = true;
+          continue;
+        }
         charge(values, ofEntries);
-        if (overBudget()) return withMatrixScope(parent, keys);
+        if (overBudget()) return finish();
         for (const entry of values.entries) {
           const name = lowerText(scalarNode(entry.key));
           if (name === 'exclude') continue;
           if (name !== 'include') {
+            if (hasUnknownText(entry.value)) unknown.add(name);
             // An axis list contains alternatives, while a list inside an item retains its indices.
             const taint = matrixValue(entry.value);
             addMatrixKey(keys, name, taint?.anyItem ?? taint);
             continue;
           }
           const include = resolveNode(entry.value);
-          if (include?.kind !== 'seq') continue;
+          if (include?.kind !== 'seq') {
+            allUnknown = true;
+            continue;
+          }
           charge(include, ofEntries);
           for (const item of include.items) {
             const extra = resolveNode(item);
-            if (extra?.kind !== 'map') continue;
+            if (extra?.kind !== 'map') {
+              allUnknown = true;
+              continue;
+            }
             charge(extra, ofEntries);
-            if (overBudget()) return withMatrixScope(parent, keys);
+            if (overBudget()) return finish();
             for (const pair of extra.entries) {
+              if (hasUnknownText(pair.value)) unknown.add(lowerText(scalarNode(pair.key)));
               addMatrixKey(keys, lowerText(scalarNode(pair.key)), matrixValue(pair.value));
             }
           }
         }
       }
     }
-    return withMatrixScope(parent, keys);
+    return finish();
   }
 
   const steps = [];
   const jobs = [];
+  const calls = [];
+  const inputDefaults = [];
+  const names = [];
   const permissions = [];
   const triggers = [];
   const control = {
@@ -481,13 +559,17 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
     for (const entry of entries) {
       const list = resolveNode(entry.value);
       if (list === null || list.kind !== 'seq') continue;
+      let scope = context.scope;
       for (const item of list.items) {
         chargeStep(item);
         if (overBudget()) return;
         stepBudget -= 1;
-        const step = readStep(yaml, item, context);
+        const step = readStep(yaml, item, { ...context, scope });
         if (step === null) continue;
         steps.push(step);
+        // Any step, action or program can set variables for the steps behind it.
+        const rewrites = !scope.runnerRewritten && rewritesRunnerNames(step);
+        if (scope === context.scope || rewrites) scope = withEnvWrites(context.scope, rewrites || scope.runnerRewritten);
       }
     }
   }
@@ -508,7 +590,10 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
       seenTriggers.add(value);
       mergeWorkflowControl(control, readWorkflowControl(entry.value));
       for (const trigger of readTriggers(yaml, entry.value)) triggers.push(trigger);
+      for (const call of mapEntries(value, 'workflow_call')) inputDefaults.push(...readInputDefaults(yaml, call.value, takeText));
     }
+    // A composite action declares its inputs at the top level.
+    inputDefaults.push(...readInputDefaults(yaml, root, takeText));
 
     chargeNamedValues(root, 'env');
     chargeDefaults(root);
@@ -529,17 +614,26 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
         for (const entry of own) permissions.push(permissionEntry(yaml, entry, 'job', jobName));
         jobs.push({ name: jobName, ...yaml.position(job.key.start), hasPermissions: own.length > 0 });
         const jobScope = readMatrixScope(scope, job.value);
+        const called = scalarText(lastScalar(mapEntries(job.value, 'uses')));
+        if (called !== null) {
+          const { line, column } = yaml.position(job.key.start);
+          const named = (key) => mapEntries(job.value, key).flatMap((entry) => readNamedValues(yaml, entry.value));
+          calls.push({ uses: called.trim(), with: named('with'), secrets: named('secrets'), scope: jobScope, line, column });
+        }
+        const envScope = nestScope(jobScope, mapEntries(job.value, 'env').flatMap((entry) => readNamedValues(yaml, entry.value)));
         addSteps(mapEntries(job.value, 'steps'), {
           jobName,
           jobShell: readDefaultsShell(job.value),
           workflowShell,
           runsOn: readRunsOn(job.value),
           inContainer: mapEntries(job.value, 'container').length > 0,
-          scope: nestScope(jobScope, mapEntries(job.value, 'env').flatMap((entry) => readNamedValues(yaml, entry.value))),
+          scope: envScope,
         });
       }
     }
-    for (const runs of mapEntries(root, 'runs')) addSteps(mapEntries(runs.value, 'steps'), { workflowShell, scope });
+    for (const name of mapEntries(root, 'name')) names.push(scalarText(scalarNode(name.value)) ?? '');
+    // The variables of the job that uses an action are visible in its steps.
+    for (const runs of mapEntries(root, 'runs')) addSteps(mapEntries(runs.value, 'steps'), { workflowShell, scope: withEnvWrites(scope, true) });
     addSteps(mapEntries(root, 'steps'), { workflowShell, scope });
   }
 
@@ -570,7 +664,10 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
   for (const error of yaml.errors.slice(0, 1)) {
     diagnostics.push({ code: 'yaml-syntax', message: `not valid YAML at line ${error.line}, column ${error.column}: ${error.message}; the rest was still read` });
   }
-  return { yaml, steps, jobs, permissions, topLevelPermissions, triggers, control, runs, uses, scope: fileScope, diagnostics, limited, repeated: Math.min(allowance, allowance - repeatBudget) };
+  for (const step of steps) {
+    if (step.uses !== null) calls.push({ uses: step.uses, with: step.with, secrets: [], scope: step.scope, line: step.usesLine, column: step.usesColumn });
+  }
+  return { yaml, steps, jobs, calls, inputDefaults, names, permissions, topLevelPermissions, triggers, control, runs, uses, scope: fileScope, diagnostics, limited, repeated: Math.min(allowance, allowance - repeatBudget) };
 }
 
 const models = new Map();

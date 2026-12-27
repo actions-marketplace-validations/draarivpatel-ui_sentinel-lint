@@ -11,7 +11,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { escapeJsonLog } from '../text.mjs';
+import { escapeJsonLog, singleLine } from '../text.mjs';
 import { VERSION } from '../version.mjs';
 
 export const SARIF_SCHEMA = 'https://json.schemastore.org/sarif-2.1.0.json';
@@ -122,9 +122,9 @@ function sarifRule(rule) {
   return descriptor;
 }
 
-/** Viewers turn "[text](target)" in a message into a link. */
+/** Viewers turn "[text](target)" and "<https://...>" in a message into a link. */
 function messageText(text) {
-  return String(text).replace(/\]\(/g, '] (');
+  return singleLine(text).replace(/\]\(/g, '] (').replace(/<(?=[a-z][a-z0-9+.-]*:)/gi, '< ');
 }
 
 function sarifLocation(file, line, column, endLine, endColumn) {
@@ -154,7 +154,7 @@ function sarifResult(finding, ruleIndex) {
     ruleId: finding.ruleId,
     ...(ruleIndex === undefined ? {} : { ruleIndex }),
     level: LEVEL_BY_SEVERITY[finding.severity] ?? 'warning',
-    message: { text: messageText(finding.message) },
+    message: { text: messageText(finding.note === undefined ? finding.message : `${finding.message} ${finding.note}`) },
     ...(finding.baselineState === undefined ? {} : { baselineState: finding.baselineState }),
     locations: [location],
     ...(relatedLocations.length === 0 ? {} : { relatedLocations }),

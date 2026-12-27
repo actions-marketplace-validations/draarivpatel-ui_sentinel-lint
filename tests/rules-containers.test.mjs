@@ -340,6 +340,26 @@ test('container/missing-non-root-user keeps the warning for trusted scratch expo
   assert.equal(byRule(result, 'container/missing-non-root-user').length, 1);
 });
 
+test('container/missing-non-root-user is info for a scratch image without a command', async (t) => {
+  const last = async (...lines) => byRule(await dockerScan(t, ['FROM example/builder:1.0.0 AS build', 'RUN build-app', ...lines, ''].join('\n')), 'container/missing-non-root-user')[0];
+  for (const lines of [['FROM scratch', 'COPY --from=build /out /'], ['FROM --platform=$BUILDPLATFORM scratch AS out', 'ARG A=1', 'LABEL a=b', 'ADD app.json /']]) {
+    const found = await last(...lines);
+    assert.equal(found.severity, 'info');
+    assert.match(found.note, /no command of its own/);
+  }
+  for (const line of ['CMD ["/a"]', 'ENTRYPOINT ["/a"]', 'ENV A=1', 'WORKDIR /a', 'EXPOSE 80', 'VOLUME /a', 'STOPSIGNAL 9', 'HEALTHCHECK CMD /a', 'ONBUILD CMD /a', 'RUN /a']) {
+    const found = await last('FROM scratch', 'COPY --from=build /out /', line);
+    assert.equal(found.severity, 'warning', line);
+    assert.equal(found.note, undefined);
+  }
+  // ADD unpacks an archive, so the image can have a shell and all programs.
+  for (const line of ['ADD rootfs.tar.xz /', 'ADD root.tgz /', 'ADD $ROOTFS /', 'ADD root* /']) assert.equal((await last('FROM scratch', line)).severity, 'warning', line);
+  // Nothing is known about the command of another image, and an empty stage is no export.
+  assert.equal((await last('FROM alpine:3.20', 'COPY --from=build /out /')).severity, 'warning');
+  assert.equal((await last('FROM scratch AS out', 'COPY --from=build /out /', 'FROM out', 'COPY a /')).severity, 'warning');
+  assert.equal((await last('FROM scratch', 'LABEL a=b')).severity, 'warning');
+});
+
 test('container/missing-non-root-user does not apply the scratch shortcut through a normally named stage', async (t) => {
   const result = await scanTree(t, {
     Dockerfile: ['FROM scratch AS artifacts', 'COPY --from=build /out /', 'FROM artifacts', ''].join('\n'),

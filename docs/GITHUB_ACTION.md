@@ -24,7 +24,7 @@ jobs:
       - name: checkout
         uses: actions/checkout@v4
       - name: sentinel-lint
-        uses: draarivpatel-ui/sentinel-lint@v0.14.2
+        uses: draarivpatel-ui/sentinel-lint@v0.15.0
         with:
           path: .
           fail-on: high
@@ -60,7 +60,7 @@ jobs:
         uses: actions/checkout@v4
       - name: sentinel-lint
         id: sentinel
-        uses: draarivpatel-ui/sentinel-lint@v0.14.2
+        uses: draarivpatel-ui/sentinel-lint@v0.15.0
         with:
           path: .
           format: sarif
@@ -113,7 +113,7 @@ Example using outputs:
 ```yaml
 - name: sentinel-lint
   id: sentinel
-  uses: draarivpatel-ui/sentinel-lint@v0.14.2
+  uses: draarivpatel-ui/sentinel-lint@v0.15.0
   with:
     fail-on: none
 - name: print count
@@ -131,7 +131,7 @@ npx sentinel-lint scan . --write-baseline sentinel-baseline.json
 
 ```yaml
 - name: sentinel-lint
-  uses: draarivpatel-ui/sentinel-lint@v0.14.2
+  uses: draarivpatel-ui/sentinel-lint@v0.15.0
   with:
     baseline: sentinel-baseline.json
 ```
@@ -161,7 +161,7 @@ Or use the copy from the base branch, which the pull request cannot change:
     git fetch --no-tags --depth=1 origin "$BASE_SHA"
     rm -rf -- base-baseline.json
     git show "$BASE_SHA:sentinel-baseline.json" > base-baseline.json
-- uses: draarivpatel-ui/sentinel-lint@v0.14.2
+- uses: draarivpatel-ui/sentinel-lint@v0.15.0
   with:
     baseline: ${{ github.event_name == 'pull_request' && 'base-baseline.json' || 'sentinel-baseline.json' }}
 ```
@@ -178,7 +178,7 @@ spaces. Flags that would override the dedicated action inputs, such as
 
 ```yaml
 - name: sentinel-lint
-  uses: draarivpatel-ui/sentinel-lint@v0.14.2
+  uses: draarivpatel-ui/sentinel-lint@v0.15.0
   with:
     args: --exclude 'generated/**' --exclude 'vendor/**' --max-findings 50
 ```
@@ -193,6 +193,11 @@ Every completed scan appends a compact markdown table to
 names and plugin messages cannot inject HTML, links or Markdown or break the
 table. Text from the repository cannot start a workflow command in the log.
 
+The table has room for 20 findings. When there are more, the most severe ones
+come first, new ones before those that the baseline knows. Below it stand one
+line per rule and the actions that are not pinned, each once with the number of
+places that use it.
+
 ## SARIF details
 
 The log is SARIF 2.1.0 and lists every rule under `tool.driver.rules`.
@@ -202,6 +207,11 @@ The log is SARIF 2.1.0 and lists every rule under `tool.driver.rules`.
 | `critical`, `error` | `error` |
 | `warning` | `warning` |
 | `info` | `note` |
+
+Three rules report [inputs that only the project sets](rules.md#who-can-write-an-input)
+as a `warning`. The level of such a result is `warning`. The severity label in
+the Security tab of GitHub belongs to the rule, so it still says critical or high
+there.
 
 With a baseline, each result also has a `baselineState`.
 

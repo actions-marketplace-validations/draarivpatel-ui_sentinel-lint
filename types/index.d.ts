@@ -1,5 +1,5 @@
 /**
- * Type definitions for sentinel-lint 0.14.2.
+ * Type definitions for sentinel-lint 0.15.0.
  *
  * The package ships no JavaScript build step, so these declarations are the
  * contract for editor and TypeScript consumers. They are hand maintained and
@@ -58,6 +58,10 @@ export interface Finding {
   line: number;
   column: number;
   message: string;
+  /** What decided the severity of this finding, for a rule that has two. */
+  note?: string;
+  /** True for the lower severity of a rule. Only a baseline looks at it, no report shows it. */
+  lesser?: boolean;
   endLine?: number;
   endColumn?: number;
   related?: FindingRelatedLocation[];
@@ -80,6 +84,10 @@ export interface PartialFinding {
   endLine?: number;
   endColumn?: number;
   message?: string;
+  /** Shown below the message. It is not part of the fingerprint. */
+  note?: string;
+  /** Report this finding with the `lesserSeverity` of its rule. */
+  lesser?: boolean;
   related?: FindingRelatedLocation[];
 }
 
@@ -123,6 +131,8 @@ export interface RuleDescriptor {
   id: string;
   title: string;
   severity: Severity;
+  /** Severity of findings that set `lesser`. It must be below `severity`. */
+  lesserSeverity?: Severity;
   category?: string;
   cwe?: string;
   owasp?: string[];
@@ -139,6 +149,7 @@ export interface Rule {
   readonly id: string;
   readonly title: string;
   readonly severity: Severity;
+  readonly lesserSeverity?: Severity;
   readonly category: string;
   readonly scope: RuleScope;
   readonly cwe: string | null;
@@ -362,6 +373,12 @@ export interface TerminalOptions {
   maxFindings?: number;
   quiet?: boolean;
   configPath?: string;
+  /** Size of the terminal, when the report goes to one. */
+  screen?: { rows?: number; columns?: number };
+  /** The command to name below a report that fills more than one screen. */
+  next?: { text: string; command: string } | null;
+  /** owner/name of the scanned repository on github.com, when it is known. */
+  repository?: string;
 }
 
 export interface JsonOptions {

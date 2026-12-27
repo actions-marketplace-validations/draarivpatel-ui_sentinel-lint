@@ -319,27 +319,18 @@ function collectStages(instructions, escapeToken = '\\') {
         image: parsed.image,
         alias: parsed.alias,
         users: [],
-        hasRuntimeCommand: false,
-        hasBuildCommand: false,
-        hasRuntimeTrigger: false,
-        hasShellConfiguration: false,
+        hasFiles: false,
+        unpacksArchive: false,
         hasNonArtifactInstruction: false,
         hasCrossStageCopy: false,
       };
       stages.push(current);
       continue;
     }
-    if (current !== null && (instruction.instruction === 'ENTRYPOINT' || instruction.instruction === 'CMD')) {
-      current.hasRuntimeCommand = true;
-    }
-    if (current !== null && instruction.instruction === 'RUN') {
-      current.hasBuildCommand = true;
-    }
-    if (current !== null && (instruction.instruction === 'HEALTHCHECK' || instruction.instruction === 'ONBUILD')) {
-      current.hasRuntimeTrigger = true;
-    }
-    if (current !== null && instruction.instruction === 'SHELL') {
-      current.hasShellConfiguration = true;
+    if (current !== null && (instruction.instruction === 'COPY' || instruction.instruction === 'ADD')) {
+      current.hasFiles = true;
+      // ADD unpacks a local archive, which can be a whole system with its programs.
+      if (instruction.instruction === 'ADD' && /\.t(?:ar|gz|bz2?|xz|zst)\b|[$*?]/i.test(instruction.text)) current.unpacksArchive = true;
     }
     if (current !== null && instruction.instruction === 'COPY') {
       const copyFrom = copyFromValue(instruction.text, escapeToken);
@@ -411,18 +402,24 @@ function isKnownNonRootBase(image, configuredPrefixes = []) {
   return trusted.some((prefix) => imageRepositoryMatchesPrefix(parsed.name, prefix));
 }
 
-function isArtifactOnlyScratchStage(stage, trustedStages = []) {
-  if (stage.image !== 'scratch' || stage.alias === null || !trustedStages.includes(stage.alias)) return false;
-  if (stage.hasRuntimeCommand || stage.hasBuildCommand || stage.hasRuntimeTrigger || stage.hasShellConfiguration) return false;
-  if (stage.hasNonArtifactInstruction) return false;
-  return stage.hasCrossStageCopy;
+/** True for a literal scratch stage that only takes files, so the image has no command. */
+function isScratchWithFilesOnly(stage) {
+  return stage.image === 'scratch' && stage.hasFiles && !stage.hasNonArtifactInstruction;
 }
+
+function isArtifactOnlyScratchStage(stage, trustedStages = []) {
+  if (stage.alias === null || !trustedStages.includes(stage.alias)) return false;
+  return isScratchWithFilesOnly(stage) && stage.hasCrossStageCopy;
+}
+
+const NO_COMMAND_NOTE = 'This image has no command of its own. A program in it only runs as root when it is started with one, as in "docker run IMAGE PROGRAM".';
 
 const missingNonRootUser = defineRule({
   id: 'container/missing-non-root-user',
   title: 'Final container image has no non-root USER instruction',
   category: 'container',
   severity: 'warning',
+  lesserSeverity: 'info',
   cwe: 'CWE-250',
   owasp: [OWASP_MISCONFIGURATION],
   docsUrl: DOCS + 'containermissing-non-root-user',
@@ -441,6 +438,7 @@ const missingNonRootUser = defineRule({
         column: finalStage.stage.column,
         message:
           'The final image stage never establishes a non-root USER. Add a dedicated unprivileged USER before the image entrypoint.',
+        ...(finalStage.reliable && isScratchWithFilesOnly(finalStage.stage) && !finalStage.stage.unpacksArchive ? { lesser: true, note: NO_COMMAND_NOTE } : {}),
       },
     ];
   },

@@ -256,6 +256,48 @@ test('PowerShell: names, positions, common parameters and unknown options bind a
   ]);
 });
 
+test('PowerShell: the options of a job stand in any order and can hold their value', () => {
+  const RUN = '{ param($c) Invoke-Expression $c }';
+  reports('dangerous-consumer', [
+    `Start-Job -ArgumentList $env:B -ScriptBlock ${RUN}`,
+    `Invoke-Command -ArgumentList $env:B -ScriptBlock ${RUN}`,
+    `Invoke-Command ${RUN} -ArgumentList:$env:B`,
+    `Invoke-Command ${RUN} -ArgumentList: $env:B`,
+    `Start-Job ${RUN} -Args:$env:B`,
+    `Start-ThreadJob -Args:$env:B ${RUN}`,
+    `Start-Job -ScriptBlock:${RUN} -ArgumentList $env:B`,
+    `Start-Job -ArgumentList:$env:B -Name x -ScriptBlock:${RUN}`,
+    `$run = ${RUN}\nStart-Job -ScriptBlock:$run -ArgumentList:$env:B`,
+    `Start-Job -ArgumentList:@($env:B) -ScriptBlock ${RUN}`,
+    'Start-Job { param($n, $c) iex $c } -ArgumentList:1, $env:B',
+    "Start-Job { param($n, $c) iex $c } -ArgumentList '-x', $env:B",
+    `Start-Job -InitializationScript { param($c) Write-Host $c } -ScriptBlock ${RUN} -ArgumentList $env:B`,
+  ]);
+  accepts([
+    `Start-Job -ArgumentList 'a' -Name $env:B -ScriptBlock ${RUN}`,
+    `Start-Job -Name:$env:B -ScriptBlock:${RUN} -ArgumentList:'a'`,
+    'Start-Job -ArgumentList:$env:B, 1 -ScriptBlock { param($n, $c) iex $c }',
+    'Start-Job -ArgumentList $env:B -ScriptBlock { param($c) Write-Host $c }',
+    `Start-Job -InitializationScript ${RUN} -ScriptBlock { param($c) Write-Host $c } -ArgumentList $env:B`,
+  ]);
+});
+
+test('PowerShell: comments and attributes in one line do not hide a parameter', () => {
+  const attribute = (inside) => `function F { param(\n  [ValidateScript({\n    ${inside}\n    Test-Path $_\n  })][string]$Path)\n  Write-Host $Path }\nF $env:B`;
+  accepts([attribute("# don't allow missing files"), attribute("<# it's here #>"), attribute("Write-Host 'a # b'"), "function F { param([ValidateSet('a#', 'b')] # don't\n $c) Write-Host $c }\nF $env:B"]);
+  reports('dangerous-consumer', [
+    attribute("# don't allow missing files").replace('Write-Host $Path', 'iex $Path'),
+    'function Run { [CmdletBinding()][OutputType([string])] param($c) iex $c }; Run -Verbose $env:B',
+    'function Run { [OutputType([string])][CmdletBinding()] param($c) iex $c }; Run -Verbose $env:B',
+  ]);
+});
+
+test('PowerShell: every definition of a function counts', () => {
+  const both = (first, second) => `if ($IsWindows) { function Run($c) { ${first} } } else { function Run($c) { ${second} } }; Run $env:B`;
+  reports('dangerous-consumer', [both('iex $c', 'Write-Host $c'), both('Write-Host $c', 'iex $c'), `Run $env:B\n${both('iex $c', 'Write-Host $c')}`, 'if ($a) { function Get($c) { $c } } else { function Get($c) { 1 } }; iex (Get $env:B)']);
+  accepts([both('Write-Host $c', 'Write-Output $c')]);
+});
+
 test('PowerShell: numbers, comparisons and a sure new value end the finding', () => {
   accepts([
     'iex ([int]$env:B)',

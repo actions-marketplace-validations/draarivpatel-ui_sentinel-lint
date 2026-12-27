@@ -22,7 +22,9 @@ import { ConfigError, CONFIG_FILE, DEFAULT_CONFIG, loadConfig } from './config.m
 import { resolveRules, scan } from './engine.mjs';
 import { assertValidGlob } from './globs.mjs';
 import { formatReport, REPORTER_NAMES } from './reporters/index.mjs';
-import { formatOmissions } from './reporters/terminal.mjs';
+import { BASELINE_NAME, firstFindings, nextStep } from './reporters/overview.mjs';
+import { formatOmissions, needsOverview } from './reporters/terminal.mjs';
+import { readRepositoryName } from './repository-name.mjs';
 import { applyFixes, formatFixDiff, formatFixSummary, planFixes } from './fix.mjs';
 import { PluginError, loadPluginRules } from './plugins.mjs';
 import { loadBuiltinRules, RULE_COUNT } from './rules/index.mjs';
@@ -405,9 +407,31 @@ export async function loadRulesForScan(configResult, cliPlugins) {
   return [...builtin, ...pluginRules];
 }
 
+/** What a command for the same scan has to repeat. */
+function scanOptions(options) {
+  return {
+    target: options.target ?? '.',
+    ...(options.changed === null ? {} : { changed: options.changed }),
+    include: options.include,
+    exclude: options.exclude,
+    ...(options.config === null ? {} : { config: options.config }),
+    ...(options.baseline === null ? {} : { baseline: options.baseline }),
+    plugins: options.plugins,
+  };
+}
+
 function writeWarnings(io, warnings) {
   for (const warning of warnings) {
     write(io.stderr, `sentinel-lint: warning: ${singleLine(warning)}\n`);
+  }
+}
+
+async function isFile(file) {
+  try {
+    await fs.lstat(file);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -494,21 +518,34 @@ async function commandScan(options, io) {
 
   const threshold = config.failOn ?? DEFAULT_CONFIG.failOn;
   const format = options.format ?? 'terminal';
+  const { isTTY, rows, columns } = io.stdout;
+  const screen = isTTY === true && (options.output === null || options.output === '-') ? { rows, columns } : {};
+  let overview = {};
+  if (format === 'terminal' && fixDiff === null && !options.quiet && needsOverview(result, screen)) {
+    const plan = await planScanFixes(target, { ...result, findings: firstFindings(result) }, config);
+    overview = {
+      next: nextStep(result, {
+        scan: { ...scanOptions(options), ...(options.failOn === null ? {} : { failOn: options.failOn }) },
+        fixable: plan.fixed.length,
+        recorded: options.writeBaseline,
+        isPartial: options.changed !== null || options.maxFindings !== null || (options.writeBaseline === null && (await isFile(path.resolve(io.cwd, BASELINE_NAME)))),
+        rules,
+      }),
+      repository: (stat.isDirectory() ? await readRepositoryName(target) : null) ?? undefined,
+    };
+  }
   const report = fixDiff ?? formatReport(format, result, {
+    screen,
+    ...overview,
     version: VERSION,
     quiet: options.quiet,
     color: options.color ?? undefined,
     failOn: threshold,
     recheck: {
-      target: options.target ?? '.',
+      ...scanOptions(options),
       // The commit id, because HEAD moves when the work is committed.
       ...(changedCommit === null ? {} : { changed: changedCommit }),
       failOn: threshold,
-      include: options.include,
-      exclude: options.exclude,
-      ...(options.config === null ? {} : { config: options.config }),
-      ...(options.baseline === null ? {} : { baseline: options.baseline }),
-      plugins: options.plugins,
     },
     ...(options.maxFindings === null ? {} : { maxFindings: options.maxFindings }),
     ...(configResult.path === null ? {} : { configPath: configResult.path }),

@@ -4,10 +4,24 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-27
+
+### Changed
+
+- `actions/script-injection`, `actions/env-file-injection` and `actions/expression-dataflow` tell text that anyone can write from workflow and action inputs that only the project itself sets. A finding about such an input is now a `warning` with a note that says why, but only when every expression, variable and command output in the whole script of the step is known as well. The calls in the repository are followed for this. An input that gets, for example, a pull request title or a step output from one of them keeps the severity of the rule, and the note names the file and line of the call. So does an input in a script that uses anything else that is not known, as in `./notify.sh $INPUT "$TITLE"`, an input of a workflow that a script here starts with `gh workflow run` or the API, also when that script is in a folder without findings such as `build`, and everything when a workflow was not read, for example because it is excluded. `actions/github-script-injection` does not follow JavaScript, so its severity stays, and only the note is new. With `--fail-on error`, or `fail-on: high` in the GitHub Action, the warnings no longer fail the build. Name the rule in the config, as in `"actions/script-injection": "critical"`, to keep one severity for all. Baselines stay valid.
+- `actions/script-injection`, `actions/github-script-injection` and `actions/env-file-injection` no longer report an input that can only be true, false or a number, as `actions/expression-dataflow` already did.
+- `container/missing-non-root-user` reports a last stage `FROM scratch` that only takes files as `info` with a note, because such an image has no command of its own. A program in it still runs as root when somebody starts it with one. An `ADD` of an archive, which can unpack a whole system, keeps the `warning`.
+- A baseline entry for a finding with the lower severity of its rule does not cover the same finding with the higher one, so it is new when outside text reaches it. Baselines of earlier releases stay valid.
+- Messages in the SARIF report have no control characters and no `<https://...>` links from scanned files.
+
 ### Added
 
 - `actions/expression-dataflow` follows untrusted step env values in PowerShell steps, also on Windows runners without a `shell:`. It reports `Invoke-Expression`, `& $env:NAME`, `[scriptblock]::Create`, `pwsh -Command` and inline code such as `cmd /c`. Contributed by [@thecodeworm](https://github.com/thecodeworm) for [#37](https://github.com/draarivpatel-ui/sentinel-lint/issues/37).
-- `actions/expression-dataflow` follows untrusted step env values in cmd steps, including percent expansion, CALL, and delayed values passed as inline code. Contributed by [@thecodeworm](https://github.com/thecodeworm) for [#37](https://github.com/draarivpatel-ui/sentinel-lint/issues/37).
+- For PowerShell steps the rule also follows the arguments of `Start-Job` and `Invoke-Command` when `-ArgumentList` comes first or is written as `-ArgumentList:$env:NAME`, and a function with a definition in each part of an `if`. An apostrophe in a comment inside an attribute no longer ends the reading.
+- `actions/expression-dataflow` follows untrusted step env values in cmd steps, including percent expansion, CALL, and delayed values passed as inline code. Contributed by [@thecodeworm](https://github.com/thecodeworm) for [#37](https://github.com/draarivpatel-ui/sentinel-lint/issues/37) in [#232](https://github.com/draarivpatel-ui/sentinel-lint/pull/232).
+- A text report that fills more than one screen ends with an overview: the critical and error findings to fix first with file and line, one line per rule with its count, and one command that helps next. `actions/unpinned-action` groups its findings by action there, names up to five actions with the number of places that use them, and counts the actions of the scanned repository itself separately when its git remote is on github.com. Shorter reports, `--quiet`, the other formats and the exit codes stay the same.
+- The step summary of the GitHub Action shows the most severe findings first when it has no room for all of them, and adds one table by rule and one of the actions that are not pinned.
+- A finding can carry a `note`, shown in every report format. A rule of a plugin can set it, and can report some findings with its `lesserSeverity`.
 
 ## [0.14.2] - 2026-12-26
 
@@ -383,7 +397,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.2...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.13.0...v0.14.0

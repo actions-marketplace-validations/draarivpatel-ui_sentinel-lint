@@ -40,6 +40,99 @@ const MATRIX_NODES_PER_STEP = 16;
 // GitHub refuses a longer expression, so only the names in it are looked at.
 const MAX_EXPRESSION_LENGTH = 21_000;
 
+/**
+ * Stands for an input that is read as `github.event.inputs.NAME`. That is the
+ * event of a manual run, also in a workflow or action that is called from it.
+ */
+export const EVENT_INPUT = '$event';
+/** Stands for every input: the whole object, or a name that is not fixed. */
+export const ANY_INPUT = ANY;
+const NO_INPUTS = Object.freeze([]);
+// More names than an expression reads. Above it, any input counts.
+const MAX_INPUT_NAMES = 32;
+
+function joinInputs(lists) {
+  const filled = lists.filter((list) => list !== undefined && list.length > 0);
+  if (filled.length < 2) return filled[0] ?? NO_INPUTS;
+  const names = new Set();
+  for (const list of filled) {
+    for (const name of list) names.add(name);
+    if (names.size > MAX_INPUT_NAMES) return [ANY_INPUT, EVENT_INPUT];
+  }
+  return [...names];
+}
+
+const READS_MORE_RE = /`|\$(?:[\w(@*!?'"]|\{(?!\{)|\$\{\{)|%[A-Za-z_]\w*(?::[^%\n]*)?%|!\w+!/;
+
+/** True when a shell can find a variable or a command in this text, so that more than the text comes out. */
+export function readsMore(text) {
+  return READS_MORE_RE.test(text);
+}
+
+/**
+ * Where the text of several values comes from. `outsider` is false when no
+ * outside contributor is known to write any of it, `inputs` has the names of the
+ * inputs in it, and `unknown` is true when a part is neither an input nor
+ * surely harmless, such as the output of a step.
+ */
+export function joinSources(values) {
+  return {
+    outsider: values.some((value) => value.outsider !== false),
+    inputs: joinInputs(values.map((value) => value.inputs)),
+    unknown: values.some((value) => value.unknown === true),
+  };
+}
+
+// Properties of `github` that an outside contributor cannot fill with text.
+// `ref` is a branch or tag of this repository or refs/pull/N/merge in every
+// event, and an account name has only letters, digits and dashes.
+const FIXED_GITHUB = new Set([
+  'action', 'action_path', 'action_ref', 'action_repository', 'action_status', 'actor', 'actor_id', 'api_url', 'base_ref', 'env',
+  'event_name', 'event_path', 'graphql_url', 'job', 'output', 'path', 'ref', 'ref_name', 'ref_protected', 'ref_type', 'repository',
+  'repository_id', 'repository_owner', 'repository_owner_id', 'repositoryurl', 'retention_days', 'run_attempt', 'run_id', 'run_number',
+  'secret_source', 'server_url', 'sha', 'state', 'step_summary', 'token', 'triggering_actor', 'workflow', 'workflow_ref', 'workflow_sha',
+  'workspace',
+]);
+// Event fields with a number, a hash, a date, a fixed word or an account name.
+// "action" is not one: the sender of a repository_dispatch event writes it.
+const FIXED_EVENT_FIELDS = new Set([
+  'after', 'before', 'conclusion', 'created_at', 'draft', 'full_name', 'head_sha', 'id', 'login', 'merge_commit_sha', 'merged',
+  'node_id', 'number', 'run_attempt', 'run_number', 'schedule', 'sha', 'status', 'type', 'updated_at',
+]);
+// Event objects that GitHub fills. A deployment or a client payload has text of its sender.
+const GITHUB_OBJECTS = new Set([
+  'issue', 'comment', 'pull_request', 'review', 'thread', 'discussion', 'answer', 'commits', 'head_commit', 'workflow_run', 'workflow_job',
+  'check_run', 'check_suite', 'milestone', 'label', 'sender', 'organization', 'installation', 'merge_group', 'forkee',
+]);
+// Contexts that the runner, the workflow file or the owners of the project fill.
+const FIXED_CONTEXTS = new Set(['runner', 'strategy', 'secrets', 'vars', 'job']);
+
+/** True when no outside contributor has a say in the text of this path. */
+export function isFixedPath(path) {
+  if (FIXED_CONTEXTS.has(path[0])) return true;
+  const last = path[path.length - 1];
+  if (path[0] === 'steps') return path.length === 3 && (last === 'outcome' || last === 'conclusion');
+  if (path[0] === 'needs') return path.length === 3 && last === 'result';
+  if (path[0] !== 'github') return false;
+  if (path[1] !== 'event') return path.length === 2 && FIXED_GITHUB.has(path[1]);
+  if (path.length < 3) return false;
+  // Any field of the event, so also the free text of a client payload.
+  if (path[2] === UNKNOWN || path[2] === ANY) return false;
+  // Only somebody with write access makes a release or changes the repository.
+  if (path[2] === 'repository') return true;
+  if (path[2] === 'release') return path.length === 4 && (last === 'tag_name' || last === 'target_commitish' || FIXED_EVENT_FIELDS.has(last));
+  if (path[2] === 'pull_request' && path[3] === 'base' && last === 'ref') return path.length === 5;
+  if (path.length === 3) return last === 'ref' || FIXED_EVENT_FIELDS.has(last);
+  return GITHUB_OBJECTS.has(path[2]) && FIXED_EVENT_FIELDS.has(last);
+}
+
+/** Name of the input that this path reads, or null for any other context. */
+function inputName(path) {
+  if (path[0] === 'github') return path[1] === 'event' && path[2] === 'inputs' ? EVENT_INPUT : null;
+  if (path[0] !== 'inputs') return null;
+  return typeof path[1] !== 'string' || path[1] === UNKNOWN || path[1] === INDEX ? ANY_INPUT : path[1];
+}
+
 /** Env values visible at one level of a workflow, with the levels around it. */
 class EnvScope {
   constructor(parent = null, matrix = parent?.matrix) {
@@ -48,16 +141,51 @@ class EnvScope {
     this.values = new Map();
     this.untrusted = parent !== null && parent.untrusted;
     this.multiline = parent !== null && parent.multiline;
+    this.outsider = parent !== null && parent.outsider;
+    this.inputs = parent === null ? NO_INPUTS : parent.inputs;
+    this.unknown = parent !== null && parent.unknown;
+    // Names of matrix keys with a value that is not followed, or true for all.
+    this.unknownMatrix = parent === null ? true : parent.unknownMatrix;
+    this.runnerRewritten = parent?.runnerRewritten ?? false;
   }
 
   get(name) {
     return this.values.get(name) ?? this.parent?.get(name);
   }
 
-  set(name, value) {
-    this.values.set(name, value);
+  /** True when an earlier step may have written this name again. The env of the step itself comes last. */
+  isReplaceable(name) {
+    for (let level = this; level !== null; level = level.parent) {
+      if (level.writesEnv === true) return true;
+      if (level.values.has(name)) return false;
+    }
+    return false;
+  }
+
+  /**
+   * Add a value. On Linux and macOS `a` and `A` are two variables, and an
+   * expression does not say which one it means there, so both count.
+   */
+  set(name, given) {
+    const key = name.toLowerCase();
+    const before = this.get(key);
+    let value = { ...given, spellings: [name] };
+    if (before !== undefined && before.spellings.some((spelling) => spelling !== name)) {
+      value = {
+        ...value,
+        spellings: [...new Set([...before.spellings, name])],
+        untrusted: before.untrusted || given.untrusted,
+        multiline: before.multiline || given.multiline,
+        ...joinSources([before, given, { ...NOTHING, unknown: this.isReplaceable(key) }]),
+        paths: [...before.paths, ...given.paths].slice(0, MAX_PATH_SEGMENTS),
+      };
+    }
+    this.values.set(key, value);
     this.untrusted ||= value.untrusted;
     this.multiline ||= value.multiline;
+    this.outsider ||= value.outsider;
+    this.unknown ||= value.unknown === true;
+    this.inputs = joinInputs([this.inputs, value.inputs]);
   }
 }
 
@@ -117,7 +245,7 @@ function isMultilinePath(path) {
   return path[2] === 'client_payload' || path.some((segment, index) => index >= 3 && (MULTILINE_FIELDS.has(segment) || segment === UNKNOWN || segment === ANY));
 }
 
-const NOTHING = Object.freeze({ refs: [], tainted: false, multiline: false });
+const NOTHING = Object.freeze({ refs: [], tainted: false, multiline: false, outsider: false, inputs: NO_INPUTS, unknown: false });
 
 function union(values) {
   if (values.length === 1) return values[0];
@@ -125,6 +253,7 @@ function union(values) {
     refs: values.flatMap((value) => value.refs),
     tainted: values.some((value) => value.tainted),
     multiline: values.some((value) => value.multiline),
+    ...joinSources(values),
   };
 }
 
@@ -135,7 +264,8 @@ function evaluate(text, scope) {
   const mentions = [];
   let index = 0;
   let depth = 0;
-  let picks = false;
+  const picks = [];
+  let unknownPick = false;
   let steps = 100 + tokens.length * MAX_STEPS_PER_TOKEN;
 
   /** Count work on paths, which can grow faster than the text. */
@@ -155,24 +285,55 @@ function evaluate(text, scope) {
 
   /** A value used as text: named env values and serialized objects lose their path. */
   function asText(value) {
-    let { tainted, multiline } = value;
+    let { tainted, multiline, outsider, inputs, unknown } = value;
+    const from = (source) => {
+      tainted = true;
+      unknown ||= source.unknown === true;
+      outsider ||= source.outsider !== false;
+      if (source.inputs !== undefined) inputs = joinInputs([inputs, source.inputs]);
+    };
+    const fromPath = (path) => {
+      const name = inputName(path);
+      from(name === null ? { outsider: true } : { outsider: false, inputs: [name] });
+    };
     for (const ref of value.refs) {
       const scoped =
         ref.path[0] === 'env' ? envValue(ref.path, ref.json) :
         ref.path[0] === 'matrix' ? matrixValue(ref.path, ref.json) :
         undefined;
-      if (scoped?.untrusted === true) tainted = true;
+      if (scoped?.untrusted === true) {
+        from(scoped);
+        // toJSON(env) also has the names that no `env:` lists.
+        if (scoped === scope || (ref.path[0] === 'env' && scope.isReplaceable(ref.path[1]))) unknown = true;
+        if (ref.path[0] === 'matrix') unknown ||= hasUnknownMatrix(ref.path);
+      } else if (!isUntrustedPath(ref.path) && !(ref.json && isUntrustedObject(ref.path))) unknown ||= !isKnownText(ref, scoped);
       if (scoped?.multiline === true) multiline = true;
       if (isUntrustedPath(ref.path)) {
-        tainted = true;
+        fromPath(ref.path);
         multiline ||= isMultilinePath(ref.path);
       }
       if (ref.json && isUntrustedObject(ref.path)) {
-        tainted = true;
+        fromPath(ref.path);
         multiline = true;
       }
     }
-    return { refs: [], tainted, multiline };
+    return { refs: [], tainted, multiline, outsider, inputs, unknown };
+  }
+
+  /** True when the text of an untainted path is surely harmless. */
+  function isKnownText({ path }, scoped) {
+    if (path[0] === 'env') {
+      // A name that no `env:` around the step has comes from GITHUB_ENV or the runner.
+      return path.length > 1 && scoped !== undefined && scoped !== scope && scoped.unknown !== true && !scope.isReplaceable(path[1]);
+    }
+    if (path[0] === 'matrix') return !hasUnknownMatrix(path);
+    return isFixedPath(path);
+  }
+
+  function hasUnknownMatrix(path) {
+    const names = scope.unknownMatrix;
+    if (names === true) return true;
+    return names.length > 0 && (path.length === 1 || path[1] === UNKNOWN || path[1] === ANY || names.includes(String(path[1])));
   }
 
   function envValue(path, json) {
@@ -208,7 +369,7 @@ function evaluate(text, scope) {
       if (matching.size === 0) return undefined;
       values = matching;
     }
-    return { untrusted: true, multiline: [...values].some((value) => value.multiline) };
+    return { untrusted: true, multiline: [...values].some((value) => value.multiline), ...joinSources([...values]) };
   }
 
   function call(name) {
@@ -257,7 +418,7 @@ function evaluate(text, scope) {
     } else if (token.type === 'string' || token.type === 'number') {
       return NOTHING;
     } else if (token.type === 'name') {
-      value = accept('(') ? call(token.value) : { refs: [{ path: [token.value], json: false }], tainted: false, multiline: false };
+      value = accept('(') ? call(token.value) : { ...NOTHING, refs: [{ path: [token.value], json: false }] };
     } else {
       throw new ExpressionError(`unexpected ${token.type}`);
     }
@@ -274,7 +435,9 @@ function evaluate(text, scope) {
           const segment = literal.type === 'string' ? literal.value.toLowerCase() : literal.type === '*' ? ANY : INDEX;
           value = step(value, segment, literal.type === 'number' ? Number(literal.value) : segment);
         } else {
-          if (asText(parseOr()).tainted) picks = true;
+          const picked = asText(parseOr());
+          if (picked.tainted) picks.push(picked);
+          else if (picked.unknown) unknownPick = true;
           value = step(value, UNKNOWN);
         }
         expect(']');
@@ -322,10 +485,12 @@ function evaluate(text, scope) {
     return value;
   }
 
-  if (tokens.length === 0) return { mentions, tainted: false, multiline: false };
+  if (tokens.length === 0) return { mentions, tainted: false, multiline: false, picks: false, sources: [], unknown: false };
   const value = asText(parseOr());
   if (index < tokens.length) throw new ExpressionError('unexpected text after the expression');
-  return { mentions, tainted: value.tainted, multiline: value.multiline, picks };
+  const sources = value.tainted ? [value, ...picks] : picks;
+  unknownPick ||= tokens.some((token) => token.type === 'string' && readsMore(token.value));
+  return { mentions, tainted: value.tainted, multiline: value.multiline, picks: picks.length > 0, sources, unknown: value.unknown || unknownPick };
 }
 
 /** Paths named in text that is not a valid expression, so a typo hides nothing. */
@@ -348,7 +513,8 @@ function looseMentions(text) {
  * itself can come out, which "contains(github.event.issue.title, 'x')" cannot
  * do. `reaches` adds an index such as "secrets[inputs.name]", where the outsider
  * picks which value comes out. `paths` lists every context path it reads, with env values replaced by
- * the paths behind them.
+ * the paths behind them. `outsider`, `inputs` and `unknown` say who writes the text,
+ * see joinSources.
  */
 export function describeExpression(expression, scope = EMPTY_SCOPE) {
   const text = String(expression);
@@ -359,9 +525,16 @@ export function describeExpression(expression, scope = EMPTY_SCOPE) {
     if (!(error instanceof ExpressionError)) throw error;
     // Nobody writes an expression over the limit, so it counts as untrusted.
     const limit = error instanceof ExpressionLimitError;
-    result = { mentions: looseMentions(text), tainted: limit, multiline: limit, loose: true };
+    result = { mentions: looseMentions(text), tainted: limit, multiline: limit, loose: true, sources: limit ? [{ outsider: true }] : [] };
   }
   const untrusted = result.mentions.filter(isUntrustedPath);
+  if (result.loose === true) {
+    for (const path of untrusted) {
+      const name = inputName(path);
+      result.sources.push(name === null ? { outsider: true } : { outsider: false, inputs: [name] });
+    }
+    result.unknown = result.mentions.some((path) => !isUntrustedPath(path) && !isFixedPath(path)) || readsMore(text);
+  }
   const prints = result.tainted || (result.loose === true && untrusted.length > 0);
   const paths = [];
   for (const path of result.mentions) {
@@ -375,6 +548,7 @@ export function describeExpression(expression, scope = EMPTY_SCOPE) {
     reaches: prints || result.picks === true,
     multiline: untrusted.some(isMultilinePath) || result.multiline,
     paths,
+    ...joinSources([...result.sources, { ...NOTHING, unknown: result.unknown === true }]),
   };
 }
 
@@ -397,11 +571,29 @@ export function findExpressions(text) {
   return found;
 }
 
-/** Make tainted matrix keys available only to steps within this job. */
-export function withMatrixScope(parent, keys) {
-  if (keys.size === 0) return parent;
+/** Scope behind the first step of a job. Through GITHUB_ENV that step can replace every env value from outside a step. */
+export function withEnvWrites(parent, rewritesRunner = false) {
+  const scope = new EnvScope(parent);
+  scope.writesEnv = true;
+  // Names such as PATH and HOME can have other text as well.
+  scope.runnerRewritten = rewritesRunner;
+  return scope;
+}
+
+/**
+ * Make tainted matrix keys available only to steps within this job.
+ * `unknown` has the keys with a value that is not followed, or is true for all.
+ */
+export function withMatrixScope(parent, keys, unknown) {
+  if (keys.size === 0) {
+    const scope = new EnvScope(parent);
+    scope.unknownMatrix = unknown;
+    return scope;
+  }
   const multiline = [...keys.values()].some((value) => value.multiline);
-  return new EnvScope(parent, { keys, untrusted: true, multiline });
+  const scope = new EnvScope(parent, { keys, untrusted: true, multiline, ...joinSources([...keys.values()]) });
+  scope.unknownMatrix = unknown;
+  return scope;
 }
 
 /**
@@ -415,11 +607,12 @@ export function nestScope(parent, entries) {
   const scope = new EnvScope(parent);
   for (const entry of entries) {
     const described = findExpressions(entry.value).map((found) => describeExpression(found.text, parent));
-    scope.set(entry.name.toLowerCase(), {
+    scope.set(entry.name, {
       value: entry.value,
       // An env value that is only true or false carries no text to later steps.
       untrusted: described.some((item) => item.prints),
       multiline: described.some((item) => item.multiline),
+      ...joinSources(readsMore(entry.value) ? [...described, { ...NOTHING, unknown: true }] : described),
       paths: described.flatMap((item) => item.paths).slice(0, MAX_PATH_SEGMENTS),
     });
   }

@@ -23,6 +23,11 @@ export const rules = [
 ];
 ```
 
+A rule can report some findings with a lower severity: give it a `lesserSeverity`
+below its `severity`, and set `lesser: true` on those findings. A `note` on a
+finding is shown below its message. It is not part of the fingerprint, so a
+baseline still matches when the note changes.
+
 A plugin may default export one rule, an array of rules, or export a named
 `rules` array. Plugin code runs in the same process as the scanner, so a config
 file from an untrusted repository is exactly as dangerous as a `postinstall`
@@ -43,7 +48,7 @@ scan a project you do not trust.
 import { scan, formatSarif } from 'sentinel-lint';
 
 const result = await scan({ root: process.cwd() });
-process.stdout.write(formatSarif(result, { version: '0.14.2' }));
+process.stdout.write(formatSarif(result, { version: '0.15.0' }));
 ```
 
 `scan` never throws for a rule failure. A rule that crashes or returns junk

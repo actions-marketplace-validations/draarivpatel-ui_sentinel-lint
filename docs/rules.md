@@ -11,16 +11,111 @@ Severity meanings:
 - `warning`: supply chain or disclosure hygiene, fail the build by default
 - `info`: reserved for plugin rules that annotate without blocking
 
+## Who can write an input
+
+The title of a pull request is written by anyone. An input is not: it is set by
+the person who starts the workflow by hand, or by the workflow that calls it.
+`actions/script-injection`, `actions/env-file-injection` and
+`actions/expression-dataflow` therefore report a finding as a `warning` when it is
+about an input that no outside contributor can write, and when everything else in
+the script is known as well. These inputs are:
+
+- `inputs.NAME` and `github.event.inputs.NAME` in a workflow with
+  `workflow_dispatch` and without `workflow_call`, which takes write access to
+  start, when nothing in the repository starts it
+- the input of a reusable workflow, or of an action below `.github`, that is
+  called in this repository, when every call passes a value that is surely fixed
+
+The calls are followed through other reusable workflows and local actions, and a
+`default:` counts as well. A note on the finding says what decided:
+
+```text
+233:24  CRITICAL actions/script-injection  Untrusted expression "${{ inputs.branch }}" ...
+        note: Outside contributors can reach this input: .github/workflows/ci.yml:12 passes "${{ github.head_ref }}".
+41:18   CRITICAL actions/script-injection  Untrusted expression "${{ inputs.title }}" ...
+        note: Not known who writes this input: .github/workflows/ci.yml:19 passes "${{ steps.meta.outputs.title }}".
+```
+
+These values are surely fixed: text in the file, `github.sha`, `github.run_id`,
+`github.repository`, `github.ref`, `github.ref_name`, `github.actor` and the like,
+numbers, hashes and account names of the event, `runner`, `vars` and `secrets`,
+the result of a step or job, and `env` and `matrix` values made from these.
+`github.ref_name` is one of them because no event puts the branch of a fork there.
+
+Everything else is not known, and the severity of the rule stays:
+
+- A call passes the output of a step or job, a matrix made from one, or another
+  field of the event. The output may hold fixed text all the same, but the
+  scanner does not follow it.
+- A call passes a variable that no `env:` lists, or one of the workflow or job
+  behind the first step. Every step, action or program can write it again through
+  `GITHUB_ENV`.
+- Fixed text has a shell variable or a command in it, such as `'$TITLE'`.
+- The script uses anything else that is not known, see below.
+- A script or workflow here can start the workflow with inputs: `gh workflow run`,
+  the REST API, `createWorkflowDispatch` or an action made for it. When the name
+  of the workflow is not fixed there, that counts for all of them. Fixed inputs
+  and a start without inputs do not count, as long as the whole command is easy to
+  read. One inside a quoted text or a list of words always counts, because other
+  code can add to it.
+- Such a script is in a place without findings: a folder such as `build`, `dist`,
+  `target`, `vendor`, `coverage` or `out`, a path that is excluded, or a file that is
+  too large. These files are searched for this one thing. Up to 50,000 files and
+  folders and 64 MB of text are searched, and beyond that nothing is known.
+- A workflow was not read, because it is excluded, too large, a link or not valid
+  YAML, or because the scan is of one file or folder only. So was a local action
+  that a workflow uses, for example one from another checkout.
+- The callers are not in this repository: an action outside `.github`, which other
+  repositories use, or a reusable workflow or action that nothing here calls with
+  `./`.
+
+The whole script of the step has to be known, wherever and however it uses a
+value. `./deploy.sh ${{ inputs.tag }} "$TITLE"` keeps the severity although the
+quotes are right. Known are:
+
+- every `${{ }}` whose value is known by the list above
+- a variable from the `env:` around the step, by the same rules, when the script does
+  not run another file first that can change it, as `. ./vars.sh`, `call vars.cmd` and
+  every `.ps1` file can
+- variables that the runner sets, such as `GITHUB_SHA`, `RUNNER_TEMP` and `HOME`, but
+  not `GITHUB_HEAD_REF` or `GITHUB_EVENT_PATH`. Names such as `HOME` and `PATH` stop
+  being known when an earlier step of the job writes more than fixed text to
+  `GITHUB_ENV` or `GITHUB_PATH`, and they are not known in an action
+- a variable that the script itself surely set before, from known text only
+- the output of a command such as `date` or `echo "$NAME" | tr a-z A-Z`, which prints
+  only what it was given, and of `git rev-parse HEAD`
+
+The output of any other command is not known, and neither is what this reader does
+not understand, such as a group `{ ... } >> "$GITHUB_ENV"`. JavaScript, Python and
+other languages are not followed, so a finding there keeps its severity, also in
+`actions/github-script-injection`.
+
+Four things are not looked at. A program or file that the script starts can get text
+by itself, for example the title from an API, or set `PATH` for later steps. Another repository can call a reusable
+workflow that is also called here, and it can start a workflow here with a token. The
+scanner only sees this one. A program that is installed or downloaded can start a
+workflow as well, also one in `node_modules` or another folder of a tool. And a script
+that puts the command together from single words, or keeps it in a text or Markdown
+file, is not recognized.
+
+With `--fail-on error`, or `fail-on: high` in the GitHub Action, a warning does
+not fail the build. To give every finding of a rule the same severity again, name
+it in the configuration, also when it is the default:
+
+```json
+{ "rules": { "actions/script-injection": "critical" } }
+```
+
 ## actions/script-injection
 
-- Severity: critical
+- Severity: critical, or warning for [inputs that only the project sets](#who-can-write-an-input)
 - CWE: CWE-94
 - Files: `.github/workflows/*.yml`, `.github/workflows/*.yaml`, `action.yml` and `action.yaml` in any folder
 
 Catches a GitHub expression from an attacker controlled context placed directly
 inside a `run:` script, including block scalars. Pull request titles, issue
-bodies, commit messages, branch names and `workflow_dispatch` inputs are all
-outside contributor controlled.
+bodies, commit messages and branch names are all written by outside contributors.
+Inputs of workflows and actions are reported too.
 
 ```yaml
 # finding
@@ -50,6 +145,9 @@ The same holds for an expression directly in `run:`.
 `${{ inputs.beta && '--tag beta' || '' }}` can only print text that you wrote, so
 it is not reported. `${{ inputs.beta || '--tag beta' }}` can print the input, so
 it is reported. So is `${{ secrets[inputs.name] }}`, where the input picks the value.
+An input with the type `boolean` is not reported in a workflow that only has the
+triggers `workflow_dispatch` and `workflow_call`, and neither is a `number` when
+`workflow_call` is the only one. `github.event.inputs` always holds text.
 An input that only chooses between values you named, such as
 `${{ inputs.prod && secrets.LIVE || secrets.TEST }}`, is not reported.
 
@@ -102,7 +200,7 @@ either.
 
 ## actions/expression-dataflow
 
-- Severity: error
+- Severity: error, or warning for [inputs that only the project sets](#who-can-write-an-input)
 - CWE: CWE-94
 - Files: workflow files and composite action metadata
 
@@ -225,7 +323,9 @@ Copies are followed through assignments, strings, `+`, `-f`, `-replace`,
 and functions of the same script. Each parameter gets its own argument, by name, alias
 or position. An option that a simple function does not know goes to `$args` with
 the argument behind it. When it is not clear which parameter gets what, as with
-`@splat` arguments, every parameter gets all of them. An `[int]`, `[switch]` or `[scriptblock]` parameter carries no text.
+`@splat` arguments, every parameter gets all of them. A function that is defined
+more than once can run with any of its definitions. The arguments of `Start-Job`
+and `Invoke-Command` go to their script block, also as `-ArgumentList:$env:NAME`. An `[int]`, `[switch]` or `[scriptblock]` parameter carries no text.
 `Write-Output $env:NAME` and
 `git checkout $env:NAME` are accepted, because PowerShell does not split a value
 into words. Windows PowerShell 5.1 does not escape double quotes inside a value
@@ -271,7 +371,7 @@ diagnostic.
 
 The rule is deliberately deterministic and intra-step. It does not model job or
 workflow env propagation, step or job outputs, matrix, artifact or cache
-handoff, composite input propagation, the full shell
+handoff, the full shell
 grammar or control flow, the arguments of Bash functions, or cross-step file dataflow. Direct
 untrusted `${{ ... }}` interpolation in `run:` remains owned by
 `actions/script-injection` and is not double-counted here. If a here-document
@@ -434,7 +534,7 @@ finding still matters because those defaults can change without a code review.
 
 ## actions/env-file-injection
 
-- Severity: critical
+- Severity: critical, or warning for [inputs that only the project sets](#who-can-write-an-input)
 - CWE: CWE-94
 - OWASP: A03:2021-Injection
 - Files: workflow files and composite action metadata
@@ -628,6 +728,13 @@ the exemption. `ENTRYPOINT`,
 `SHELL`, and other runtime-oriented instructions keep the finding. A normally
 named final stage never receives the literal-scratch shortcut. The artifact
 suppression never applies to `container/explicit-root-user`.
+
+Without that setting, a last literal `FROM scratch` stage with nothing but
+`COPY`, `ADD`, `ARG` and `LABEL` is reported as `info` with a note. Such an
+image has no command of its own, so a program in it only runs when somebody
+names it, as in `docker run IMAGE PROGRAM` or in the `command:` of a Compose file.
+Every other instruction keeps the `warning`, and so does an `ADD` of an archive,
+which can unpack a whole system.
 
 The rule also recognizes a narrow external non-root contract: the image must
 be exactly the configured repository, or below a configured namespace prefix

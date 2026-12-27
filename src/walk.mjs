@@ -53,6 +53,8 @@ export const DEFAULT_SKIP_DIRS = Object.freeze([
 const SKIP_FILES = new Set(['.DS_Store', 'Thumbs.db']);
 
 // Names such as build or dist are ordinary folders below .github/actions.
+// A workflow, or a folder with all of them.
+const WORKFLOW_PATH = /^\.github(?:\/workflows(?:\/[^/]+\.ya?ml)?)?$/i;
 const GITHUB_SKIP_DIRS = new Set(['.git', 'node_modules']);
 // A build folder is often source that holds Dockerfiles, and often output. Only
 // its Dockerfiles are read, so bundles and copied manifests stay out. Folders in
@@ -150,7 +152,7 @@ export async function reportFolder(target) {
  * @param {string[]} [options.exclude] Extra ignore globs.
  * @param {string[]} [options.skipDirs] Extra directory names to skip.
  * @param {boolean} [options.pinned] Refuse the root and every file that a link leads elsewhere.
- * @returns {Promise<{root: string, files: object[], diagnostics: object[], stats: object}>}
+ * @returns {Promise<{root: string, files: object[], diagnostics: object[], stats: object, workflowsRead: boolean, unscanned: {relative: string, absolute: string, isDirectory: boolean}[]}>}
  */
 export async function walkRepository(root, options = {}) {
   const requested = path.resolve(root);
@@ -187,6 +189,15 @@ export async function walkRepository(root, options = {}) {
 
   function notRead(code, message) {
     diagnostics.push({ code, message, incomplete: true });
+  }
+
+  // False when a workflow of the repository can be missing from the files.
+  let workflowsRead = true;
+  // Everything that was left out, for the search of scripts that start one.
+  const unscanned = [];
+  function leftOut(relative, absolute, isDirectory = false) {
+    if (WORKFLOW_PATH.test(relative)) workflowsRead = false;
+    unscanned.push({ relative, absolute, isDirectory });
   }
 
   /**
@@ -255,10 +266,11 @@ export async function walkRepository(root, options = {}) {
     if (isIncluded(relative)) await load(relative, location, resolvedTarget);
     else stats.ignoredSkipped = 1;
     stats.filesScanned = files.length;
-    return { root: resolvedRoot, rootType: 'file', files, diagnostics, stats };
+    return { root: resolvedRoot, rootType: 'file', files, diagnostics, stats, workflowsRead: false, unscanned: [] };
   }
 
   const resolvedRoot = await reportRoot(resolvedTarget, true);
+  if (resolvedRoot !== resolvedTarget) workflowsRead = false;
   if (resolvedRoot !== resolvedTarget) targetPrefix = `${toPosix(path.relative(resolvedRoot, resolvedTarget))}/`;
   const candidates = [];
   const links = [];
@@ -273,6 +285,7 @@ export async function walkRepository(root, options = {}) {
         stats.ignoredSkipped += 1;
         continue;
       }
+      workflowsRead = false;
       notRead('depth-limit', `skipped deep directory ${relativeDirectory}`);
       continue;
     }
@@ -288,6 +301,7 @@ export async function walkRepository(root, options = {}) {
         continue;
       }
       if (depth > 0 && vanished(error, relativeDirectory)) continue;
+      workflowsRead = false;
       notRead('unreadable-directory', `could not read directory ${relativeDirectory || '.'}: ${error.code ?? error.message}`);
       continue;
     }
@@ -301,6 +315,7 @@ export async function walkRepository(root, options = {}) {
         break;
       }
       stats.limitReached = true;
+      workflowsRead = false;
       notRead('entry-limit', `stopped listing after ${MAX_ENTRIES} directory entries`);
       break;
     }
@@ -322,6 +337,7 @@ export async function walkRepository(root, options = {}) {
 
       if (entry.isSymbolicLink()) {
         stats.symlinkSkipped += 1;
+        if (WORKFLOW_PATH.test(relative)) workflowsRead = false;
         if (securitySurface(relative) !== null && isIncluded(relative)) links.push({ relative, absolute });
         continue;
       }
@@ -331,8 +347,10 @@ export async function walkRepository(root, options = {}) {
         const skipped = belowGithub ? GITHUB_SKIP_DIRS.has(entry.name) || extraSkipDirs.has(entry.name) : skipDirs.has(entry.name) && !limited;
         if (skipped || matches(relative, exclude) || matches(`${relative}/__probe__`, excludeBelow)) {
           stats.ignoredSkipped += 1;
+          if (!dockerfilesOnly) leftOut(relative, absolute, true);
           continue;
         }
+        if (limited && !dockerfilesOnly) leftOut(relative, absolute, true);
         const next = { directory: absolute, depth: depth + 1, dockerfilesOnly: dockerfilesOnly || limited };
         // Build folders come last, so large output cannot use up the entry limit first.
         if (limited && !dockerfilesOnly) stack.unshift(next);
@@ -346,6 +364,7 @@ export async function walkRepository(root, options = {}) {
       stats.filesVisited += 1;
       if (!isIncluded(relative)) {
         stats.ignoredSkipped += 1;
+        if (!dockerfilesOnly) leftOut(relative, absolute);
         continue;
       }
       candidates.push({ relative, absolute, first: securitySurface(relative) !== null || POLICY_FILE.test(relative) });
@@ -357,10 +376,12 @@ export async function walkRepository(root, options = {}) {
   for (let index = 0; index < candidates.length; index += 1) {
     if (budget <= 0) {
       stats.limitReached = true;
+      workflowsRead = false;
       notRead('file-limit', `stopped after ${maxFiles} files; ${candidates.length - index} files were not read`);
       break;
     }
     if (await load(candidates[index].relative, candidates[index].absolute)) budget -= 1;
+    else leftOut(candidates[index].relative, candidates[index].absolute);
   }
 
   if (links.length > 0) {
@@ -389,5 +410,5 @@ export async function walkRepository(root, options = {}) {
   files.sort((left, right) => compareStrings(left.path, right.path));
   stats.filesScanned = files.length;
 
-  return { root: resolvedRoot, rootType: 'directory', files, diagnostics, stats };
+  return { root: resolvedRoot, rootType: 'directory', files, diagnostics, stats, workflowsRead, unscanned };
 }

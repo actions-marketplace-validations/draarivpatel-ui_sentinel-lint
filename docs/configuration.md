@@ -241,6 +241,10 @@ This also means:
   is not a separate finding, so it is not new.
 - Some rules stop at 100 findings per file. A file with more makes the scan
   incomplete, because an extra one would not be reported.
+- Some rules have a lower severity for text that only the project itself writes. A
+  finding that was recorded with it is new when outside text reaches it later. An
+  entry for the higher severity covers both, and so do entries of version 0.14.2
+  and older.
 - A renamed file, or a changed message after an upgrade or an edit, makes the
   finding new and its old entry stale.
 - A fingerprint is an unsalted hash of the rule id, file path and message. If a
@@ -254,6 +258,43 @@ being checked, so a pull request can add its own findings to it. Review every
 change to the file, for example by listing it in `CODEOWNERS` with required
 code owner review, or scan with a copy taken from the base branch. See
 [the GitHub Action notes](GITHUB_ACTION.md#baseline).
+
+## The text report
+
+The text report lists every finding by file. When the findings fill more than
+one screen, it ends with an overview, because that is where a terminal stops:
+
+```text
+Fix these first:
+  CRITICAL  .github/workflows/triage.yml:14:26  actions/script-injection, 1 more in this file
+  ERROR     deploy/compose.yml:9:5  container/host-network
+
+Findings by rule:
+  CRITICAL   2  actions/script-injection
+  ERROR      1  container/host-network
+  WARNING   48  actions/unpinned-action, by action:
+                41 places  example-org/setup-tool@v4
+                 7 places with actions of this repository itself
+
+Next, see how --fix would repair 2 critical or error findings:
+  sentinel-lint scan . --fix-dry-run
+```
+
+Critical and error findings come first, those of one rule in one file on one
+line. The command is `--fix-dry-run` when `--fix` can repair some of them,
+`--write-baseline` when there are only warnings and no baseline yet, and
+`explain` otherwise. A baseline records everything that a scan finds. It is not
+suggested with `--changed` or `--max-findings`, which leave findings out of the
+report, when a file named `sentinel-baseline.json` is there already, or when the
+configuration lowered a rule that is critical or error on its own. Findings that a
+baseline knows are not counted. At most five
+actions are named, and the lists are shorter on a small terminal. In a log or a file, more than 50 lines count as
+one screen. `--quiet` prints no overview, and the other formats never have one.
+
+An action counts as one of the repository itself when its name is the address
+of the git remote `origin` on github.com. For that, `.git/config` in the scanned
+folder is read as text, and git is not started. The finding stays: a branch of
+your own repository can move too, and `./path` needs no pin.
 
 ## Reports for coding agents
 
