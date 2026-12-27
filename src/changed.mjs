@@ -326,12 +326,14 @@ export async function changedSince(target, ref = 'HEAD') {
  */
 export function filterChanged(result, paths) {
   // Git and the file system can disagree on the case of a name, and macOS also
-  // on how an accent is stored. At worst this reports a file too many.
+  // on how an accent is stored. A name that was scanned as git writes it needs
+  // no such guess, so --fix and pin do not touch ci.yml for a changed CI.yml.
   const plain = (name) => name.normalize('NFC').toLowerCase();
-  const names = new Set([...paths].map(plain));
+  const scanned = new Set((result.files ?? []).map((file) => file.path));
+  const names = new Set([...paths].filter((name) => !scanned.has(name)).map(plain));
   const folders = [...names].filter((entry) => entry.endsWith('/'));
   // The slash is added so that a file in the place of a submodule matches too.
-  const hits = (file) => typeof file === 'string' && (names.has(plain(file)) || folders.some((folder) => `${plain(file)}/`.startsWith(folder)));
+  const hits = (file) => typeof file === 'string' && (paths.has(file) || names.has(plain(file)) || folders.some((folder) => `${plain(file)}/`.startsWith(folder)));
   const removed = MISSING_FILE_PATHS.some((file) => names.has(file));
   const kept = [];
   let omitted = 0;

@@ -31,7 +31,7 @@ Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
 also finds committed credentials, such as cloud keys and database passwords. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **84 security rules**, runs offline and has no runtime dependencies.
+It ships **84 security rules**, scans offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -208,6 +208,8 @@ sentinel-lint scan . --write-baseline sentinel-baseline.json  # record old findi
 sentinel-lint scan . --baseline sentinel-baseline.json        # fail only on new ones
 sentinel-lint scan . --fix-dry-run                     # show repairs for script injection
 sentinel-lint scan . --fix                             # write them
+sentinel-lint pin .                                    # show actions pinned to commits
+sentinel-lint pin . --write                            # write them
 sentinel-lint rules                                    # list active rules
 sentinel-lint init .                                   # write .sentinelrc.json
 ```
@@ -224,9 +226,33 @@ Turn rules on or off, change their severity or ignore one line with the options
 in [docs/configuration.md](docs/configuration.md). Add rules for your own team
 with a [plugin](docs/plugins.md).
 
+### Pin actions to commits
+
+`actions/unpinned-action` is the most common finding in real projects.
+`sentinel-lint pin` looks up the commit behind each tag and shows the change:
+
+```console
+$ sentinel-lint pin .
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -9 +9 @@
+-      - uses: docker/build-push-action@v6
++      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+sentinel-lint: would pin 1 place in 1 file, left 0, 1 request to api.github.com. Pass --write to change the files
+```
+
+Nothing else on the line changes, and Dependabot and Renovate can update this form.
+This is the **only command that uses the network**. It asks `api.github.com` about
+the owner, the repository and the ref of each action, and sends nothing else from
+your files. It works without a token, and `GITHUB_TOKEN` or `GH_TOKEN` raises the
+request limit.
+See [pinning actions](docs/configuration.md#pinning-actions) for branches, exit
+codes and what is left alone.
+
 ## How it works
 
-- **Offline.** The scanner and its built-in rules never use the network.
+- **Offline.** A scan and its built-in rules never use the network. Only `sentinel-lint pin`
+  does, when you start it.
 - **Predictable.** The same input gives the same findings in the same order.
 - **Contained.** Built-in rules receive text and never open files. One broken
   rule becomes a diagnostic and the scan continues. Plugins are ordinary code

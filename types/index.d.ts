@@ -522,8 +522,10 @@ export interface RecheckSpec {
 export interface AgentOptions {
   version?: string;
   failOn?: string;
-  /** Normalized scan options for the closing command, or false to omit the block. */
+  /** Normalized scan options for the commands in the report, or false to omit them. */
   recheck?: RecheckSpec | false;
+  /** How many of the findings --fix can repair, from planFixes(). */
+  fixable?: number;
 }
 
 export declare function formatAgent(result: ScanResult, options?: AgentOptions): string;
@@ -563,10 +565,14 @@ export interface CliIo {
   stderr?: NodeJS.WritableStream;
   stdin?: NodeJS.ReadableStream;
   cwd?: string;
+  /** Only the pin command reads it: GITHUB_API_URL, GITHUB_TOKEN and GH_TOKEN. */
+  env?: Record<string, string | undefined>;
+  /** Only the pin command calls it. */
+  fetch?: typeof fetch;
 }
 
 export interface CliOptions {
-  command: 'scan' | 'rules' | 'explain' | 'init' | 'mcp' | 'help' | 'version';
+  command: 'scan' | 'pin' | 'rules' | 'explain' | 'init' | 'mcp' | 'help' | 'version';
   target: string | null;
   format: ReporterName | null;
   output: string | null;
@@ -584,6 +590,8 @@ export interface CliOptions {
   force: boolean;
   fix: boolean;
   fixDryRun: boolean;
+  write: boolean;
+  branches: boolean;
   help: boolean;
   version: boolean;
 }

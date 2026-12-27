@@ -23,14 +23,14 @@ import { lowerText, mapEntries, scalarNode, scalarOffset, visitEntries } from '.
 import { compareText, singleLine } from './text.mjs';
 import { writeTarget } from './write-target.mjs';
 
-const FIXABLE_RULE = 'actions/script-injection';
+export const FIXABLE_RULE = 'actions/script-injection';
 
 // The dataflow rule stops reading a script at 50,000 characters.
 const MAX_SCRIPT = 50000;
 const MAX_EXPRESSION = 1000;
 const MAX_NAME = 40;
 
-const REASONS = Object.freeze({
+export const REASONS = Object.freeze({
   noStep: 'it is not in the run: of a step that --fix can read',
   shared: 'the step uses a YAML anchor or alias, so the edit could change other steps',
   duplicate: 'the step has a duplicate key',
@@ -49,7 +49,7 @@ const REASONS = Object.freeze({
   size: 'the file would become larger than maxFileSize',
 });
 
-function applyEdits(text, edits) {
+export function applyEdits(text, edits) {
   let output = '';
   let cursor = 0;
   for (const edit of edits) {
@@ -362,9 +362,10 @@ function checkText(filePath, text) {
   return counts;
 }
 
-function passesCheck(filePath, before, after, fixedCount) {
+/** True when the edit took away that many findings of one rule and changed nothing for the others. */
+export function passesCheck(filePath, before, after, fixedCount, ruleId = FIXABLE_RULE) {
   const expected = checkText(filePath, before);
-  expected.set(FIXABLE_RULE, (expected.get(FIXABLE_RULE) ?? 0) - fixedCount);
+  expected.set(ruleId, (expected.get(ruleId) ?? 0) - fixedCount);
   const actual = checkText(filePath, after);
   return expected.size === actual.size && [...expected].every(([key, count]) => actual.get(key) === count);
 }
@@ -439,7 +440,7 @@ function planFile(source, findings, maxFileSize) {
   };
 }
 
-function byPosition(left, right) {
+export function byPosition(left, right) {
   return compareText(left.file, right.file) || left.line - right.line || left.column - right.column;
 }
 

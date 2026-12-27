@@ -15,7 +15,8 @@ way.
 4. **Plain ASCII in source, tests and docs.** No em dashes, no smart quotes, no
    non-ASCII arrows.
 5. **No network and no personal paths.** Tests use temporary directories and
-   never read outside them. Fixtures use synthetic values only.
+   never read outside them. Fixtures use synthetic values only. The one exception is
+   `src/github-refs.mjs` for `sentinel-lint pin`, and its tests talk to a local server.
 6. **Small, explained changes.** One concern per pull request.
 
 ## Add a new security rule in 4 steps (5 minutes)

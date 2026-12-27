@@ -8,6 +8,7 @@
  * in length, and never allowed to close a code span or open a Markdown block.
  */
 
+import { withCopies } from '../baseline.mjs';
 import { meetsThreshold, severityRank } from '../rule-api.mjs';
 import { plural, singleLine } from '../text.mjs';
 import { VERSION } from '../version.mjs';
@@ -40,9 +41,9 @@ function inlineOrNone(text, limit) {
   return clean.length === 0 ? '(none)' : clean;
 }
 
-/** Shell quote one argument: bare when safe, single quoted otherwise. */
+/** Shell quote one argument: bare when safe, single quoted otherwise. zsh looks up a name behind a leading "=". */
 function shellQuote(argument) {
-  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(argument)) return argument;
+  if (/^(?!=)[A-Za-z0-9_@%+=:,./-]+$/.test(argument)) return argument;
   return `'${argument.replace(/'/g, "'\\''")}'`;
 }
 
@@ -54,11 +55,20 @@ function shellQuote(argument) {
  * @returns {string}
  */
 export function scanCommand(spec, flags) {
+  return commandLine('scan', spec, flags);
+}
+
+/** The command that pins the actions in the files of the same scan. */
+function pinCommand({ target, changed, include, exclude, config, baseline }) {
+  return commandLine('pin', { target, changed, include, exclude, config, baseline }, ['--write']);
+}
+
+function commandLine(command, spec, flags) {
   // A target that starts with a dash would be read as an option when the
   // command is run again, so it is pinned down as a relative path.
   const rawTarget = spec.target ?? '.';
   const target = rawTarget.startsWith('-') ? `./${rawTarget}` : rawTarget;
-  const parts = ['sentinel-lint', 'scan', shellQuote(target)];
+  const parts = ['sentinel-lint', command, shellQuote(target)];
   parts.push(...flags);
   if (typeof spec.changed === 'string' && spec.changed.length > 0) parts.push(shellQuote(`--changed=${spec.changed}`));
   if (typeof spec.failOn === 'string' && spec.failOn.length > 0) parts.push('--fail-on', shellQuote(spec.failOn));
@@ -80,6 +90,29 @@ export function recheckCommand(spec) {
   return scanCommand(spec, ['--format', 'agent']);
 }
 
+/**
+ * The commands that repair findings of this report, with a comment above each.
+ * pin comes first, because the other one ends with a new report.
+ */
+function fixCommands(repairable, { recheck = {}, fixable = 0 }) {
+  const lines = [];
+  const pinnable = repairable.filter((finding) => finding.ruleId === 'actions/unpinned-action' && / uses ref "/.test(finding.message)).length;
+  if (pinnable > 0) {
+    lines.push(`# pins actions to commits (${pinnable} ${plural(pinnable, 'finding')}), asks the GitHub API. Run it once, it names what it leaves and why`);
+    lines.push(pinCommand(recheck));
+  }
+  if (fixable > 0) {
+    lines.push(`# repairs script injection (${fixable} ${plural(fixable, 'finding')}), then reports what is left`);
+    lines.push(scanCommand(recheck, ['--fix', '--format', 'agent']));
+  }
+  return lines.join('\n');
+}
+
+function pushCommands(out, text) {
+  const fence = fenceFor(text);
+  out.push(`${fence}sh`, text, fence);
+}
+
 /** A fence one tick longer than any backtick run inside the fenced text. */
 function fenceFor(text) {
   let longest = 0;
@@ -98,7 +131,8 @@ function groupKey(finding) {
  * @param {object} [options]
  * @param {string} [options.version] Tool version string.
  * @param {string} [options.failOn] Threshold the verdict answers, default warning.
- * @param {object|false} [options.recheck] Normalized scan options for the closing command, false to omit it.
+ * @param {object|false} [options.recheck] Normalized scan options for the commands in the report, false to omit them.
+ * @param {number} [options.fixable] How many of the findings --fix can repair.
  * @returns {string}
  */
 export function formatAgent(result, options = {}) {
@@ -191,9 +225,24 @@ export function formatAgent(result, options = {}) {
     shown.push(group);
     if (shown.length === MAX_GROUPS) break;
   }
+  // A line break in a name is safe in quotes, but not for a reader that runs a
+  // block line by line. The closing command holds every value of the others.
+  const recheck = options.recheck === false ? null : recheckCommand(options.recheck ?? {});
+  const isPlain = recheck !== null && singleLine(recheck) === recheck;
+  const commands = isPlain ? fixCommands(withCopies(result), options) : '';
+  if (commands !== '') {
+    out.push('', '## fix with a command', '', 'These commands change files. Run them before you edit by hand, and read the diff.', '');
+    pushCommands(out, commands);
+  }
+
+  // What to do is the same for every finding of a rule, so it is said once.
+  const explained = new Set();
   if (shown.length > 0) {
     out.push('');
     out.push('## findings');
+    if (new Set(shown.map(({ finding }) => finding.ruleId)).size < shown.length) {
+      out.push('', 'The fix of a rule stands below its first finding.');
+    }
     for (const { finding, count } of shown) {
       const where = finding.file === null ? '(repository)' : `${inline(finding.file, MAX_FILE)}:${finding.line}`;
       const times = count > 1 ? ` (x${count})` : '';
@@ -201,6 +250,9 @@ export function formatAgent(result, options = {}) {
       out.push('');
       out.push(`- ${finding.severity}${known} \`${inline(finding.ruleId, 120)}\` at \`${where}\`${times}: \`${inlineOrNone(finding.message, MAX_MESSAGE)}\``);
       if (finding.note !== undefined) out.push(`  note: \`${inlineOrNone(finding.note, MAX_MESSAGE)}\``);
+      const advice = JSON.stringify([finding.ruleId, finding.fix]);
+      if (explained.has(advice)) continue;
+      explained.add(advice);
       if (typeof finding.fix === 'string' && finding.fix.length > 0) {
         out.push(`  fix: \`${inlineOrNone(finding.fix, MAX_FIX)}\``);
       }
@@ -231,17 +283,14 @@ export function formatAgent(result, options = {}) {
 
   // Callers that cannot offer a shell, such as the MCP server, pass
   // recheck: false and no command block is printed at all.
-  if (options.recheck !== false) {
-    out.push('');
-    out.push('## check again');
-    out.push('');
-    out.push('After fixing, prove it with exactly:');
-    out.push('');
-    const command = recheckCommand(options.recheck ?? {});
-    const fence = fenceFor(command);
-    out.push(`${fence}sh`);
-    out.push(command);
-    out.push(fence);
+  if (recheck !== null) {
+    out.push('', '## check again', '');
+    if (isPlain) {
+      out.push('After fixing, prove it with exactly:', '');
+      pushCommands(out, recheck);
+    } else {
+      out.push('After fixing, run the same scan again. Its command is not shown, because a name in it has a line break or a hidden character.');
+    }
   }
 
   return `${out.join('\n')}\n`;

@@ -12,10 +12,17 @@ sentinel-lint scan . --format agent --changed
 sentinel-lint explain actions/script-injection
 ```
 
-The loop is: scan with `--changed`, read the findings, run `explain` for any
-rule that is unclear, fix the files, then run the exact recheck command printed
-at the end of the report until the verdict is `PASS`. See
-[configuration.md](configuration.md#reports-for-coding-agents) for the format.
+The loop is:
+
+1. Scan with `--changed`.
+2. When the report has a part `fix with a command`, run those commands and read
+   the diff. `sentinel-lint pin` is the only one that uses the network. See
+   [pinning actions](configuration.md#pinning-actions).
+3. Fix the other findings by hand. Run `explain` for a rule that is unclear.
+4. Run the exact command printed at the end of the report until the verdict is
+   `PASS`.
+
+See [configuration.md](configuration.md#reports-for-coding-agents) for the format.
 
 ## Untrusted repositories: the MCP server
 
@@ -34,6 +41,7 @@ the Model Context Protocol with hard rules instead:
 - every tool is read only; `preview_fix` prints the diff `--fix` would make
   and never writes. A secret on a changed line is inside the diff. Characters
   that a person cannot see are written out as `\u{200b}`
+- no tool uses the network, so `sentinel-lint pin` has no tool here
 - paths cannot leave the server root, also not through symbolic links
 - tool arguments are validated exactly, and an answer larger than 256 KiB is
   an explicit error instead of a silent cut

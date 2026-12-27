@@ -421,15 +421,62 @@ test('suppressed findings, excluded files and a rule that is off are left alone'
   assert.notEqual(await readFile(path.join(root, '.github/workflows/other.yml'), 'utf8'), plain);
 });
 
-test('findings in a baseline are fixed, and their entries are not called stale', async (t) => {
-  const root = await makeTree(t, { ...repo(`${HEAD}      - run: echo "${TITLE}"\n      - run: eval "${TITLE}"\n`), 'gone.js': 'eval(x);\n' });
+test('findings that a baseline knows are not fixed, and only a missing one is stale', async (t) => {
+  const old = `${HEAD}      - run: echo "${TITLE}"\n`;
+  const root = await makeTree(t, { ...repo(old), 'gone.js': 'eval(x);\n' });
   await runCli(['scan', '.', '--write-baseline', 'baseline.json'], root);
   await writeFile(path.join(root, 'gone.js'), '\n');
+  await writeFile(path.join(root, FILE), `${old}      - run: echo "${ISSUE}"\n`);
+  const dry = await runCli(['scan', '.', '--fix-dry-run', '--baseline', 'baseline.json'], root);
+  assert.match(dry.stderr, /would fix 1 finding in 1 file, skipped 0/);
   const { code, stdout } = await runCli(['scan', '.', '--fix', '--baseline', 'baseline.json', '--json'], root);
   assert.equal(code, EXIT_CODES.ok);
+  assert.equal(await readFile(path.join(root, FILE), 'utf8'), `${old}      - env:\n          ISSUE_TITLE: ${ISSUE}\n        run: echo "$ISSUE_TITLE"\n`);
   const { baseline } = JSON.parse(stdout);
-  assert.equal(baseline.known, 1);
+  assert.deepEqual([baseline.known, baseline.new], [1, 0]);
   assert.deepEqual(baseline.stale.map((entry) => entry.file), ['gone.js']);
+});
+
+test('a new copy of a known finding is repaired with it, or both stay and the scan fails', async (t) => {
+  const old = `      - run: echo "${TITLE}"\n`;
+  const root = await makeTree(t, repo(HEAD + old));
+  await runCli(['scan', '.', '--write-baseline', 'baseline.json'], root);
+  const fix = (...more) => runCli(['scan', '.', '--baseline', 'baseline.json', ...more], root);
+  const now = () => readFile(path.join(root, FILE), 'utf8');
+
+  // --fix cannot repair the copy behind eval. With one copy less, the baseline would cover it.
+  const other = `      - run: echo "${ISSUE}"\n`;
+  for (const lines of [[old, old.replace('echo', 'eval')], [old.replace('echo', 'eval'), old]]) {
+    await writeFile(path.join(root, FILE), HEAD + lines.join('') + other);
+    const held = await fix('--fix');
+    assert.equal(held.code, EXIT_CODES.findings);
+    assert.match(held.stderr, /an equal finding in this file was left, and the baseline cannot tell which of them is new/);
+    assert.match(held.stderr, /the command that receives it can run its input as code/);
+    assert.match(held.stderr, /fixed 1 finding in 1 file, skipped 2/);
+    assert.ok((await now()).startsWith(HEAD + lines.join('')));
+    assert.equal((await fix()).code, EXIT_CODES.findings, 'the next scan fails too');
+  }
+
+  await writeFile(path.join(root, FILE), `${HEAD}      - run: echo "new ${TITLE}"\n${old}`);
+  const both = await fix('--fix');
+  assert.equal(both.code, EXIT_CODES.ok);
+  assert.match(both.stderr, /fixed 2 findings in 1 file, skipped 0/);
+  assert.equal((await now()).split('echo ')[1].startsWith('"new $PR_TITLE"'), true);
+});
+
+test('--fix says how many known findings it left, whatever the report is', async (t) => {
+  const text = `${HEAD}      - run: echo "${TITLE}"\n      - run: echo "${ISSUE}"\n`;
+  const root = await makeTree(t, repo(text));
+  await runCli(['scan', '.', '--write-baseline', 'baseline.json'], root);
+  const notice = 'sentinel-lint: left 2 known findings of actions/script-injection, run without --baseline to fix them\n';
+  for (const more of [['--fix'], ['--fix', '--quiet'], ['--fix-dry-run'], ['--fix', '--json'], ['--fix', '--sarif', '--output', 'out.sarif'], ['--fix', '--format', 'agent']]) {
+    const { code, stdout, stderr } = await runCli(['scan', '.', '--baseline', 'baseline.json', ...more], root);
+    assert.equal(code, EXIT_CODES.ok);
+    assert.ok(stderr.includes(notice), more.join(' '));
+    assert.ok(!stdout.includes('run without --baseline'));
+  }
+  for (const more of [['--baseline', 'baseline.json'], ['--fix-dry-run']]) assert.ok(!(await runCli(['scan', '.', ...more], root)).stderr.includes('known findings of'));
+  assert.equal(await readFile(path.join(root, FILE), 'utf8'), text);
 });
 
 test('a new baseline written with --fix holds only what is left', async (t) => {

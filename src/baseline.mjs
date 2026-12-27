@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { fingerprintFor } from './reporters/sarif.mjs';
 import { RULE_ID_PATTERN } from './rule-api.mjs';
-import { compareText as compareStrings } from './text.mjs';
+import { compareText as compareStrings, plural } from './text.mjs';
 
 const BASELINE_VERSION = 1;
 // Far above any real baseline: 100,000 entries take about 20 MB.
@@ -181,4 +181,36 @@ export function applyBaseline(result, entries) {
     }));
 
   return { ...result, findings, baseline: { known, new: findings.length - known, stale } };
+}
+
+/** Equal findings in one file have the same key and the same baseline entry. */
+export const copyKey = (finding) => JSON.stringify([finding.ruleId, finding.file, finding.message]);
+
+export const COPY_LEFT = 'an equal finding in this file was left, and the baseline cannot tell which of them is new';
+
+/**
+ * What a repair works on: new findings and their equal copies. The first copies
+ * count as known, but any of them can be the new one. So all are repaired, or
+ * none when one of them cannot be: with fewer copies left, the baseline would
+ * cover the new one and the next scan would pass.
+ * @param {object} result
+ * @param {object[]} [fresh] The findings to repair, by default all that a baseline does not know.
+ * @returns {object[]}
+ */
+export function withCopies(result, fresh = result.findings.filter((finding) => finding.baselineState !== 'unchanged')) {
+  const keys = new Set(fresh.map(copyKey));
+  return result.findings.filter((finding) => keys.has(copyKey(finding)));
+}
+
+/** Keys of the copies that have to stay, because `isLeft` says so for one of them. */
+export function heldCopies(findings, isLeft) {
+  const known = new Set(findings.filter((finding) => finding.baselineState === 'unchanged').map(copyKey));
+  return new Set(findings.filter(isLeft).map(copyKey).filter((key) => known.has(key)));
+}
+
+/** The line about known findings of one rule that a repair did not touch. */
+export function knownLeftNotice(result, wanted, ruleId, verb) {
+  const worked = new Set(wanted);
+  const count = result.findings.filter((finding) => finding.ruleId === ruleId && finding.baselineState === 'unchanged' && !worked.has(finding)).length;
+  return { count, text: count === 0 ? '' : `sentinel-lint: left ${count} known ${plural(count, 'finding')} of ${ruleId}, run without --baseline to ${verb} ${count === 1 ? 'it' : 'them'}\n` };
 }

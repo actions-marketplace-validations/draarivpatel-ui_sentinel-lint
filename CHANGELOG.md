@@ -4,6 +4,20 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Added
+
+- `sentinel-lint pin` looks up the commit behind the tag of each action that `actions/unpinned-action` reports and shows the change as a diff, as in `uses: owner/repo@<commit> # v4.2.2`. `--write` changes the files, `--branches` pins branches such as `main` too, and `--format json` gives a list for programs. It is the only command that uses the network: it asks `api.github.com`, or the server in `GITHUB_API_URL`, about the owner, repository and ref of each action and sends nothing else from the files. `GITHUB_TOKEN` or `GH_TOKEN` is optional. Scans stay offline.
+- `--format agent` names the exact `sentinel-lint pin` and `--fix` commands when they may repair findings in the report.
+
+### Changed
+
+- `--format agent` prints the fix and the `explain` command of a rule once, at its first finding, so a long report is shorter.
+- `--fix` and `--fix-dry-run` leave findings alone that the file in `--baseline` knows. They were fixed too before. A line on stderr says how many were left. Run `--fix` without `--baseline` to clean them up. When a file has a new finding that equals a known one, all copies are repaired, or none if one of them cannot be.
+
+### Fixed
+
+- `--changed` on a system that tells `CI.yml` from `ci.yml` no longer counts one as changed because of the other.
+
 ## [0.15.0] - 2026-12-27
 
 ### Changed
