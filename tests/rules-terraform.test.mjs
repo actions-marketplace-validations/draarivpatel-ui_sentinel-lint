@@ -363,6 +363,62 @@ resource "aws_db_instance" "nested" {
   assert.deepEqual(byRule(result, RDS_RULE_ID), []);
 });
 
+const REDSHIFT_ENCRYPTION_RULE_ID = 'terraform/redshift-unencrypted-cluster';
+
+test('detects Redshift clusters that turn encryption off', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_redshift_cluster" "warehouse" {
+  encrypted = false
+}
+resource aws_redshift_cluster text { encrypted = "false" }`,
+  });
+
+  const findings = byRule(result, REDSHIFT_ENCRYPTION_RULE_ID);
+
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [[2, 3], [4, 38]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-311');
+  assert.match(findings[0].message, /encrypted = false/);
+  assert.deepEqual(byRule(result, EBS_RULE_ID), []);
+});
+
+test('does not flag encrypted or unresolved Redshift settings', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_redshift_cluster" "encrypted" {
+  encrypted = true
+}
+resource "aws_redshift_cluster" "defaulted" {
+  node_type = "ra3.large"
+}
+resource "aws_redshift_cluster" "variable" {
+  encrypted = var.encrypted
+}
+resource "aws_redshift_cluster" "commented" {
+  # encrypted = false
+  description = "encrypted = false"
+  policy = <<-EOT
+    encrypted = false
+  EOT
+  logging { encrypted = false }
+}
+resource "aws_ebs_volume" "other" { encrypted = false }
+resource "aws_redshift_cluster_snapshot" "snapshot" { encrypted = false }
+data "aws_redshift_cluster" "read" { encrypted = false }
+module "warehouse" { encrypted = false }
+`,
+  });
+
+  assert.deepEqual(byRule(result, REDSHIFT_ENCRYPTION_RULE_ID), []);
+});
+
+test('caps Redshift encryption findings', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': Array.from({ length: 105 }, (_, i) =>
+      `resource "aws_redshift_cluster" "c${i}" { encrypted = false }`).join('\n'),
+  });
+  assert.equal(byRule(result, REDSHIFT_ENCRYPTION_RULE_ID).length, 100);
+});
+
 const DOCDB_RULE_ID = 'terraform/docdb-unencrypted-cluster';
 
 test('detects DocumentDB clusters with explicitly unencrypted storage', async (t) => {

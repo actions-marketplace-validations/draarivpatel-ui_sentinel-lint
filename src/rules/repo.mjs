@@ -861,16 +861,16 @@ const tlsRejectUnauthorizedFalse = defineRule({
   },
 });
 
-// One pass over a Python file: its subprocess imports, every call opening,
-// any other bracket, or shell=True. Import names are read from the masked
-// text, so an import in a comment or string does not count, and a bracketed
-// import may run over several lines. An import from another module is
-// consumed whole so its names are never read as a plain `import`, and
-// `def run(cmd, shell=True)` declares a function and calls nothing.
-const PYTHON_CALL_PART_RE =
-  /(?<![\w.])(?:from\s+subprocess\s+import\s+(?:\((?<fromBracket>[^()]*)\)|(?<fromLine>(?:[^\n;\\]|\\(?:\r?\n|.))*))|from\s+(?:[A-Za-z_][\w.]*|\.+[A-Za-z_][\w.]*|\.+)\s+import\s+(?:\([^()]*\)|(?:[^\n;\\]|\\(?:\r?\n|.))*)|import\s+(?<imports>(?:[^\n;\\]|\\(?:\r?\n|.))*)|def\s+[A-Za-z_]\w*\s*\(|(?<name>[A-Za-z_]\w*)\s*(?:\.\s*(?<attribute>[A-Za-z_]\w*)\s*)?\()|[()]|(?<![\w.])shell\s*=\s*True\b/g;
+// One pass over a Python file: its imports of the given modules, every call
+// opening, any other bracket, or the argument (such as shell=True). Import
+// names are read from the masked text, so an import in a comment or string
+// does not count, and a bracketed import may run over several lines. An import
+// from another module is consumed whole so its names are never read as a plain
+// `import`, and `def run(cmd, shell=True)` declares a function and calls
+// nothing.
+const pythonCallPartRe = (modules, argument) => new RegExp(
+  String.raw`(?<![\w.])(?:from\s+(?<fromModule>${modules.join('|')})\s+import\s+(?:\((?<fromBracket>[^()]*)\)|(?<fromLine>(?:[^\n;\\]|\\(?:\r?\n|.))*))|from\s+(?:[A-Za-z_][\w.]*|\.+[A-Za-z_][\w.]*|\.+)\s+import\s+(?:\([^()]*\)|(?:[^\n;\\]|\\(?:\r?\n|.))*)|import\s+(?<imports>(?:[^\n;\\]|\\(?:\r?\n|.))*)|def\s+[A-Za-z_]\w*\s*\(|(?<lambda>lambda)\b|(?<name>[A-Za-z_]\w*)\s*(?:\.\s*(?<attribute>[A-Za-z_]\w*)\s*)?\()|[()[\]{},]|:(?!=)|(?<![\w.])(?<argument>${argument})\b`, 'g');
 
-const SUBPROCESS_FUNCTIONS = new Set(['run', 'Popen', 'call', 'check_call', 'check_output']);
 const PYTHON_IMPORT_NAME_RE = /^([A-Za-z_]\w*|\*)(?:\s+as\s+([A-Za-z_]\w*))?$/;
 const PYTHON_MODULE_NAME_RE = /^([A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*)(?:\s+as\s+([A-Za-z_]\w*))?$/;
 
@@ -927,56 +927,107 @@ function maskPythonSource(text) {
   return out.join('');
 }
 
-/** Where a subprocess call starts that has shell=True as an argument of its own, not of a call inside it. */
-function shellTrueCalls(masked) {
-  // `subprocess.run(...)` is reported with or without its import, as before.
-  const moduleNames = new Set(['subprocess']);
-  const functionNames = new Set();
-  const candidates = new Map();
-  const open = [];
-  for (const match of masked.matchAll(PYTHON_CALL_PART_RE)) {
-    const { fromBracket, fromLine, imports, name, attribute } = match.groups;
-    if (fromBracket !== undefined || fromLine !== undefined) {
-      for (const entry of (fromBracket ?? fromLine).replace(/\\\r?\n/g, ' ').split(',')) {
-        const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
-        if (!imported) continue;
-        if (imported[1] === '*') {
-          for (const fn of SUBPROCESS_FUNCTIONS) functionNames.add(fn);
-        } else if (SUBPROCESS_FUNCTIONS.has(imported[1])) {
-          functionNames.add(imported[2] ?? imported[1]);
+/**
+ * Finds calls of module functions that have an argument such as shell=True of
+ * their own, not of a call inside them. `functions` maps each module to the
+ * names of its functions. The result gives the start of each call in a masked
+ * text, with the module and function that it names. `strict` also needs the
+ * argument to stand where one can start, which leaves out a parameter default
+ * of a lambda. Without it, a bracket left over from a string that the mask
+ * cannot read, such as a nested f-string, does not hide the argument.
+ */
+function pythonCallFinder(functions, argument, strict) {
+  const partRe = pythonCallPartRe([...functions.keys()], argument);
+  return (masked) => {
+    // `subprocess.run(...)` is reported with or without its import, as before.
+    const moduleNames = new Map([...functions.keys()].map((module) => [module, module]));
+    const functionNames = new Map();
+    const candidates = new Map();
+    const open = [];
+    const argumentSpace = /(?:\s|\\\r?\n)*/y;
+    const nextArgument = (offset) => {
+      argumentSpace.lastIndex = offset;
+      argumentSpace.exec(masked);
+      return argumentSpace.lastIndex;
+    };
+    for (const match of masked.matchAll(partRe)) {
+      const { fromModule, fromBracket, fromLine, imports, name, attribute } = match.groups;
+      if (fromModule !== undefined) {
+        const known = functions.get(fromModule);
+        for (const entry of (fromBracket ?? fromLine).replace(/\\\r?\n/g, ' ').split(',')) {
+          const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+          if (!imported) continue;
+          if (imported[1] === '*') {
+            for (const fn of known) functionNames.set(fn, [fromModule, fn]);
+          } else if (known.has(imported[1])) {
+            functionNames.set(imported[2] ?? imported[1], [fromModule, imported[1]]);
+          }
+        }
+      } else if (imports !== undefined) {
+        for (const entry of imports.replace(/\\\r?\n/g, ' ').split(',')) {
+          const imported = PYTHON_MODULE_NAME_RE.exec(entry.trim());
+          if (!imported) continue;
+          const module = imported[1].replace(/\s+/g, '');
+          const boundModule = imported[2] === undefined ? module.split('.', 1)[0] : module;
+          if (functions.has(boundModule)) moduleNames.set(imported[2] ?? boundModule, boundModule);
+        }
+      } else if (name !== undefined) {
+        open.push({
+          index: match.index,
+          name,
+          attribute,
+          argumentStart: nextArgument(match.index + match[0].length),
+          lambdaHeaders: 0,
+        });
+      } else if (match[0].endsWith('(') || (strict && /^[[{]$/.test(match[0]))) {
+        open.push(null);
+      } else if (match[0] === ')' || (strict && /^[\]}]$/.test(match[0]))) {
+        open.pop();
+      } else {
+        const call = open.at(-1);
+        if (!call) continue;
+        // Commas in a lambda's parameter list do not start call arguments.
+        if (match.groups.lambda !== undefined) {
+          call.lambdaHeaders += 1;
+        } else if (match[0] === ':' && call.lambdaHeaders > 0) {
+          call.lambdaHeaders -= 1;
+        } else if (match[0] === ',' && call.lambdaHeaders === 0) {
+          call.argumentStart = nextArgument(match.index + 1);
+        } else if (match.groups.argument !== undefined && (!strict || match.index === call.argumentStart)) {
+          // Resolve the candidate after collecting imports from the whole file.
+          candidates.set(call.index, call);
         }
       }
-    } else if (imports !== undefined) {
-      for (const entry of imports.replace(/\\\r?\n/g, ' ').split(',')) {
-        const imported = PYTHON_MODULE_NAME_RE.exec(entry.trim());
-        if (!imported) continue;
-        const module = imported[1].replace(/\s+/g, '');
-        if (module === 'subprocess') moduleNames.add(imported[2] ?? 'subprocess');
-        else if (!imported[2] && module.startsWith('subprocess.')) moduleNames.add('subprocess');
-      }
-    } else if (name !== undefined) {
-      open.push({ index: match.index, name, attribute });
-    } else if (match[0].endsWith('(')) {
-      open.push(null);
-    } else if (match[0] === ')') {
-      open.pop();
-    } else if (match[0].startsWith('shell')) {
-      // shell=True belongs to the innermost open call, if there is one. The
-      // call is only a candidate until the imports of the whole file are
-      // known, which they are once this single pass ends.
-      const call = open.at(-1);
-      if (call) candidates.set(call.index, call);
     }
-  }
-  return [...candidates.values()]
-    .filter(({ name, attribute }) =>
-      attribute === undefined
-        ? functionNames.has(name)
-        : moduleNames.has(name) && SUBPROCESS_FUNCTIONS.has(attribute)
-    )
-    .map(({ index }) => index)
-    .sort((left, right) => left - right);
+    const calls = [];
+    for (const { index, name, attribute } of candidates.values()) {
+      if (attribute === undefined) {
+        const imported = functionNames.get(name);
+        if (imported) calls.push({ index, module: imported[0], fn: imported[1] });
+      } else {
+        const module = moduleNames.get(name);
+        if (functions.get(module)?.has(attribute)) calls.push({ index, module, fn: attribute });
+      }
+    }
+    return calls.sort((left, right) => left.index - right.index);
+  };
 }
+
+const shellTrueCalls = pythonCallFinder(
+  new Map([['subprocess', new Set(['run', 'Popen', 'call', 'check_call', 'check_output'])]]),
+  String.raw`shell\s*=\s*True`,
+  false,
+);
+
+const verifyFalseCalls = pythonCallFinder(
+  new Map([
+    ['requests', new Set(['get', 'post', 'put', 'delete', 'patch', 'head', 'options', 'request'])],
+    ['httpx', new Set(['get', 'post', 'Client', 'AsyncClient'])],
+  ]),
+  // Only the whole value False: `verify=False or True` checks certificates.
+  String.raw`verify\s*=\s*False\b(?=(?:\s|\\\r?\n)*(?:[,)]|$))`,
+  true,
+);
 
 const pythonSubprocessShellTrue = defineRule({
   id: 'repo/python-subprocess-shell-true',
@@ -991,12 +1042,12 @@ const pythonSubprocessShellTrue = defineRule({
   appliesTo: ['**/*.py'],
   check(ctx) {
     const findings = [];
-    for (const start of shellTrueCalls(maskPythonSource(ctx.text))) {
+    for (const { index } of shellTrueCalls(maskPythonSource(ctx.text))) {
       if (findings.length >= MAX_TOKENS_PER_FILE) {
         reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
         break;
       }
-      const { line, column } = positionAt(ctx.text, start);
+      const { line, column } = positionAt(ctx.text, index);
       findings.push({
         line,
         column,
@@ -1628,6 +1679,35 @@ const pythonSslUnverifiedContext = defineRule({
   },
 });
 
+const pythonVerifyFalse = defineRule({
+  id: 'repo/python-verify-false',
+  title: 'Python HTTP client called with verify=False',
+  category: 'repo',
+  severity: 'error',
+  cwe: 'CWE-295',
+  docsUrl: DOCS + 'repopython-verify-false',
+  rationale:
+    'With verify=False, requests and httpx accept any TLS certificate. Anyone between the client and the server can read and change the traffic, including tokens and passwords.',
+  fix: 'Remove verify=False. For a private certificate authority, pass its bundle: a path in verify with requests, an ssl.SSLContext with httpx.',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    const findings = [];
+    for (const { index, module, fn } of verifyFalseCalls(maskPythonSource(ctx.text))) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, index);
+      findings.push({
+        line,
+        column,
+        message: `${module}.${fn} is called with verify=False, which turns off the check of TLS certificates. Remove it, or pass the certificate authority to trust.`,
+      });
+    }
+    return findings;
+  },
+});
+
 export const repoRules = Object.freeze([
   hardcodedToken,
   dangerousEval,
@@ -1644,4 +1724,5 @@ export const repoRules = Object.freeze([
   pythonSslUnverifiedContext,
   pythonFlaskDebugTrue,
   pythonHashlibWeakHash,
+  pythonVerifyFalse,
 ]);

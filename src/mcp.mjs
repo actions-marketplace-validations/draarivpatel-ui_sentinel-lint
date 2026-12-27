@@ -209,11 +209,14 @@ export async function serveMcp({ root, input, output }) {
       if (modern) {
         return errorMessage(id, INVALID_REQUEST, 'the stateless protocol version needs no initialize');
       }
-      const requested = typeof params.protocolVersion === 'string' ? params.protocolVersion : null;
-      const negotiated = requested !== null && LEGACY_VERSIONS.includes(requested) ? requested : LEGACY_VERSIONS[0];
+      const requested = params.protocolVersion;
+      if (typeof requested !== 'string' || requested.length === 0) {
+        return errorMessage(id, INVALID_PARAMS, 'initialize needs a non-empty protocolVersion string');
+      }
+      const negotiated = LEGACY_VERSIONS.includes(requested) ? requested : LEGACY_VERSIONS[0];
       // Some clients ask for the tools before they send notifications/initialized.
       // Nothing here waits for that message, so the answer to initialize is enough.
-      initialized = requested !== null;
+      initialized = true;
       return resultMessage(id, {
         protocolVersion: negotiated,
         capabilities: capabilities(),

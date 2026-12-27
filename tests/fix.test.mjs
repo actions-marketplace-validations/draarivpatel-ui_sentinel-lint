@@ -463,6 +463,21 @@ test('one file or the .github folder can be fixed by path', async (t) => {
   }
 });
 
+test('a preview skips a workflow link just as --fix does', async (t) => {
+  const text = `${HEAD}      - run: echo "${TITLE}"\n`;
+  const root = await makeTree(t, { ...repo(text), 'templates/ci.txt': text });
+  const alias = '.github/workflows/shared.yml';
+  if (!(await makeSymlink(t, path.join(root, 'templates/ci.txt'), path.join(root, alias), 'file'))) return;
+  const preview = await runCli(['scan', root, '--fix-dry-run'], root);
+  assert.match(preview.stderr, /would fix 1 finding in 1 file, skipped 1/);
+  assert.match(preview.stderr, /skipped .*shared\.yml.*link/);
+  assert.ok(preview.stdout.includes(FILE));
+  assert.ok(!preview.stdout.includes(alias));
+  const applied = await runCli(['scan', root, '--fix'], root);
+  assert.match(applied.stderr, /fixed 1 finding in 1 file, skipped 1/);
+  assert.equal(await readFile(path.join(root, alias), 'utf8'), text);
+});
+
 test('a link to a workflow is never written through', async (t) => {
   const text = `${HEAD}      - run: echo "${TITLE}"\n`;
   const outside = await makeTree(t, { 'ci.yml': text, 'flows/ci.yml': text });
@@ -510,6 +525,24 @@ test('a file that changed after the scan is not written', async (t) => {
   assert.deepEqual([files, fixed], [[], []]);
   assert.match(skipped[0].reason, /changed after the scan/);
   assert.equal(await readFile(path.join(root, FILE), 'utf8'), 'on: push\n');
+});
+
+test('previews skip non-UTF-8 workflows but allow a literal replacement character', async (t) => {
+  const text = `# \ufffd\r\n${HEAD}      - run: echo "${TITLE}"`;
+  for (const bytes of [
+    Buffer.concat([Buffer.from('# '), Buffer.from([0xe9]), Buffer.from(text)]),
+    Buffer.from(`\ufeff${text}`, 'utf16le'),
+    Buffer.from(text, 'utf16le'),
+  ]) {
+    const root = await makeTree(t, repo(bytes));
+    const preview = await runCli(['scan', root, '--fix-dry-run'], root);
+    assert.equal(preview.stdout, '');
+    assert.match(preview.stderr, /not valid UTF-8/);
+    assert.match(preview.stderr, /would fix 0 findings in 0 files, skipped 1/);
+    assert.deepEqual(await readFile(path.join(root, FILE)), bytes);
+  }
+  const root = await makeTree(t, repo(`\ufeff${text}`));
+  assert.match((await runCli(['scan', root, '--fix-dry-run'], root)).stdout, /PR_TITLE/);
 });
 
 test('a file that is not valid UTF-8 is not written', async (t) => {

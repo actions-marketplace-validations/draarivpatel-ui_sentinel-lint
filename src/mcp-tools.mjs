@@ -270,8 +270,12 @@ function capText(textValue) {
   throw new Error(`the result is larger than ${MAX_TOOL_TEXT / 1024} KiB; narrow the scan path or use changedOnly`);
 }
 
-async function scanInside(root, args) {
-  const { target, folder } = await resolveInside(root, args.path);
+async function scanInside(root, args, { preview = false } = {}) {
+  const { target, folder, stat } = await resolveInside(root, args.path);
+  // The scan uses the real path, but --fix refuses a file named through a link.
+  if (preview && stat.isFile() && (await fs.lstat(path.resolve(root, args.path))).isSymbolicLink()) {
+    throw new Error('cannot preview a fix through a symbolic link to a file; name the file directly');
+  }
   const { config, notes } = await safeConfig(folder);
   const threshold = args.severity ?? config.failOn ?? DEFAULT_CONFIG.failOn;
   notes.unshift(`fail threshold: ${threshold}`);
@@ -310,7 +314,7 @@ export async function callTool(root, name, args) {
       return text(capText(`${headerLines(notes)}\n\n${report}`));
     }
     if (name === 'preview_fix') {
-      const { result, notes, config } = await scanInside(root, args);
+      const { result, notes, config } = await scanInside(root, args, { preview: true });
       const plan = planFixes(result, { maxFileSize: config.maxFileSize });
       const diff = formatFixDiff(plan.files);
       const parts = [headerLines(notes)];

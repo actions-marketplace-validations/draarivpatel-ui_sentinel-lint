@@ -1319,3 +1319,18 @@ test('actions/expression-dataflow reads a long group of options in a short time'
   await reports(t, [`perl -${zeros}e "$T"`, `ruby -${zeros}e "$T"`]);
   assert.ok(performance.now() - started < 10_000);
 });
+
+test('actions/expression-dataflow keeps an emptied script file when the shell starts with noclobber', async (t) => {
+  const script = 'echo "$T" > f.sh\n: > f.sh || true\nbash f.sh';
+  for (const shell of ['bash -C {0}', 'bash -eC {0}', 'bash -o noclobber {0}', 'env SHELLOPTS=noclobber bash {0}']) await reports(t, [script], { shell });
+  for (const shell of [null, 'bash', 'bash -e {0}', 'bash --noprofile --norc -eo pipefail {0}']) await accepts(t, [script], { shell });
+  const scan = async (text) => byRule(await scanTree(t, { [WORKFLOW]: text }), 'actions/expression-dataflow').length;
+  const base = workflow(script);
+  const atWorkflow = (value) => base.replace('jobs:', `env:\n  SHELLOPTS: ${value}\njobs:`);
+  assert.equal(await scan(base.replace('      - env:', '      - env:\n          SHELLOPTS: noclobber')), 1);
+  assert.equal(await scan(base.replace('    steps:', '    env:\n      SHELLOPTS: errexit:noclobber\n    steps:')), 1);
+  assert.equal(await scan(atWorkflow('noclobber')), 1);
+  assert.equal(await scan(atWorkflow('${{ vars.SHELL_OPTIONS }}')), 1);
+  assert.equal(await scan(atWorkflow('pipefail')), 0);
+  assert.equal(await scan(base.replace('jobs:', 'defaults:\n  run:\n    shell: bash -C {0}\njobs:')), 1);
+});

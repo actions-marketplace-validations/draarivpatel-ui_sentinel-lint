@@ -579,6 +579,38 @@ const redshiftPubliclyAccessible = defineRule({
   },
 });
 
+const unencryptedRedshiftCluster = defineRule({
+  id: 'terraform/redshift-unencrypted-cluster',
+  title: 'Redshift cluster encryption is disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-311',
+  docsUrl: DOCS + 'terraformredshift-unencrypted-cluster',
+  rationale:
+    'A Redshift cluster with encryption explicitly disabled stores warehouse data and snapshots unencrypted at rest, which can expose sensitive data if the underlying storage is accessed without authorization.',
+  fix:
+    'Set encrypted = true. An existing cluster can be changed in place: Redshift moves its data to a new encrypted cluster, and the cluster can be read-only until that is done. Turn off copying snapshots to another Region first.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, EBS_NAMES)) {
+      // Terraform reads the string "false" as the value false.
+      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_redshift_cluster') {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'Redshift cluster sets encrypted = false, leaving data and snapshots unencrypted at rest. Set encrypted = true.',
+      });
+    }
+    return findings;
+  },
+});
+
 /** Only symmetric encryption keys outside a custom key store can rotate. A variable may be any of the others. */
 function kmsKeyCannotRotate(values) {
   // Terraform reads null as a setting that is not there.
@@ -784,4 +816,5 @@ export const terraformRules = Object.freeze([
   openSecurityGroupIngress,
   redshiftPubliclyAccessible,
   unencryptedDocdbCluster,
+  unencryptedRedshiftCluster,
 ]);

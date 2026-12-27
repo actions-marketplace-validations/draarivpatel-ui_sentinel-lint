@@ -416,6 +416,7 @@ export function nestScope(parent, entries) {
   for (const entry of entries) {
     const described = findExpressions(entry.value).map((found) => describeExpression(found.text, parent));
     scope.set(entry.name.toLowerCase(), {
+      value: entry.value,
       // An env value that is only true or false carries no text to later steps.
       untrusted: described.some((item) => item.prints),
       multiline: described.some((item) => item.multiline),

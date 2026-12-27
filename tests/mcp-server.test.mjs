@@ -101,6 +101,19 @@ test('legacy initialize negotiates a supported version and falls back for unknow
   assert.equal(session.messages[1].result.protocolVersion, '2025-11-25');
 });
 
+test('an invalid initialize does not claim success or reset a working session', async (t) => {
+  const root = await makeTempDir(t);
+  const session = await mcpSession(root, [
+    '{"jsonrpc":"2.0","id":2,"method":"initialize","params":{}}',
+    '{"jsonrpc":"2.0","id":3,"method":"tools/list"}',
+    LEGACY_INIT,
+    '{"jsonrpc":"2.0","id":4,"method":"initialize","params":{"protocolVersion":123}}',
+    '{"jsonrpc":"2.0","id":5,"method":"tools/list"}',
+  ]);
+  assert.deepEqual(session.messages.map((reply) => reply.error?.code), [-32602, -32600, undefined, -32602, undefined]);
+  assert.ok(Array.isArray(session.messages[4].result.tools));
+});
+
 test('legacy tools/list before the handshake is refused', async (t) => {
   const root = await makeTempDir(t);
   const session = await mcpSession(root, ['{"jsonrpc":"2.0","id":1,"method":"tools/list"}']);
@@ -422,6 +435,30 @@ test('preview_fix returns the same diff as the CLI and writes nothing', async (t
   assert.ok(text.endsWith(diff), 'the preview ends with the exact CLI diff');
   const after = await readFile(path.join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
   assert.equal(after, before);
+});
+
+test('preview_fix distinguishes a directly requested file link from its target', async (t) => {
+  const file = '.github/workflows/ci.yml';
+  const workflow = CLEAN_TREE[file].replace('hello from ci', '${{ github.event.pull_request.title }}');
+  const root = await makeTree(t, { [file]: workflow });
+  try {
+    await symlink(path.join(root, file), path.join(root, 'alias.yml'), 'file');
+  } catch (error) {
+    if (error.code === 'EPERM') return t.skip('cannot create symlinks here');
+    throw error;
+  }
+  const session = await mcpSession(root, [
+    modernCall(1, 'preview_fix', { path: 'alias.yml' }),
+    modernCall(2, 'preview_fix', { path: file }),
+    modernCall(3, 'scan', { path: 'alias.yml' }),
+  ]);
+  assert.equal(session.messages[0].result.isError, true);
+  const [alias, target, scan] = session.messages.map((reply) => reply.result.content[0].text);
+  assert.match(alias, /symbolic link/);
+  assert.doesNotMatch(alias, /PR_TITLE/);
+  assert.match(target, /PR_TITLE/);
+  assert.match(scan, /actions\/script-injection/);
+  assert.equal(await readFile(path.join(root, file), 'utf8'), workflow);
 });
 
 test('changedOnly names the commit, and since keeps committed work in the report', async (t) => {

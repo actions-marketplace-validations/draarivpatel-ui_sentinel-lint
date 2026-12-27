@@ -1,0 +1,72 @@
+name: publish
+
+# Publishes a released version to npm with npm's trusted publishing, so no npm token is stored anywhere.
+# Start it by hand on the tag of the release: gh workflow run publish.yml --ref v1.2.3
+# The build record that npm shows names the commit of the run, so a run on main would name the wrong one.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.ref_type == 'tag'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: check the tag
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The tag must look like v1.2.3."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::The tag is not on main."
+            exit 1
+          fi
+          if [ "v$(node -p 'require("./package.json").version')" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::package.json has another version than the tag."
+            exit 1
+          fi
+      - name: setup node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: install development dependencies
+        run: npm ci --ignore-scripts
+      - name: test
+        run: npm test
+
+  publish:
+    needs: check
+    permissions:
+      contents: read
+      id-token: write # npm checks this instead of a token
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: setup node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: publish
+        run: npm publish --ignore-scripts --access public

@@ -684,6 +684,17 @@ const windowsOnly = new WeakMap();
 const POSIX_LIKE_SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh']);
 
 /**
+ * True when the shell of a step can start with noclobber, so that `>` does not
+ * replace a file: `shell: bash -C {0}` or SHELLOPTS in the env. A value that
+ * is only known at run time counts.
+ */
+export function startsWithNoclobber(step) {
+  const shell = String(step.shell ?? step.jobShell ?? step.workflowShell ?? '');
+  if (shell.length > MAX_SHELL_LENGTH || /(?:^|\s)-[A-Za-z]*C|noclobber|\$\{\{/.test(shell)) return true;
+  return /noclobber|\$\{\{/.test(String(step.scope.get('shellopts')?.value ?? ''));
+}
+
+/**
  * Resolve the effective shell for a step and report whether POSIX analysis is
  * in scope. Unspecified shells are analyzed unless every static runs-on label
  * is Windows-only.

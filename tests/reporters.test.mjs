@@ -50,6 +50,20 @@ test('SARIF results point at the matching rule index', () => {
   assert.equal(log.runs[0].tool.driver.rules[entry.ruleIndex].id, entry.ruleId);
 });
 
+test('SARIF spans the whole Unicode tag character in an instruction file', async (t) => {
+  const tag = String.fromCodePoint(0xe0020);
+  const line = `\u{1f331}a${tag}\u200bb`;
+  const result = await scanTree(t, { 'SECURITY.md': '', 'docs and notes/AGENTS.md': `start\r\n${line}` });
+  const [run] = JSON.parse(formatSarif(result)).runs;
+  const spans = run.results.map((entry) => {
+    const { artifactLocation, region } = entry.locations[0].physicalLocation;
+    assert.equal(artifactLocation.uri, 'docs%20and%20notes/AGENTS.md');
+    assert.equal(region.startLine, 2);
+    return line.slice(region.startColumn - 1, region.endColumn - 1);
+  });
+  assert.deepEqual(spans, [tag, '\u200b']);
+});
+
 test('SARIF regions carry 1 based positions', () => {
   const log = toSarif(makeResult({ findings: [makeFinding({ line: 7, column: 12 })] }));
   const region = log.runs[0].results[0].locations[0].physicalLocation.region;

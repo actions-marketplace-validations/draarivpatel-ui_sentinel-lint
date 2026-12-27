@@ -123,6 +123,22 @@ test('duplicate findings from one rule are reported once', async (t) => {
   assert.equal(result.findings.length, 1);
 });
 
+test('an ignore comment counts the same unique findings that the rule would report', async (t) => {
+  const rule = fileRule('demo/duplicate', (ctx) => {
+    const finding = { line: 2, column: 1, message: 'same' };
+    ctx.report(finding);
+    return [finding, { ...finding, message: 'different' }];
+  });
+  const root = await makeTree(t, {
+    'shown.txt': '# example\r\nhello\r\n',
+    'hidden.txt': '# sentinel-ignore-next-line demo/duplicate\r\nhello\r\n',
+  });
+  const result = await scan({ root, rules: [rule] });
+  assert.deepEqual(result.findings.map((f) => f.file), ['shown.txt', 'shown.txt']);
+  assert.equal(result.summary.suppressed, 2);
+  assert.equal(result.stats.suppressed, 2);
+});
+
 test('appliesTo globs limit the files a rule sees', async (t) => {
   const rule = fileRule('demo/python-only', () => [{ line: 1, column: 1, message: 'python' }], {
     appliesTo: ['**/*.py'],

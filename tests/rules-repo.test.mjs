@@ -1628,6 +1628,96 @@ test('repo/python-xml-etree-unsafe ignores defusedxml and non-code mentions', as
   assert.equal(byRule(result, XML_RULE).length, 0);
 });
 
+const VERIFY_RULE = 'repo/python-verify-false';
+
+test('repo/python-verify-false flags every listed requests and httpx call', async (t) => {
+  const calls = [
+    ...['get', 'post', 'put', 'delete', 'patch', 'head', 'options', 'request'].map((fn) => `requests.${fn}`),
+    ...['get', 'post', 'Client', 'AsyncClient'].map((fn) => `httpx.${fn}`),
+  ];
+  const result = await scanTree(t, {
+    'app.py': `import requests, httpx\n${calls.map((call) => `x = ${call}(url, verify=False)\n`).join('')}`,
+  });
+  const findings = byRule(result, VERIFY_RULE);
+  assert.deepEqual(findings.map((f) => [f.line, f.column]), calls.map((_, index) => [index + 2, 5]));
+  findings.forEach((finding, index) => assert.ok(finding.message.startsWith(`${calls[index]} `)));
+  assert.equal(findings[0].severity, 'error');
+  assert.equal(findings[0].cwe, 'CWE-295');
+});
+
+test('repo/python-verify-false reads imported names, long calls and CRLF', async (t) => {
+  const source = [
+    'from requests import (', '    get,', '    post as send,', ')',
+    'import httpx as h, requests as r',
+    'get(url, verify=False)',
+    'send(url, json={"a": (1, 2)}, verify = False)',
+    'r.put(', '    url,', '    headers=headers(token),', '    verify=False,', ')',
+    'with h.Client(verify=False) as client:', '    pass',
+    'requests.get(url, verify=False, data=requests.post(url, verify=False))',
+  ];
+  for (const newline of ['\n', '\r\n']) {
+    const found = byRule(await scanTree(t, { 'app.py': source.join(newline) }), VERIFY_RULE);
+    assert.deepEqual(found.map((f) => [f.line, f.column]), [[6, 1], [7, 1], [8, 1], [13, 6], [15, 1], [15, 38]]);
+    assert.match(found[1].message, /^requests\.post /);
+    assert.match(found[3].message, /^httpx\.Client /);
+  }
+});
+
+test('repo/python-verify-false leaves checked, unrelated and quoted calls clean', async (t) => {
+  const result = await scanTree(t, {
+    'clean.py': [
+      'import requests, httpx',
+      'requests.get(url)',
+      'requests.get(url, verify=True)',
+      "requests.get(url, verify='/etc/ssl/certs/ca.pem')",
+      'requests.get(url, params=build(verify=False))',
+      'requests.get(url, no_verify=False)',
+      'requests.get(url, verify=FalseValue)',
+      'requests.get(url, verify=False or True)',
+      'requests.get(url, verify=False == enabled)',
+      'requests.get(url, verify=False if testing else True)',
+      'requests.get(url, hooks={"response": lambda response, verify=False, **kw: response})',
+      'requests.get(url, hooks=lambda response, verify=False, **kw: response)',
+      'requests.codes(verify=False)',
+      'httpx.post(url, json={"verify": False})',
+      'jwt.decode(token, verify=False)',
+      'self.requests.get(url, verify=False)',
+      '# requests.get(url, verify=False)',
+      'DOC = """requests.get(url, verify=False)"""',
+      "requests.get(url, headers={'x': 'verify=False'})",
+      'def get(url, verify=False):',
+      '    pass',
+    ].join('\n'),
+    'other.py': 'from cache import get\nget(url, verify=False)\n',
+    'crossed.py': 'from requests import Client\nfrom httpx import put\nClient(verify=False)\nput(url, verify=False)\n',
+    'notes.txt': 'requests.get(url, verify=False)\n',
+  });
+  assert.deepEqual(byRule(result, VERIFY_RULE), []);
+});
+
+test('repo/python-verify-false caps findings and stays fast on open calls', async (t) => {
+  const start = performance.now();
+  const result = await scanTree(t, {
+    'many.py': 'requests.get(url, verify=False)\n'.repeat(60),
+    'open.py': 'requests.get('.repeat(60000),
+  });
+  assert.equal(byRule(result, VERIFY_RULE).length, 50);
+  assert.ok(performance.now() - start < 5000);
+});
+
+test('repo/python-verify-false finds a literal keyword beside nested expressions', async (t) => {
+  const result = await scanTree(t, {
+    'app.py': [
+      'requests.get(url, hooks=lambda response, verify=True: response, verify=False)',
+      'requests.get(url, hooks={"response": lambda response, verify=True: response},',
+      '             verify = False  # a comment before the closing delimiter',
+      ')',
+      'requests.get(url, hooks=[requests.get(url, verify=False)])',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, VERIFY_RULE).map(({ line, column }) => [line, column]), [[1, 1], [2, 1], [5, 26]]);
+});
+
 test('continued strings in CRLF files keep examples out of executable code', async (t) => {
   const result = await scanTree(t, {
     'docs.js': ['const help = "Avoid \\', 'eval(input)";', 'eval(input);', ''].join('\r\n'),
@@ -1649,4 +1739,22 @@ test('a regex returned by an arrow function is not a call', async (t) => {
     ].join('\n'),
   });
   assert.deepEqual(byRule(result, 'repo/dangerous-eval').map((hit) => hit.line), [2, 3]);
+});
+
+test('repo/python-subprocess-shell-true reads past a nested f-string', async (t) => {
+  const lines = ['f"echo {x.split("[")[0]}"', 'f"echo {x.strip("}")}"', 'f"echo {d["lambda"]}"'].map((command) => `subprocess.run(${command}, shell=True)`);
+  const result = await scanTree(t, { 'run.py': ['import subprocess', ...lines].join('\n') });
+  assert.deepEqual(byRule(result, 'repo/python-subprocess-shell-true').map((hit) => hit.line), [2, 3, 4]);
+});
+
+test('repo/python-subprocess-shell-true still reports a conditional shell=True', async (t) => {
+  const result = await scanTree(t, {
+    'run.py': [
+      'import os, subprocess',
+      "subprocess.run(cmd, shell=True if os.name == 'nt' else False)",
+      'subprocess.run(cmd, shell=True or fallback)',
+      'subprocess.run(cmd, shell=False)',
+    ].join('\n'),
+  });
+  assert.deepEqual(byRule(result, 'repo/python-subprocess-shell-true').map((hit) => hit.line), [2, 3]);
 });

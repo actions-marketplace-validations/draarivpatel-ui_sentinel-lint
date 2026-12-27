@@ -70,7 +70,7 @@ function stripBom(text) {
 
 function decodeUtf16(buffer, bigEndian) {
   const even = buffer.subarray(0, buffer.length - (buffer.length % 2));
-  return stripBom((bigEndian ? Buffer.from(even).swap16() : even).toString('utf16le'));
+  return { text: stripBom((bigEndian ? Buffer.from(even).swap16() : even).toString('utf16le')), nonUtf8: true };
 }
 
 /**
@@ -94,7 +94,9 @@ function decodeText(buffer, isSurface) {
     if (nuls[0] > limit * 0.35 && nuls[1] < limit * 0.05) return decodeUtf16(buffer, true);
     if (!isSurface && (total > limit * 0.1 || !isUtf8(buffer))) return null;
   }
-  return stripBom(buffer.toString('utf8'));
+  const text = stripBom(buffer.toString('utf8'));
+  // An actual replacement character is valid UTF-8. Only mark decoding loss.
+  return text.includes('\ufffd') && !isUtf8(buffer) ? { text, nonUtf8: true } : { text };
 }
 
 function toPosix(relative) {
@@ -225,13 +227,13 @@ export async function walkRepository(root, options = {}) {
         notRead('path-outside-root', `refused ${relative}: it became a link during the scan`);
         return false;
       }
-      const text = decodeText(bytes, surface !== null);
-      if (text === null) {
+      const decoded = decodeText(bytes, surface !== null);
+      if (decoded === null) {
         stats.binarySkipped += 1;
         return false;
       }
       const name = path.basename(absolute);
-      files.push({ path: relative, absolutePath: absolute, name, ext: path.extname(name).toLowerCase(), size, text });
+      files.push({ path: relative, absolutePath: absolute, name, ext: path.extname(name).toLowerCase(), size, ...decoded });
       return true;
     } catch (error) {
       if (vanished(error, relative)) return false;

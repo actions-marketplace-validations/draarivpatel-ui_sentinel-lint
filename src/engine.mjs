@@ -369,17 +369,18 @@ export async function scan(options = {}) {
       });
     }
 
-    const ignoreMap = findingFile === null ? null : ignoreFor(findingFile);
-    if (ignoreMap !== null && ignoreMap.isSuppressed(line, rule.id)) {
-      stats.suppressed += 1;
-      return;
-    }
-
+    // Count unique findings the same way whether they are shown or suppressed.
     const stableRelated = normalizeRelated(rule, partial);
     const relatedKey = stableRelated.length === 0 ? '' : JSON.stringify(stableRelated);
     const key = `${rule.id}|${findingFile ?? ''}|${line}|${column}|${message}|${relatedKey}`;
     if (findingKeys.has(key)) return;
     findingKeys.add(key);
+
+    const ignoreMap = findingFile === null ? null : ignoreFor(findingFile);
+    if (ignoreMap !== null && ignoreMap.isSuppressed(line, rule.id)) {
+      stats.suppressed += 1;
+      return;
+    }
     const related = chargeScanEvidence(rule, stableRelated);
 
     const finding = {

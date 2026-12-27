@@ -269,8 +269,9 @@ repository could not be checked, which is never a pass. Then each finding is
 listed once, ordered by severity and file, with the rule id, the position, what
 is wrong, how to fix it and the `sentinel-lint explain` command that explains
 the rule. Identical findings at the same place are grouped with a count. At
-most 50 groups are printed, with a line that says how many are left out and
-that `--format json` lists them all. The report ends with the exact command
+most 50 groups are printed. New findings get priority over known ones when
+space runs out. A line says how many findings were left out and that
+`--format json` lists them all. The report ends with the exact command
 that runs the same scan again, so an agent can fix the findings and prove they
 are gone. Text that comes from the scanned repository is control stripped,
 kept on one line and capped, so a hostile file name or message cannot start

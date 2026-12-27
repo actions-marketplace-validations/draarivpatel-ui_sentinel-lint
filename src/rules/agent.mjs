@@ -163,7 +163,7 @@ function findingsFor(matches, ctx) {
     return {
       line: position.line,
       column: position.column,
-      endColumn: position.column + 1,
+      endColumn: position.column + (match.codePoint > 0xffff ? 2 : 1),
       codePoint: match.codePoint,
     };
   });

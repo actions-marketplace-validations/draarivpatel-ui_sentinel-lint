@@ -112,6 +112,34 @@ test('--max-findings shows new findings first and cannot hide them', async (t) =
   assert.match(result.stdout, /1 known, 1 new/);
 });
 
+test('known groups cannot crowd the only new finding out of a capped agent report', async (t) => {
+  const root = await makeTree(t, { ...EVAL_ONCE, 'src/app.js': 'eval(input);\r\n'.repeat(50) });
+  const base = ['scan', root, '--baseline', 'baseline.json'];
+  const write = await runCli(['scan', root, '--write-baseline', 'baseline.json'], root);
+  assert.equal(write.code, EXIT_CODES.ok);
+  await put(root, 'src/app.js', '\ufeff\n' + 'eval(input);\n'.repeat(50));
+  await put(root, 'src/z.js', 'eval(other);');
+  const agent = await runCli([...base, '--format', 'agent'], root);
+  assert.equal(agent.code, EXIT_CODES.findings);
+  assert.match(agent.stdout, /^# sentinel-lint FAIL: 51 findings/);
+  assert.match(agent.stdout, /src\/z\.js:1/);
+  assert.equal(agent.stdout.match(/\[known\]/g).length, 49);
+  assert.match(agent.stdout, /1 more finding not shown/);
+  const terminal = await runCli([...base, '--max-findings', '50'], root);
+  assert.equal(terminal.code, agent.code);
+  assert.match(terminal.stdout, /src\/z\.js/);
+  assert.match(terminal.stdout, /50 known, 1 new/);
+  const json = await runCli([...base, '--json'], root);
+  const sarif = await runCli([...base, '--sarif'], root);
+  assert.deepEqual([json.code, sarif.code], [agent.code, agent.code]);
+  const report = JSON.parse(json.stdout);
+  const [run] = JSON.parse(sarif.stdout).runs;
+  assert.deepEqual(report.baseline, { known: 50, new: 1, stale: [] });
+  assert.deepEqual(run.properties.baseline, report.baseline);
+  assert.deepEqual(run.results.map((r) => r.baselineState), report.findings.map((f) => f.baselineState));
+  assert.equal(run.results.at(-1).baselineState, 'new');
+});
+
 test('--quiet shows the counts and still fails on a new finding', async (t) => {
   const root = await baselined(t);
   await put(root, 'src/app.js', 'eval(input);\neval(input);\n');

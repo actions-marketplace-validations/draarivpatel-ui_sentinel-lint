@@ -1,5 +1,5 @@
 /**
- * Type definitions for sentinel-lint 0.13.0.
+ * Type definitions for sentinel-lint 0.14.1.
  *
  * The package ships no JavaScript build step, so these declarations are the
  * contract for editor and TypeScript consumers. They are hand maintained and
@@ -30,6 +30,8 @@ export interface ScannedFile {
   text: string;
   /** Set when this file is a symbolic link: the path whose text it has. */
   linkTarget?: string;
+  /** Set for UTF-16 or invalid UTF-8 input that cannot be fixed as UTF-8. */
+  nonUtf8?: boolean;
 }
 
 export interface FindingRelatedLocation {

@@ -41,6 +41,10 @@ const INPUTS = {
   'long dotted names in Python': ['a.py', fill('a . ')],
   'nested exec calls': ['a.js', `child_process ${fill('exec(')}`],
   'tests that never close': ['.github/workflows/a.yml', shellStep(fill('[[ $T && '))],
+  'copies of one descriptor on a nested block': [
+    '.github/workflows/a.yml',
+    shellStep(`${'{ '.repeat(200)}{ echo "$T"; } ${'1>&$A '.repeat(12_000)}${Array.from({ length: 12_000 }, (_, i) => `${i + 5}>&1`).join(' ')}${'; }'.repeat(200)}`),
+  ],
   'parentheses in a test': ['.github/workflows/a.yml', shellStep(`[[ ${fill('( ')}`)],
   'right sides of a test': ['.github/workflows/a.yml', shellStep(`[[ a =~ ${fill('x|$T')} ]]`)],
   'nested alternatives': ['.github/workflows/a.yml', shellStep(fill('${T:+'))],

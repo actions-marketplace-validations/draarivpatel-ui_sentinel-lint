@@ -167,7 +167,19 @@ export function formatAgent(result, options = {}) {
     return a.finding.column - b.finding.column;
   });
 
-  const shown = ordered.slice(0, MAX_GROUPS);
+  // Reserve places for new groups, keeping the severity and file order above.
+  const isKnown = (group) => group.finding.baselineState === 'unchanged';
+  const newCount = ordered.reduce((count, group) => count + (isKnown(group) ? 0 : 1), 0);
+  let knownSlots = MAX_GROUPS - newCount;
+  const shown = [];
+  for (const group of ordered) {
+    if (isKnown(group)) {
+      if (knownSlots <= 0) continue;
+      knownSlots -= 1;
+    }
+    shown.push(group);
+    if (shown.length === MAX_GROUPS) break;
+  }
   if (shown.length > 0) {
     out.push('');
     out.push('## findings');
@@ -185,7 +197,7 @@ export function formatAgent(result, options = {}) {
   }
 
   if (ordered.length > shown.length) {
-    const rest = ordered.length - shown.length;
+    const rest = result.findings.length - shown.reduce((sum, group) => sum + group.count, 0);
     out.push('');
     if (options.recheck === false) {
       out.push(`${rest} more ${plural(rest, 'finding')} not shown; narrow the scan path to see them in detail.`);

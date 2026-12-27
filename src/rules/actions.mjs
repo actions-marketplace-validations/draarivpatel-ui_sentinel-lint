@@ -12,7 +12,7 @@ import { analyzeShellTaint } from './expression-taint.mjs';
 import { describeExpression, findExpressions, isUntrustedObject, isUntrustedPath } from './expressions.mjs';
 import { collectShellUnits, scriptLines } from './run-script.mjs';
 import { mapEntries, resolveNode, scalarNode as yamlScalarNode, scalarOffset } from './yaml-reader.mjs';
-import { describeScript, posixShellScope, readWorkflow, reportWorkflowDiagnostics, sourcePositionAt } from './workflow-steps.mjs';
+import { describeScript, posixShellScope, readWorkflow, reportWorkflowDiagnostics, sourcePositionAt, startsWithNoclobber } from './workflow-steps.mjs';
 
 const WORKFLOW_GLOBS = [
   '.github/workflows/*.yml',
@@ -261,7 +261,8 @@ const expressionDataflow = defineRule({
       // GitHub runs a step without a shell setting in sh when the job has a container.
       const shellName = shell ?? (explicit || step.inContainer ? 'sh' : 'bash');
       // The same anchored script with the same env and shell gives the same answer.
-      const key = `${step.run.node.start}|${shellName}|${tainted.map((entry) => `${entry.name}@${entry.line}:${entry.column}`).join('|')}`;
+      const noclobber = startsWithNoclobber(step);
+      const key = `${step.run.node.start}|${shellName}|${noclobber}|${tainted.map((entry) => `${entry.name}@${entry.line}:${entry.column}`).join('|')}`;
       if (analyzed.has(key)) continue;
       analyzed.add(key);
 
@@ -269,7 +270,7 @@ const expressionDataflow = defineRule({
       const analysis = analyzeShellTaint(
         step.run.text,
         tainted.map((entry) => ({ name: entry.name, sourceEnv: entry.name })),
-        { shell: shellName },
+        { shell: shellName, noclobber },
       );
       for (const diagnostic of analysis.diagnostics) {
         ctx.diagnostic?.(diagnostic.code, diagnostic.message);

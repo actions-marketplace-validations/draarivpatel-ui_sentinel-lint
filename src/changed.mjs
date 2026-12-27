@@ -146,7 +146,18 @@ async function isCommitted(file, id) {
     }
     const bytes = await readFile(file);
     if (blobId(algorithm, bytes) === id) return true;
-    return bytes.includes('\r\n') && blobId(algorithm, Buffer.from(bytes.toString('latin1').replaceAll('\r\n', '\n'), 'latin1')) === id;
+    if (bytes.includes('\r\n')) {
+      return blobId(algorithm, Buffer.from(bytes.toString('latin1').replaceAll('\r\n', '\n'), 'latin1')) === id;
+    }
+    // An editor may have converted a file committed with CRLF to LF.
+    if (!bytes.includes('\n')) return false;
+    const crlf = Buffer.alloc(bytes.length * 2);
+    let used = 0;
+    for (const byte of bytes) {
+      if (byte === 0x0a) crlf[used++] = 0x0d;
+      crlf[used++] = byte;
+    }
+    return blobId(algorithm, crlf.subarray(0, used)) === id;
   } catch {
     // Deleted, or not readable. Either way it is not what was committed.
     return false;
