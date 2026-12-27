@@ -314,6 +314,8 @@ const expressionDataflow = defineRule({
         } else if (first.kind === 'array-splitting') {
           message = `Bash can split text from step env variable "${sourceEnv}" into extra arguments and expand filename patterns when building "${copiedName}". Quoting the array here is too late. Quote the value in the assignment for one argument.`;
           if (first.canUseMapfile) message += ` For one argument per line in Bash 4 or later, use mapfile -t ${copiedName} <<< "$${sourceEnv}".`;
+        } else if (first.scriptFile !== undefined) {
+          message = `Text from step env variable "${sourceEnv}" is written to ${first.scriptFile === null ? 'a script file' : `"${first.scriptFile}"`}, which the shell runs as code. Keep the script fixed and pass the value as an argument or in its environment.`;
         } else if (first.copied) {
           message = `Tainted shell variable "${copiedName}" is derived from step env variable "${sourceEnv}" and is expanded unsafely in this shell script. Quote the original env use as data or remove the copy into shell code.`;
         } else if (first.kind === 'command-word') {

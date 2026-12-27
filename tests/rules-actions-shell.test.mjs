@@ -1160,9 +1160,50 @@ test('actions/expression-dataflow accepts a here-document that is only counted',
   ]);
 });
 
+test('actions/expression-dataflow follows a script file through a variable with one fixed value', async (t) => {
+  const known = (rest, value = './f.sh') => `file=${value}\n${rest}`;
+  await reports(t, [
+    ...['"$file"', '$file', '. "$file"', 'source "$file"', 'bash "$file"', 'chmod +x "$file"\n"$file"', 'cat "$file" | bash'].map((run) => known(`echo "$T" > f.sh\n${run}`)),
+    ...['./f.sh', 'bash f.sh', '"$file"', 'bash "${file#./}"'].map((run) => known(`echo "$T" > "$file"\n${run}`)),
+    // These two read the file in this folder. A slash in front runs it.
+    ...['. "$file"', 'bash "$file"', '"./$file"', './f.sh'].map((run) => known(`echo "$T" > "$file"\n${run}`, 'f.sh')),
+    'dir=./x\necho "$T" > x/f.sh\n"$dir/f.sh"',
+    'dir=x\nfile=f.sh\necho "$T" > "$dir/$file"\nbash ./x/f.sh',
+    known('echo \'eval "$T"\' > f.sh\nbash "$file"'),
+    known('x=$(echo "$T" > "$file")\n./f.sh'),
+    // The value is known in only one of the two places.
+    known('x=$(echo "$T" > "$file")\neval "$CODE"\n"$file"'),
+    known('w() { echo "$T" > "$file"; }\nw\n"$file"\neval "$CODE"'),
+    known('echo "$T" > "$file"\neval \'bash "$file"\''),
+    // The value is not known, so the name stands for itself.
+    ...['read -r file', 'for file in *.sh; do :; done', '[ -f f.sh ] && file=f.sh', 'if [ -f f.sh ]; then file=f.sh; fi', '(file=f.sh)', 'file=f.sh | cat', 'g() { file=f.sh; }\ng', 'file=f.sh true', 'eval "$CODE"\nfile=f.sh', 'file=\n: "${file:=./f.sh}"'].map((first) => `${first}\necho "$T" > "$file"\n"$file"`),
+    // Another PATH can hold this folder.
+    'PATH=.:$PATH\nfile=f.sh\necho "$T" > "$file"\n"$file"',
+  ]);
+  await accepts(t, [
+    // Looked up on PATH.
+    known('echo "$T" > "$file"\n"$file"', 'f.sh'),
+    known('echo "$T" > "$dir$file"\n"$dir$file"', 'f.sh\ndir=x'),
+    known('echo "$T" > f.sh\nbash "$file"', './g.sh'),
+    known('echo "$T" > "$file"\necho ok > ./f.sh\n"$file"'),
+    known('echo "$T" > f.sh\necho ok > "$file"\n./f.sh'),
+    known('echo "$T" > "${file%.sh}"\n./f.sh'),
+    known('echo "$T" > "${file%.sh}.txt"\n./f.sh'),
+  ]);
+});
+
 test('actions/expression-dataflow says how the text reaches the shell', async (t) => {
   for (const [script, message] of [
     ['echo "$T" | bash', /"T" is in the output of a command that bash runs as code/],
+    ['echo "$T" > fixture.sh\n./fixture.sh', /"T" is written to "\.\/fixture\.sh", which the shell runs as code/],
+    ['value="$T"\necho "$value" > fixture.sh\n./fixture.sh', /"T" is written to "\.\/fixture\.sh", which the shell runs as code/],
+    ['echo "$T" > fixture.sh\nsudo "$PWD/fixture.sh"', /"T" is written to "\$PWD\/fixture\.sh", which the shell runs as code/],
+    // A name with other characters is left out.
+    ['echo "$T" > "./[a](b).sh"\n"./[a](b).sh"', /"T" is written to a script file, which the shell runs as code/],
+    ['d=/tmp/a\necho "$T" > "${d}_run.sh"\n"${d}_run.sh"', /"T" is written to a script file, which the shell runs as code/],
+    ['file=./f.sh\necho "$T" > f.sh\n"$file"', /"T" is written to "\$file", which the shell runs as code/],
+    // A baseline knows a finding by its message, so the one from before stays.
+    ['echo "$T" > fixture.sh\nbash fixture.sh', /"T" is in the output of a command that bash runs as code/],
     ['source <(echo "$T")', /"T" is in the output of a command that source runs as code/],
     ['trap "$T" EXIT', /"T" is part of the command that trap runs later/],
     ['(( T ))', /"T" is expanded in a shell test construct or in arithmetic/],
