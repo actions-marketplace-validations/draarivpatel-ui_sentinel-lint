@@ -13,6 +13,8 @@ const fill = (text) => text.repeat(Math.ceil(SIZE / text.length));
 const HEAD = 'on: issue_comment\npermissions: {}\njobs:\n  a:\n    steps:\n';
 const shellStep = (script) => `${HEAD}      - env:\n          T: \${{ github.event.issue.title }}\n        run: |\n          ${script}\n`;
 
+const powerShellStep = (script) => shellStep(script).replace('        run:', '        shell: pwsh\n        run:');
+
 const INPUTS = {
   'blanks in an instruction file': ['CLAUDE.md', `${fill(' ')}x\n`],
   'many downloads in an instruction file': ['CLAUDE.md', `${fill('curl ')}\n`],
@@ -63,6 +65,12 @@ const INPUTS = {
   'nested alternatives': ['.github/workflows/a.yml', shellStep(fill('${T:+'))],
   'filters of a lookup': ['.github/workflows/a.yml', shellStep(`x=$(gh api "$T" --jq '${fill('.a | ')}.id')`)],
   'copies through pipes': ['.github/workflows/a.yml', shellStep(`x=$(echo "$T" ${fill('| cat ')})`)],
+  'open brackets in PowerShell': ['.github/workflows/a.yml', powerShellStep(fill('$('))],
+  'braces that never close in PowerShell': ['.github/workflows/a.yml', powerShellStep(`"${fill('${')}"`)],
+  'members in PowerShell': ['.github/workflows/a.yml', powerShellStep(`$x${fill('.a')}`)],
+  'calls in PowerShell': ['.github/workflows/a.yml', powerShellStep(`function f($p) { iex $p } ${fill('; f $env:T')}`)],
+  'parameters and calls in PowerShell': ['.github/workflows/a.yml', powerShellStep(`function f(${Array.from({ length: 2500 }, (_, i) => `$p${i}`).join(', ')}) { iex $p1 } ${'; f @a $env:T'.repeat(1500)}`)],
+  'functions in PowerShell': ['.github/workflows/a.yml', powerShellStep(Array.from({ length: 5000 }, (_, i) => `function f${i} { iex $x${i} }; $x${i} = $env:T; f${i}`).join('; '))],
   'eval calls': ['a.js', 'eval('.repeat(200_000)],
   'line breaks in an HTML text': ['a.js', `a.innerHTML = \`${'\n'.repeat(400_000)}x\` y`],
   'downloads with pipes on one line': ['AGENTS.md', 'run curl | '.repeat(90_000)],

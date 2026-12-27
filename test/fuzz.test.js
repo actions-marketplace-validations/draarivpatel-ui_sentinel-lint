@@ -10,6 +10,7 @@ import {
   parseJsonDocument,
 } from '../src/index.mjs';
 import { analyzeShellTaint, lexShell } from '../src/rules/expression-taint.mjs';
+import { analyzePowerShellTaint } from '../src/rules/powershell-taint.mjs';
 import { buildMcpToxicGraph } from '../src/rules/mcp-graph.mjs';
 import { extractExpressions, indexWorkflowSteps } from '../src/rules/workflow-steps.mjs';
 
@@ -181,6 +182,23 @@ test('shell lexer and taint analysis never throw on generated shell text', () =>
     }),
     { numRuns: 100, seed: fuzzSeed() },
   );
+});
+
+test('the PowerShell reader never throws and points at a variable', () => {
+  const piece = fc.constantFrom(
+    '$env:TAINTED', '${env:TAINTED}', 'iex ', '$x', '=', '(', ')', '{', '}', '"', "'", '@"\n', '\n"@', "@'\n", "\n'@", '`', '\n', ';', '|', '&', '.', '::',
+    '[', ']', 'if ', 'else ', 'foreach', 'switch', 'function f', 'param(', ',', '-split', '#', '<#', '#>', '?', ':', '$(', '@(', '@{', '--%', '>', 'pwsh -c ', '\u201c', '\u2019', '\u2013',
+  );
+  fc.assert(
+    fc.property(fc.array(piece, { maxLength: 40 }), (pieces) => {
+      const script = pieces.join('');
+      for (const { start, end } of analyzePowerShellTaint(script, [{ name: 'TAINTED', sourceEnv: 'TAINTED' }]).events) {
+        assert.ok(start < end && script[start] === '$', JSON.stringify(script));
+      }
+    }),
+    { numRuns: 500, seed: fuzzSeed() },
+  );
+  fc.assert(fc.property(shellFragment, (input) => assert.doesNotThrow(() => analyzePowerShellTaint(input, [{ name: 'TAINTED', sourceEnv: 'TAINTED' }]))), { numRuns: 100, seed: fuzzSeed() });
 });
 
 test('workflow step indexing never throws on generated workflow-like text', () => {

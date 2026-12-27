@@ -9,10 +9,11 @@
 
 import { defineRule } from '../rule-api.mjs';
 import { analyzeShellTaint } from './expression-taint.mjs';
+import { analyzePowerShellTaint } from './powershell-taint.mjs';
 import { describeExpression, findExpressions, isUntrustedObject, isUntrustedPath } from './expressions.mjs';
 import { collectShellUnits, scriptLines } from './run-script.mjs';
 import { mapEntries, resolveNode, scalarNode as yamlScalarNode, scalarOffset } from './yaml-reader.mjs';
-import { describeScript, posixShellScope, readWorkflow, reportWorkflowDiagnostics, sourcePositionAt, startsWithNoclobber } from './workflow-steps.mjs';
+import { describeScript, readWorkflow, reportWorkflowDiagnostics, shellScope, sourcePositionAt, startsWithNoclobber } from './workflow-steps.mjs';
 
 const WORKFLOW_GLOBS = [
   '.github/workflows/*.yml',
@@ -223,6 +224,23 @@ function envOnlyReadsConstrainedInputs(entry, constrained) {
   });
 }
 
+/** What goes wrong at one use in a PowerShell script. */
+function powerShellMessage({ kind, consumer, sourceEnv, copied, copyName }) {
+  const value = copied ? `PowerShell variable "${copyName}", a copy of step env variable "${sourceEnv}",` : `step env variable "${sourceEnv}"`;
+  if (kind === 'command-word') {
+    return copied
+      ? `Tainted ${value} controls which command PowerShell runs. Replace it with a fixed command and validated arguments.`
+      : `Tainted ${value} controls part of the shell command word even though command selection must not be attacker controlled. Replace it with a fixed command and validated arguments.`;
+  }
+  if (kind === 'shell-input') {
+    return `Text from ${value.replace(/,$/, '')} goes to the standard input of ${consumer}, which runs it as code. Pass the value as an argument or read it from the environment in the code.`;
+  }
+  if (kind === 'interpreter-code') {
+    return `Tainted ${value} is part of the code that ${consumer} gets on its command line. Quoting does not make that safe. Keep the code fixed and read ${sourceEnv} from the environment inside it.`;
+  }
+  return `Tainted ${value} is part of the text that ${consumer} runs as PowerShell code. Quoting does not make that safe. Keep the code fixed and use $env:${sourceEnv} in it as data.`;
+}
+
 const expressionDataflow = defineRule({
   id: 'actions/expression-dataflow',
   title: 'Untrusted step env data is expanded unsafely in a shell script',
@@ -244,8 +262,8 @@ const expressionDataflow = defineRule({
 
     for (const step of model.steps) {
       if (step.run === null || step.duplicateRun || step.duplicateEnv) continue;
-      const { shell, posix, explicit } = posixShellScope(step);
-      if (!posix) continue;
+      const { shell, reader, explicit } = shellScope(step);
+      if (reader === null) continue;
 
       const tainted = [];
       const seenNames = new Set();
@@ -259,7 +277,7 @@ const expressionDataflow = defineRule({
       }
       if (tainted.length === 0) continue;
       // GitHub runs a step without a shell setting in sh when the job has a container.
-      const shellName = shell ?? (explicit || step.inContainer ? 'sh' : 'bash');
+      const shellName = reader === 'powershell' ? reader : shell ?? (explicit || step.inContainer ? 'sh' : 'bash');
       // The same anchored script with the same env and shell gives the same answer.
       const noclobber = startsWithNoclobber(step);
       const key = `${step.run.node.start}|${shellName}|${noclobber}|${tainted.map((entry) => `${entry.name}@${entry.line}:${entry.column}`).join('|')}`;
@@ -267,11 +285,10 @@ const expressionDataflow = defineRule({
       analyzed.add(key);
 
       const source = step.run.source;
-      const analysis = analyzeShellTaint(
-        step.run.text,
-        tainted.map((entry) => ({ name: entry.name, sourceEnv: entry.name })),
-        { shell: shellName, noclobber },
-      );
+      const initialTaint = tainted.map((entry) => ({ name: entry.name, sourceEnv: entry.name }));
+      const analysis = reader === 'powershell'
+        ? analyzePowerShellTaint(step.run.text, initialTaint)
+        : analyzeShellTaint(step.run.text, initialTaint, { shell: shellName, noclobber });
       for (const diagnostic of analysis.diagnostics) {
         ctx.diagnostic?.(diagnostic.code, diagnostic.message);
       }
@@ -299,7 +316,8 @@ const expressionDataflow = defineRule({
         const endPosition = sourcePositionAt(source, first.end);
         const copiedName = first.copied ? first.copyName ?? first.variableName : null;
         let message;
-        if (first.kind === 'interpreter-option') {
+        if (reader === 'powershell') message = powerShellMessage(first);
+        else if (first.kind === 'interpreter-option') {
           const text = first.copied ? `shell variable "${copiedName}", a copy of step env variable "${sourceEnv}",` : `step env variable "${sourceEnv}"`;
           if (/^(?:lua|perl|rscript)/.test(first.consumer)) {
             const [does, how] = first.consumer.startsWith('lua')

@@ -4,6 +4,10 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Added
+
+- `actions/expression-dataflow` follows untrusted step env values in PowerShell steps, also on Windows runners without a `shell:`. It reports `Invoke-Expression`, `& $env:NAME`, `[scriptblock]::Create`, `pwsh -Command` and inline code such as `cmd /c`. Contributed by [@thecodeworm](https://github.com/thecodeworm) for [#37](https://github.com/draarivpatel-ui/sentinel-lint/issues/37).
+
 ## [0.14.2] - 2026-12-26
 
 ### Fixed

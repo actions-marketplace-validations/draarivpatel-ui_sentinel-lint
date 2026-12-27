@@ -681,6 +681,7 @@ function firstShellWord(shell) {
 
 // Every step of a job shares one list of labels.
 const windowsOnly = new WeakMap();
+const POWERSHELLS = new Set(['pwsh', 'powershell', 'pwsh.exe', 'powershell.exe']);
 const POSIX_LIKE_SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh']);
 
 /**
@@ -695,16 +696,16 @@ export function startsWithNoclobber(step) {
 }
 
 /**
- * Resolve the effective shell for a step and report whether POSIX analysis is
- * in scope. Unspecified shells are analyzed unless every static runs-on label
- * is Windows-only.
+ * Resolve the effective shell for a step and which reader fits it: `posix`,
+ * `powershell` or none. Without a shell, a step runs in PowerShell when every
+ * static runs-on label is Windows-only.
  */
-export function posixShellScope(step) {
+export function shellScope(step) {
   const explicit = step.shell ?? step.jobShell ?? step.workflowShell;
-  if (String(explicit ?? '').length > MAX_SHELL_LENGTH) return { shell: null, posix: true, explicit: true };
+  if (String(explicit ?? '').length > MAX_SHELL_LENGTH) return { shell: null, reader: 'posix', explicit: true };
   if (explicit !== null && explicit !== undefined && String(explicit).trim() !== '') {
     const shell = firstShellWord(explicit);
-    return { shell, posix: POSIX_LIKE_SHELLS.has(shell), explicit: true };
+    return { shell, reader: POSIX_LIKE_SHELLS.has(shell) ? 'posix' : POWERSHELLS.has(shell) ? 'powershell' : null, explicit: true };
   }
   const runsOn = Array.isArray(step.runsOn) ? step.runsOn : [];
   let windows = windowsOnly.get(runsOn);
@@ -712,5 +713,5 @@ export function posixShellScope(step) {
     windows = runsOn.length > 0 && runsOn.every((label) => String(label).toLowerCase().includes('windows'));
     windowsOnly.set(runsOn, windows);
   }
-  return { shell: null, posix: !windows, explicit: false };
+  return { shell: null, reader: windows ? 'powershell' : 'posix', explicit: false };
 }
