@@ -10,6 +10,7 @@ import {
   parseJsonDocument,
 } from '../src/index.mjs';
 import { analyzeShellTaint, lexShell } from '../src/rules/expression-taint.mjs';
+import { analyzeCmdTaint } from '../src/rules/cmd-taint.mjs';
 import { analyzePowerShellTaint } from '../src/rules/powershell-taint.mjs';
 import { buildMcpToxicGraph } from '../src/rules/mcp-graph.mjs';
 import { extractExpressions, indexWorkflowSteps } from '../src/rules/workflow-steps.mjs';
@@ -199,6 +200,26 @@ test('the PowerShell reader never throws and points at a variable', () => {
     { numRuns: 500, seed: fuzzSeed() },
   );
   fc.assert(fc.property(shellFragment, (input) => assert.doesNotThrow(() => analyzePowerShellTaint(input, [{ name: 'TAINTED', sourceEnv: 'TAINTED' }]))), { numRuns: 100, seed: fuzzSeed() });
+});
+
+test('the cmd reader never throws and points at an expansion', () => {
+  const piece = fc.constantFrom(
+    '%TAINTED%', '%%TAINTED%%', '!TAINTED!', '%TAINTED:~0,5%', '%~dp0', '%%i', '%1',
+    'echo ', 'setlocal EnableDelayedExpansion', 'endlocal', 'call ', 'cmd /c ', 'set X=', 'if ',
+    'for /f ', ' in ', ' do ', 'rem ', '::', 'goto ', ':label', '(', ')', '"', "'", '`',
+    '>', '2>&1', '^', '@', '&&', '||', '|', '&', ' ', '\r\n', '\n',
+  );
+  const initial = [{ name: 'TAINTED', sourceEnv: 'TAINTED' }];
+  fc.assert(
+    fc.property(fc.array(piece, { maxLength: 50 }), (pieces) => {
+      const script = pieces.join('');
+      for (const { start, end } of analyzeCmdTaint(script, initial).events) {
+        assert.ok(start < end && end <= script.length && /[%!]/.test(script[start]), JSON.stringify(script));
+      }
+    }),
+    { numRuns: 500, seed: fuzzSeed() },
+  );
+  fc.assert(fc.property(shellFragment, (input) => assert.doesNotThrow(() => analyzeCmdTaint(input, initial))), { numRuns: 100, seed: fuzzSeed() });
 });
 
 test('workflow step indexing never throws on generated workflow-like text', () => {

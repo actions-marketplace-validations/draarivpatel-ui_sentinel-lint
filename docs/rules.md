@@ -107,9 +107,9 @@ either.
 - Files: workflow files and composite action metadata
 
 Tracks only one bounded dataflow shape: an untrusted GitHub expression assigned
-in a step `env:` mapping and then used in the same step's POSIX-like or
-PowerShell `run:` script. The next paragraphs are about POSIX shells, and
-PowerShell has its own part below. Safe double-quoted `"$NAME"` data uses are accepted. Unquoted expansion,
+in a step `env:` mapping and then used in the same step's POSIX-like, PowerShell
+or cmd `run:` script. PowerShell and cmd are explained below. In POSIX-like
+shells, safe double-quoted `"$NAME"` data uses are accepted. Unquoted expansion,
 command-position use, `eval`, `source`, `trap` and shell `-c` consumers are
 reported, including simple copies such as `COPY="$TAINTED"`, `COPY+=`,
 `printf -v`, `${COPY:=...}`, `set --` and `for COPY in "$TAINTED"`. The script in `trap '...'` is read
@@ -247,9 +247,31 @@ message of a thrown error, and a value that is read with
 `[Environment]::GetEnvironmentVariable` or `Get-Item env:NAME`. A string or a
 bracket that never closes, or nesting that is too deep, gives a diagnostic.
 
+**cmd.** An effective shell of `cmd` or `cmd.exe` selects the batch reader,
+including settings inherited from job or workflow defaults. Percent expansion
+puts the value in the line before cmd reads its syntax. The rule reports
+`%NAME%` inside double quotes, in blocks, in tests, and in assignments, also
+with substring or replacement modifiers. A plain `%%NAME%%` is quiet, while
+`call cmd /c echo %%NAME%%` is read again. Labels and remarks are skipped.
+
+After `setlocal EnableDelayedExpansion`, `echo !NAME!` keeps the value as
+data. The rule reports delayed values handed to inline code such as `cmd /c`,
+`for /f` command input, `powershell -Command`, `bash -c`, `python -c` or
+`node -e`, and a delayed value that chooses the command. `echo !NAME! | tool` is
+reported too: cmd starts another cmd for its own commands in a pipe, and that one
+reads the text again. `cmd /v:on /c "echo !NAME!"` stays quiet. The rule follows
+simple `set` copies. A fixed assignment clears a binding when it is sure to run.
+
+The batch reader does not work out where a `goto` leads. In a script with jumps no
+assignment clears a binding. It does not follow subroutine arguments, `for`
+variables, files, values changed in a pipe, or copies through `set /p` and
+`for /f` output. It recognizes common inline code options without reading the
+full grammar of a child script. Unread constructs and analysis limits give a
+diagnostic.
+
 The rule is deliberately deterministic and intra-step. It does not model job or
 workflow env propagation, step or job outputs, matrix, artifact or cache
-handoff, composite input propagation, cmd parsing, the full shell
+handoff, composite input propagation, the full shell
 grammar or control flow, the arguments of Bash functions, or cross-step file dataflow. Direct
 untrusted `${{ ... }}` interpolation in `run:` remains owned by
 `actions/script-injection` and is not double-counted here. If a here-document

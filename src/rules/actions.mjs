@@ -9,6 +9,7 @@
 
 import { defineRule } from '../rule-api.mjs';
 import { analyzeShellTaint } from './expression-taint.mjs';
+import { analyzeCmdTaint, startsWithDelayedExpansion } from './cmd-taint.mjs';
 import { analyzePowerShellTaint } from './powershell-taint.mjs';
 import { describeExpression, findExpressions, isUntrustedObject, isUntrustedPath } from './expressions.mjs';
 import { collectShellUnits, scriptLines } from './run-script.mjs';
@@ -241,6 +242,18 @@ function powerShellMessage({ kind, consumer, sourceEnv, copied, copyName }) {
   return `Tainted ${value} is part of the text that ${consumer} runs as PowerShell code. Quoting does not make that safe. Keep the code fixed and use $env:${sourceEnv} in it as data.`;
 }
 
+function cmdMessage({ kind, consumer, sourceEnv, copied, copyName }) {
+  const value = copied ? `cmd variable "${copyName}" (a copy of step env variable "${sourceEnv}")` : `step env variable "${sourceEnv}"`;
+  const advice = `Use shell: pwsh or bash and pass "${sourceEnv}" as data in that shell.`;
+  if (kind === 'command-word') {
+    return `Tainted ${value} chooses the command that cmd runs. Name the command in the script. ${advice}`;
+  }
+  if (kind === 'interpreter-code') {
+    return `Tainted ${value} becomes part of the code that ${consumer} reads. Quoting in cmd cannot protect code passed to another parser. ${advice}`;
+  }
+  return `Tainted ${value} is expanded before ${consumer} parses the command line. Double quotes do not protect this expansion. ${advice}`;
+}
+
 const expressionDataflow = defineRule({
   id: 'actions/expression-dataflow',
   title: 'Untrusted step env data is expanded unsafely in a shell script',
@@ -277,18 +290,20 @@ const expressionDataflow = defineRule({
       }
       if (tainted.length === 0) continue;
       // GitHub runs a step without a shell setting in sh when the job has a container.
-      const shellName = reader === 'powershell' ? reader : shell ?? (explicit || step.inContainer ? 'sh' : 'bash');
+      const shellName = reader !== 'posix' ? reader : shell ?? (explicit || step.inContainer ? 'sh' : 'bash');
       // The same anchored script with the same env and shell gives the same answer.
       const noclobber = startsWithNoclobber(step);
-      const key = `${step.run.node.start}|${shellName}|${noclobber}|${tainted.map((entry) => `${entry.name}@${entry.line}:${entry.column}`).join('|')}`;
+      const delayed = reader === 'cmd' && startsWithDelayedExpansion(step.shell ?? step.jobShell ?? step.workflowShell);
+      const key = `${step.run.node.start}|${shellName}|${noclobber}|${delayed}|${tainted.map((entry) => `${entry.name}@${entry.line}:${entry.column}`).join('|')}`;
       if (analyzed.has(key)) continue;
       analyzed.add(key);
 
       const source = step.run.source;
       const initialTaint = tainted.map((entry) => ({ name: entry.name, sourceEnv: entry.name }));
-      const analysis = reader === 'powershell'
-        ? analyzePowerShellTaint(step.run.text, initialTaint)
-        : analyzeShellTaint(step.run.text, initialTaint, { shell: shellName, noclobber });
+      let analysis;
+      if (reader === 'powershell') analysis = analyzePowerShellTaint(step.run.text, initialTaint);
+      else if (reader === 'cmd') analysis = analyzeCmdTaint(step.run.text, initialTaint, { delayed });
+      else analysis = analyzeShellTaint(step.run.text, initialTaint, { shell: shellName, noclobber });
       for (const diagnostic of analysis.diagnostics) {
         ctx.diagnostic?.(diagnostic.code, diagnostic.message);
       }
@@ -317,6 +332,7 @@ const expressionDataflow = defineRule({
         const copiedName = first.copied ? first.copyName ?? first.variableName : null;
         let message;
         if (reader === 'powershell') message = powerShellMessage(first);
+        else if (reader === 'cmd') message = cmdMessage(first);
         else if (first.kind === 'interpreter-option') {
           const text = first.copied ? `shell variable "${copiedName}", a copy of step env variable "${sourceEnv}",` : `step env variable "${sourceEnv}"`;
           if (/^(?:lua|perl|rscript)/.test(first.consumer)) {

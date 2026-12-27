@@ -15,6 +15,8 @@ const shellStep = (script) => `${HEAD}      - env:\n          T: \${{ github.eve
 
 const powerShellStep = (script) => shellStep(script).replace('        run:', '        shell: pwsh\n        run:');
 
+const cmdStep = (script) => shellStep(script).replace('        run:', '        shell: cmd\n        run:');
+
 const INPUTS = {
   'blanks in an instruction file': ['CLAUDE.md', `${fill(' ')}x\n`],
   'many downloads in an instruction file': ['CLAUDE.md', `${fill('curl ')}\n`],
@@ -71,6 +73,8 @@ const INPUTS = {
   'calls in PowerShell': ['.github/workflows/a.yml', powerShellStep(`function f($p) { iex $p } ${fill('; f $env:T')}`)],
   'parameters and calls in PowerShell': ['.github/workflows/a.yml', powerShellStep(`function f(${Array.from({ length: 2500 }, (_, i) => `$p${i}`).join(', ')}) { iex $p1 } ${'; f @a $env:T'.repeat(1500)}`)],
   'functions in PowerShell': ['.github/workflows/a.yml', powerShellStep(Array.from({ length: 5000 }, (_, i) => `function f${i} { iex $x${i} }; $x${i} = $env:T; f${i}`).join('; '))],
+  'percent pairs in cmd': ['.github/workflows/a.yml', cmdStep(fill('call echo 100%% %%T%% %T:~0,5% & '))],
+  'open blocks in cmd': ['.github/workflows/a.yml', cmdStep(fill('if "%T%"=="x" ( '))],
   'eval calls': ['a.js', 'eval('.repeat(200_000)],
   'line breaks in an HTML text': ['a.js', `a.innerHTML = \`${'\n'.repeat(400_000)}x\` y`],
   'downloads with pipes on one line': ['AGENTS.md', 'run curl | '.repeat(90_000)],

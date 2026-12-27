@@ -682,6 +682,7 @@ function firstShellWord(shell) {
 // Every step of a job shares one list of labels.
 const windowsOnly = new WeakMap();
 const POWERSHELLS = new Set(['pwsh', 'powershell', 'pwsh.exe', 'powershell.exe']);
+const CMD_SHELLS = new Set(['cmd', 'cmd.exe']);
 const POSIX_LIKE_SHELLS = new Set(['sh', 'bash', 'dash', 'zsh', 'ksh']);
 
 /**
@@ -697,7 +698,7 @@ export function startsWithNoclobber(step) {
 
 /**
  * Resolve the effective shell for a step and which reader fits it: `posix`,
- * `powershell` or none. Without a shell, a step runs in PowerShell when every
+ * `powershell`, `cmd` or none. Without a shell, a step runs in PowerShell when every
  * static runs-on label is Windows-only.
  */
 export function shellScope(step) {
@@ -705,7 +706,11 @@ export function shellScope(step) {
   if (String(explicit ?? '').length > MAX_SHELL_LENGTH) return { shell: null, reader: 'posix', explicit: true };
   if (explicit !== null && explicit !== undefined && String(explicit).trim() !== '') {
     const shell = firstShellWord(explicit);
-    return { shell, reader: POSIX_LIKE_SHELLS.has(shell) ? 'posix' : POWERSHELLS.has(shell) ? 'powershell' : null, explicit: true };
+    let reader = null;
+    if (POSIX_LIKE_SHELLS.has(shell)) reader = 'posix';
+    else if (POWERSHELLS.has(shell)) reader = 'powershell';
+    else if (CMD_SHELLS.has(shell)) reader = 'cmd';
+    return { shell, reader, explicit: true };
   }
   const runsOn = Array.isArray(step.runsOn) ? step.runsOn : [];
   let windows = windowsOnly.get(runsOn);

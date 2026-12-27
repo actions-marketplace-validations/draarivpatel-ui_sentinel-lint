@@ -48,10 +48,10 @@ const COMMON_PARAMETERS = [
 const CHANGE_PARAMETERS = [['whatif', 'wi'], ['confirm', 'cf']].map((names) => ({ parameter: null, isSwitch: true, names }));
 
 const RUNS_BLOCK = /^(?:start-(?:thread)?job|sajb|invoke-command|icm)$/;
-const POSIX_SHELLS = /^(?:sh|bash|dash|zsh|ksh)$/;
-const POWERSHELLS = /^(?:pwsh|powershell)$/;
+export const POSIX_SHELLS = /^(?:sh|bash|dash|zsh|ksh)$/;
+export const POWERSHELLS = /^(?:pwsh|powershell)$/;
 const PREFIXES = /^(?:sudo|env|wsl|nohup)$/;
-const INLINE_CODE = [
+export const INLINE_CODE = [
   { names: /^(?:python|pypy)[\d.]*$|^py$/, code: /^-[A-Za-z]*c/, value: /^-[WX]$/, last: /^-m/ },
   { names: /^(?:node|nodejs|bun)$/, code: /^(?:-e|-p|-pe|--eval|--print)(?:$|=)/, value: /^(?:-[rC]|--(?:require|import|loader|conditions|input-type))$/ },
   { names: /^perl[\d.]*$/, code: /^-[A-Za-z0-9]*[eE]/, value: /^-I$/ },
@@ -1579,6 +1579,20 @@ class Walk {
 }
 
 /**
+ * The runner puts one value in the place of each `${{ ... }}` before the shell
+ * starts. The readers get a plain name of the same length there.
+ */
+export function hideExpressions(text) {
+  const parts = [];
+  let from = 0;
+  for (const { start, end } of findExpressions(text)) {
+    parts.push(text.slice(from, start), '.', '_'.repeat(end - start - 1));
+    from = end;
+  }
+  return parts.join('') + text.slice(from);
+}
+
+/**
  * Analyze one PowerShell run script for uses of untrusted environment names.
  * The answer has the shape that `analyzeShellTaint` gives for POSIX shells.
  *
@@ -1586,23 +1600,11 @@ class Walk {
  * @param {Array<{name: string, sourceEnv: string}>} initialTaint Untrusted names in the environment.
  */
 export function analyzePowerShellTaint(script, initialTaint) {
-  let text = String(script);
-  // The runner puts one value there before PowerShell starts. The reader gets a plain name of the same length.
-  const expressions = findExpressions(text);
-  if (expressions.length > 0) {
-    const parts = [];
-    let from = 0;
-    for (const { start, end } of expressions) {
-      parts.push(text.slice(from, start), '.', '_'.repeat(end - start - 1));
-      from = end;
-    }
-    text = parts.join('') + text.slice(from);
-  }
   const diagnostics = [];
   const note = (code, message) => {
     if (!diagnostics.some((entry) => entry.code === code)) diagnostics.push({ code, message });
   };
-  const statements = new Reader(new Text(text, null), note).statements('');
+  const statements = new Reader(new Text(hideExpressions(String(script)), null), note).statements('');
   const walk = new Walk({ remaining: WORK_LIMIT }, note);
   for (let pass = 0; pass < MAX_PASSES; pass += 1) {
     walk.changed = false;
