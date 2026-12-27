@@ -209,7 +209,7 @@ class FlowError extends Error {}
  *
  * @param {string} input
  * @param {{maxCharacters?: number, maxLines?: number}} [options]
- * @returns {{documents: object[], strays: object[], anchors: object[], errors: object[], truncated: boolean, position: (offset: number) => {line: number, column: number}}}
+ * @returns {{documents: object[], strays: object[], anchors: object[], errors: object[], truncated: boolean, nodes: number, position: (offset: number) => {line: number, column: number}}}
  */
 export function readYaml(input, options = {}) {
   let text = String(input);
@@ -242,6 +242,8 @@ export function readYaml(input, options = {}) {
   // collection. The budget keeps crafted input linear, and is generous for
   // files of an ordinary size.
   let retryBudget = size + 50000;
+  // Scalars with their runs, sequences and mappings that were made: a measure for the memory of the tree.
+  let nodes = 0;
   let pos = text.charCodeAt(0) === 0xfeff ? 1 : 0;
   let lineStart = pos;
   let depth = 0;
@@ -304,10 +306,12 @@ export function readYaml(input, options = {}) {
   }
 
   function emptyNode(offset) {
+    nodes += 1;
     return { kind: 'scalar', style: 'empty', value: '', runs: [], start: offset, end: offset };
   }
 
   function finishScalar(style, builder, start, end) {
+    nodes += 1 + builder.runs.length;
     return { kind: 'scalar', style, value: builder.pieces.join(''), runs: builder.runs, start, end };
   }
 
@@ -648,6 +652,7 @@ export function readYaml(input, options = {}) {
   function readFlowCollection(level) {
     const isMap = text[pos] === '{';
     const close = isMap ? '}' : ']';
+    nodes += 1;
     const node = isMap
       ? { kind: 'map', flow: true, entries: [], start: pos, end: pos }
       : { kind: 'seq', flow: true, items: [], start: pos, end: pos };
@@ -683,7 +688,10 @@ export function readYaml(input, options = {}) {
       if (pair) {
         const entry = { key, value: value ?? emptyNode(pos) };
         if (isMap) node.entries.push(entry);
-        else node.items.push({ kind: 'map', flow: true, entries: [entry], start: key.start, end: pos });
+        else {
+          nodes += 1;
+          node.items.push({ kind: 'map', flow: true, entries: [entry], start: key.start, end: pos });
+        }
       } else {
         node.items.push(key);
       }
@@ -834,6 +842,7 @@ export function readYaml(input, options = {}) {
   }
 
   function readSequence(column, properties) {
+    nodes += 1;
     const node = { kind: 'seq', flow: false, items: [], start: pos, end: pos };
     do {
       if (!atIndicator(DASH)) break;
@@ -845,6 +854,7 @@ export function readYaml(input, options = {}) {
   }
 
   function readMapping(column, firstKey, properties) {
+    nodes += 1;
     const node = { kind: 'map', flow: false, entries: [], start: firstKey?.start ?? pos, end: pos };
     let key = firstKey;
     do {
@@ -929,5 +939,5 @@ export function readYaml(input, options = {}) {
     }
   }
 
-  return { text, documents, strays, anchors, errors, truncated, position };
+  return { text, documents, strays, anchors, errors, truncated, nodes, position };
 }

@@ -75,6 +75,11 @@ const INPUTS = {
   'functions in PowerShell': ['.github/workflows/a.yml', powerShellStep(Array.from({ length: 5000 }, (_, i) => `function f${i} { iex $x${i} }; $x${i} = $env:T; f${i}`).join('; '))],
   'percent pairs in cmd': ['.github/workflows/a.yml', cmdStep(fill('call echo 100%% %%T%% %T:~0,5% & '))],
   'open blocks in cmd': ['.github/workflows/a.yml', cmdStep(fill('if "%T%"=="x" ( '))],
+  'blanks and values in a sed command': ['.github/workflows/a.yml', shellStep(`sed -i "${' '.repeat(5000)}${fill('$T ')}" f.sh`)],
+  'a long printf format with many arguments': ['.github/workflows/a.yml', shellStep(`printf '${fill('%%')}%s' ${'a '.repeat(199)} > f.sh`)],
+  'programs that start programs': ['.github/workflows/a.yml', shellStep(`${fill('timeout 5 xargs ')}bash -c "$T"`)],
+  'cmd remarks that end in a caret': ['.github/workflows/a.yml', cmdStep(fill('rem x ^ & '))],
+  'cmd blocks in pipes': ['.github/workflows/a.yml', cmdStep(fill('(echo %%T%%) | x & '))],
   'eval calls': ['a.js', 'eval('.repeat(200_000)],
   'line breaks in an HTML text': ['a.js', `a.innerHTML = \`${'\n'.repeat(400_000)}x\` y`],
   'downloads with pipes on one line': ['AGENTS.md', 'run curl | '.repeat(90_000)],
@@ -227,4 +232,29 @@ test('ordinary use of aliases stays far below the limits', async (t) => {
   const jobs = numbered((i) => `  job-${i}: {runs-on: ubuntu-latest, env: *env, steps: *steps}\n`, 40);
   const result = await scanTree(t, { [W]: `${env}${steps}${JOBS}${jobs}` });
   assert.equal(result.complete, true);
+});
+
+test('stays fast: very long local paths', async (t) => {
+  const manifest = JSON.stringify({ dependencies: { a: `file:${'../'.repeat(330_000)}` } });
+  const files = Object.fromEntries(['a', 'b', 'c', 'd', 'e', 'f'].map((name) => [`${name}/package.json`, manifest]));
+  const start = process.cpuUsage();
+  const result = await scanTree(t, files);
+  const { user } = process.cpuUsage(start);
+  assert.equal(result.findings.filter((finding) => finding.ruleId === 'supply-chain/git-url-dependency').length, 6);
+  assert.ok(user / 1000 < LIMIT_MS, `${user / 1000} ms`);
+});
+
+test('stays fast: a very long path in uses, which lowers no finding', async (t) => {
+  const script = 'on:\n  workflow_dispatch:\n    inputs:\n      a: {type: string}\npermissions: {}\njobs:\n  a:\n    steps:\n      - run: echo "${{ inputs.a }}"\n';
+  const severities = async (uses) => {
+    const result = await scanTree(t, { '.github/workflows/a.yml': script, '.github/workflows/b.yml': `${HEAD}      - uses: ${uses}\n` });
+    return result.findings.filter((finding) => finding.ruleId === 'actions/script-injection').map((finding) => [finding.file, finding.lesser === true]);
+  };
+  // The note about a local action that was not read keeps the severity.
+  assert.deepEqual(await severities('./.github/actions/x'), [['.github/workflows/a.yml', false]]);
+  assert.deepEqual(await severities('owner/repo@v1'), [['.github/workflows/a.yml', true]]);
+  const start = process.cpuUsage();
+  for (const path of [`./${'../'.repeat(330_000)}x`, `owner/repo/${'../'.repeat(330_000)}x@v1`]) assert.deepEqual(await severities(path), [['.github/workflows/a.yml', false]]);
+  const { user } = process.cpuUsage(start);
+  assert.ok(user / 1000 < LIMIT_MS, `${user / 1000} ms`);
 });

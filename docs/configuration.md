@@ -20,7 +20,7 @@ commas are accepted.
   "trustedArtifactOnlyScratchStages": ["artifacts"],
   "trustedActionsLockEnforcement": false,
   "maxFileSize": 1048576,
-  "maxFiles": 20000
+  "maxFiles": 100000
 }
 ```
 
@@ -71,8 +71,9 @@ and internal errors still do.
 
 A scan is incomplete when a finding could be missing:
 
-- more than `maxFiles` files, more than a million files and folders in total, or
-  folders deeper than 32 levels
+- more than `maxFiles` files, which is 100,000 by default, more than a million files and
+  folders in total, or folders deeper than 32 levels
+- more text or more findings than fit into the memory, see below
 - a file or folder that cannot be read
 - a workflow, action, Dockerfile, Compose file, Kubernetes manifest, CircleCI config, agent
   instruction file, MCP manifest, `package.json` or `.npmrc` that is larger than `maxFileSize`
@@ -88,11 +89,29 @@ limit or put paths that you do not want to check into `exclude`. Files that
 are excluded, binary files and other large files do not make a scan incomplete.
 
 Security relevant files are read before all others, so `maxFiles` never hides
-them behind ordinary files. Folders such as `node_modules`, `dist` and `vendor`
-are skipped. In a folder named `build` only Dockerfiles are read, at any depth,
-because such a folder can hold source or output. Folders in it that are too deep,
-cannot be read or are over the limit for files and folders are left out and do not
-make a scan incomplete. Put `build/**` into `exclude` to leave all of it out.
+them behind ordinary files.
+
+The texts of all files stay in memory during a scan. They may take 40 percent of the
+memory that Node.js allows itself, and at most 1 GB. A character takes one byte, or two
+in a file with any character outside Latin-1, such as an arrow or an emoji. By default
+Node.js often allows itself about 2 GB, which leaves more than 800 MB for text. When a
+scan reaches this limit (`text-limit`), put folders that need no check into `exclude`, or
+give Node.js more memory, as in `NODE_OPTIONS=--max-old-space-size=3072`. That is enough
+for 1 GB of text. A `maxFiles` above 100,000 raises the 1 GB, by 10 KB for each file.
+
+A report holds up to 300,000 findings, or fewer when Node.js has less than about 1.8 GB of
+memory. With more (`finding-scan-limit`), those with the lowest severity are left out first.
+
+Many small Kubernetes, Compose, GitLab or CircleCI files can make a scan about three times
+slower once their parsed form takes more than 15 percent of that memory, because each rule
+then reads them again. In one test this began at about 10 MB of short manifests with 2 GB.
+Nothing is left out. More memory for Node.js makes such a scan fast again.
+
+Folders such as `node_modules`, `dist` and `vendor` are skipped. In a folder named
+`build` only Dockerfiles are read, at any depth, because such a folder can hold
+source or output. Folders in it that are too deep, cannot be read or are over the
+limit for files and folders are left out and do not make a scan incomplete. Put
+`build/**` into `exclude` to leave all of it out.
 
 Below `.github` only `.git` and `node_modules` are skipped, and a `build` folder is
 read in full. A `.github` inside a `build` folder is limited to Dockerfiles too.
@@ -356,39 +375,70 @@ code owner review, or scan with a copy taken from the base branch. See
 ## The text report
 
 The text report lists every finding by file. When the findings fill more than
-one screen, it ends with an overview, because that is where a terminal stops:
+one screen, equal findings become one entry with all of their places. Critical
+and error findings come first, by file, and the files with a critical one before
+the others. Warnings and infos follow by rule:
 
 ```text
-Fix these first:
-  CRITICAL  .github/workflows/triage.yml:14:26  actions/script-injection, 1 more in this file
-  ERROR     deploy/compose.yml:9:5  container/host-network
+.github/workflows/triage.yml
+  14:26     CRITICAL actions/script-injection  Untrusted expression "${{ github.event.issue.title }}" is interpolated directly into a shell script. [...]
+            1 more in this file: 31:20 "${{ github.event.issue.body }}"
+            fix: Put the value in an env: variable and reference the shell variable ("$TITLE"), which the shell treats as data. [...]
 
+WARNING  actions/unpinned-action  48 findings
+  fix: Pin the action to a full 40 character commit SHA and let a dependency bot update it deliberately.
+  Third-party action "other-org/setup-tool@v4" uses ref "v4" but is not commit-pinned in the workflow or lockfile; [...]
+    "other-org/setup-tool@v4", 41 places
+      .github/workflows/build.yml:12:9, 48:9, 90:9
+      [...]
+  These actions belong to the owner of this repository. A tag or branch of them can move too.
+    "example-org/app/.github/actions/sign@main", 7 places
+      .github/workflows/release.yml:20:9, 41:9
+      [...]
+```
+
+Only findings of one rule with the same severity, note and text are put together.
+What may differ is a name in double quotes, and that is shown behind the place.
+The fix of a rule stands below its first finding. A long report ends with what to
+do first, because that is where a terminal stops:
+
+```text
 Findings by rule:
   CRITICAL   2  actions/script-injection
   ERROR      1  container/host-network
   WARNING   48  actions/unpinned-action, by action:
-                41 places  example-org/setup-tool@v4
-                 7 places with actions of this repository itself
+                41 places  other-org/setup-tool@v4
+                 7 places with actions of the owner of this repository
+
+Fix these first:
+  CRITICAL  .github/workflows/triage.yml:14:26  actions/script-injection, 1 more in this file
+            Put the value in an env: variable and reference the shell variable ("$TITLE"), which the shell treats as data.
+  ERROR     deploy/compose.yml:9:5  container/host-network
+            Use an explicit Compose network and publish only required ports.
 
 Next, see how --fix would repair 2 critical or error findings:
   sentinel-lint scan . --fix-dry-run
 ```
 
-Critical and error findings come first, those of one rule in one file on one
-line. The command is `--fix-dry-run` when `--fix` can repair some of them,
-`--write-baseline` when there are only warnings and no baseline yet, and
-`explain` otherwise. A baseline records everything that a scan finds. It is not
+At most five places are named, critical ones before errors, and one of each rule
+before a second one of the same rule. Tests, examples, documentation, minified
+files and findings whose note says "Not known who writes" come after others of the
+same severity. The command is `--fix-dry-run` when `--fix`
+can repair some of them. When there are only warnings, it is `pin` for actions
+with a version tag, and otherwise `--write-baseline` when there is no baseline yet.
+In all other cases it is `explain`. A baseline records everything that a scan finds. It is not
 suggested with `--changed` or `--max-findings`, which leave findings out of the
 report, when a file named `sentinel-baseline.json` is there already, or when the
 configuration lowered a rule that is critical or error on its own. Findings that a
-baseline knows are not counted. At most five
-actions are named, and the lists are shorter on a small terminal. In a log or a file, more than 50 lines count as
-one screen. `--quiet` prints no overview, and the other formats never have one.
+baseline knows are not counted in this part. The lists are shorter on a small terminal. In a log or a file, more than 50 lines count as
+one screen. `--quiet` prints only the counts. The other formats do not group findings like
+this, so read them with a program.
 
-An action counts as one of the repository itself when its name is the address
-of the git remote `origin` on github.com. For that, `.git/config` in the scanned
-folder is read as text, and git is not started. The finding stays: a branch of
-your own repository can move too, and `./path` needs no pin.
+An action counts as one of the owner when it has the same owner as the git
+remote `origin` on github.com. For that, `.git/config` in the scanned
+folder is read as text, and git is not started. The finding stays: somebody who
+cannot change this workflow may still be able to move that tag or branch, and
+`./path` needs no pin. The other formats still call it a third-party action.
 
 ## Reports for coding agents
 

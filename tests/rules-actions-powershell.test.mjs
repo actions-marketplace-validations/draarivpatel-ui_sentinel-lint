@@ -256,6 +256,52 @@ test('PowerShell: names, positions, common parameters and unknown options bind a
   ]);
 });
 
+test('PowerShell: what is left over goes to the parameter for the rest', () => {
+  // PowerShell 7.6 and Windows PowerShell 5.1 agree on all of these.
+  const rest = '[Parameter(ValueFromRemainingArguments)]';
+  const heads = [
+    `function Exec([string]$Exe, ${rest}[string[]]$Rest) { `, `function Exec(${rest}$Rest, [string]$Exe) { `, `function Exec([switch]$Quiet, [string]$Exe, ${rest}$Rest) { `,
+    'function Exec { [CmdletBinding()] param([Parameter(Mandatory = $true, Position = 0)][string]$Exe, [Parameter(Position = 1, ValueFromRemainingArguments = $true)][string[]]$Rest) ',
+    'function Exec { param([Parameter(Position = 1)][string]$Exe, [Parameter(Position = 0, ValueFromRemainingArguments = $true)][string[]]$Rest) ',
+  ];
+  for (const head of heads) {
+    const quiet = ['Exec git $env:B', 'Exec git tag $env:B', 'Exec git commit -m $env:B', "Exec git commit '-m' $env:B", 'Exec git -- -m $env:B', 'Exec git --flag $env:B', 'Exec -m $env:B git', 'Exec git -Verbose $env:B', 'Exec $env:B -Exe git', 'Exec git a, $env:B'];
+    accepts([...quiet.map((call) => `${head}& $Exe @Rest }\n${call}`), ...quiet.map((call) => `${head}Invoke-Expression $Exe }\n${call}`)]);
+    reports('dangerous-consumer', ['Exec $env:B a', 'Exec -m git $env:B', 'Exec a -Exe $env:B', 'Exec -Exe -- $env:B'].map((call) => `${head}Invoke-Expression $Exe }\n${call}`));
+    reports('dangerous-consumer', quiet.map((call) => `${head}Invoke-Expression "$Exe $Rest" }\n${call}`));
+  }
+  // Two of them, or one that is switched off, are not clear.
+  reports('dangerous-consumer', [`function Exec($Exe, ${rest}$A, ${rest}$B) { iex $Exe }\nExec git $env:B`, 'function Exec($Exe, [Parameter(ValueFromRemainingArguments = $false)]$A) { iex $Exe }\nExec git $env:B']);
+});
+
+test('PowerShell: a table behind @ gives each value to the parameter with its name', () => {
+  // PowerShell 7.6 and Windows PowerShell 5.1 agree on all of these.
+  const native = 'function Invoke-Native($Exe, $Arguments) { & $Exe $Arguments }\n';
+  const run = 'function F([string]$Exe, $Name) { iex $Exe }\n';
+  accepts([
+    `${native}$p = @{ Exe = 'git'; Arguments = $env:B }\nInvoke-Native @p`, `${native}$p = @{\n  Exe = 'git'\n  "arguments" = "v $env:B"\n}\nInvoke-Native @p`, `${run}$p = @{ Name = $env:B }\nF @p 'npm ci'`, `${run}$p = @{ Exe = 'npm ci' }\nF @p $env:B`,
+    `${run}$p = @{ Other = $env:B }\nF @p 'npm ci'`, `${run}$p = @{ Name = $env:B }\nif ($x) { F @p }`, `${run}$p = @{ na = $env:B; exe = 'x' }\nF @p`,
+  ]);
+  reports('dangerous-consumer', [
+    `${run}$p = @{ Exe = $env:B; Name = 'x' }\nF @p`, `${run}$p = @{ 'e' = "x $env:B" }\nF @p`, `${run}$p = @{ Name = 'x' }\nF @p $env:B`,
+    // The table can change before the call, also under another name.
+    `${run}$p = @{ Name = $env:B }\n$p.Exe = $env:B\nF @p`, `${run}$p = @{ Name = 'x' }\n$q = $p; $q.Exe = $env:B\n$p.Name = $env:B\nF @p`, `${run}$p = @{ Name = $env:B }\n$p += @{ Exe = $env:B }\nF @p`, `${run}$p = @{ Exe = 'x' }\n$p.Remove('Exe')\nF @p $env:B`,
+    `${run}$p = @{ $key = $env:B }\nF @p`, `${run}$p = @{ Name = $env:B }\nif ($x) { $p = @{ Exe = $env:B } }\nF @p`,
+  ]);
+});
+
+test('PowerShell: many tables behind @ are read once', () => {
+  const run = 'function F($Exe, $Name) { iex $Exe }\n';
+  const keys = (count) => Array.from({ length: count }, (_, index) => `k${index} = $env:B`).join('; ');
+  accepts([`${run}$p = @{ ${keys(99)}; Name = $env:B }\n${'F @p\n'.repeat(2000)}`]);
+  // With more names every parameter gets the whole table.
+  reports('dangerous-consumer', [`${run}$p = @{ ${keys(3000)} }\n${'F @p\n'.repeat(3000)}`]);
+  // The work limit is a note and no crash.
+  const { events, diagnostics } = analyzePowerShellTaint(`${run}$p = @{ ${keys(200)} }\n${'F @p\n'.repeat(40000)}`, [{ name: 'B', sourceEnv: 'B' }], {});
+  assert.equal(events.length, 1);
+  assert.deepEqual(diagnostics.map(({ code }) => code), ['shell-parser-work-limit']);
+});
+
 test('PowerShell: the options of a job stand in any order and can hold their value', () => {
   const RUN = '{ param($c) Invoke-Expression $c }';
   reports('dangerous-consumer', [

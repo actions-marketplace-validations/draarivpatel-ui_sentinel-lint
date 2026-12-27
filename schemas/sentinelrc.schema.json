@@ -85,7 +85,7 @@
       "description": "Stop the walk after this many readable text files.",
       "type": "integer",
       "minimum": 1,
-      "default": 20000
+      "default": 100000
     }
   },
   "additionalProperties": true

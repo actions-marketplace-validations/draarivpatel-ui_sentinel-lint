@@ -175,17 +175,52 @@ test('a script in a place that is not scanned can start a workflow too', async (
   for (const config of [{ exclude: ['scripts/**'] }, { exclude: ['**/go.sh'] }, { include: ['.github/**'] }, { maxFileSize: 1000 }]) {
     assert.match(await severity({ 'scripts/go.sh': `${'# a long comment\n'.repeat(100)}${START}` }, config), /^critical .*scripts\/go\.sh:101 can start/, JSON.stringify(config));
   }
-  // A file that only a wildcard names.
-  const helper = 'subprocess.run(["gh", "workflow", "run", "deploy.yml", "-f", "target=" + sys.argv[1]])\n';
-  const comment = (run) => ({ 'vendor/dispatch.py': helper, '.github/workflows/c.yml': flow(`run: |\n          ${run}`) });
-  for (const run of ['python3 vendor/*.py "$BODY"', 'for f in ./vendor/*.py; do "$f" "$BODY"; done', 'vendor/*.py "$BODY"', 'find vendor -name "*.py" -exec python3 {} "$BODY" \\;']) assert.match(await severity(comment(run)), /^critical .*vendor\/dispatch\.py:1 can start/, run);
-  assert.match(await severity(comment('echo hi # not vendor/**')), /^warning/);
   // No start, a library that nothing runs, or copies of dependencies.
   const library = 'func (s *ActionsService) CreateWorkflowDispatchEventByID(ctx context.Context) {}\n';
   for (const tree of [{ 'build/go.sh': 'make\n' }, { 'dist/README.md': START }, { 'vendor/github.com/google/go-github/actions_workflows.go': library }, { 'node_modules/x/go.sh': START }, { 'build/a.o': Buffer.concat([Buffer.alloc(9), Buffer.from(START)]) }]) {
     assert.match(await severity(tree), /^warning Only someone/, Object.keys(tree)[0]);
   }
   assert.match(await severity({ 'vendor/tools/go.py': 'run("gh workflow run deploy.yml -f a=" + b)\n', 'Makefile': 'go:\n\tpython vendor/tools/go.py\n' }), /^critical/);
+});
+
+// The answers for `find` come from real runs with GNU and BSD find.
+const RUNS_VENDOR = [
+  'python3 vendor/*.py "$BODY"', 'for f in ./vendor/*.py; do "$f" "$BODY"; done', 'vendor/*.py "$BODY"', 'find vendor -name "*.py" -exec python3 {} "$BODY" \\;', 'ls -d vendor/* | xargs -I{} python3 {} "$BODY"', 'cd vendor && python3 *.py "$BODY"', 'if cd ./vendor/; then python3 *.py "$BODY"; fi', '(pushd "$PWD/vendor" && python3 *.py "$BODY")', 'for f in $(ls vendor); do python3 "vendor/$f" "$BODY"; done', 'find . -path "./vendor/*" -name "*.py" -exec python3 {} "$BODY" \\;',
+  // Another command chooses the files, another folder is skipped, or a word stands in front.
+  'find . -name "*.py" | grep vendor | xargs -I{} python3 {} "$BODY"', 'find . -name "*.py" | grep vendor | xargs -n1 python3', 'find . -name node_modules -prune -o -path "./vendor/*" -exec python3 {} "$BODY" \\;', 'find . -path ./node_modules -prune -o -path "./vendor/*" -name "*.py" -exec python3 {} +',
+  'LC_ALL=C find vendor -name "*.py" -exec python3 {} +', 'timeout 60 find vendor -name "*.py" -exec python3 {} +', 'env find vendor -name "*.py" -exec python3 {} +', 'sudo -E find vendor -name "*.py" -exec python3 {} +', '/usr/bin/find vendor -name "*.py" -exec python3 {} +', 'FILES=$(find vendor -name "*.py")', 'find vendor -name "*.py" > list.txt',
+  // These look like a skipped folder, and are not.
+  'find . -not -name vendor -name "*.py" -exec python3 {} \\;', 'find . -name "*.py" -exec python3 {} \\; -not -path "./vendor/*"', 'find . -name "*.py" -not -path "./vendor/*" -o -name "d*" -exec python3 {} \\;', 'find . -mindepth 2 -name vendor -prune -o -name "*.py" -exec python3 {} \\;', 'find . -depth -name vendor -prune -o -name "*.py" -exec python3 {} \\;', 'find . -path vendor -prune -o -name "*.py" -exec python3 {} \\;', 'find . -path "./vendor/*" -type d -prune -o -type f -exec python3 {} \\;', 'find . -type f -not \\( -path ./vendor -prune \\) -exec python3 {} \\;', 'find . -name "*.py" -not \\( -name vendor -prune \\) -exec python3 {} +', 'find . -path ./vendor -prune -o -printf "%f\\n" | xargs python3', 'find . -name vendor -prune -o -name "*.py" -quit | xargs python3', 'find . -type f -ls | grep -v "^./vendor" | xargs python3',
+  'find . -name vendor -type f -name x -prune -o -name "*.py" -exec python3 {} \\;',
+  'find "$PWD" -name "*.py" -not -path "./vendor/*" -exec python3 {} \\;', 'find . "$DIR" -name "*.py" -not -path "./vendor/*" -exec python3 {} \\;', 'find * -name "*.py" -not -path "*/vendor/*" -exec python3 {} \\;', 'find . -name "*.py" -not -path ./vendor/* -exec python3 {} \\;', 'find . -name "*.py" -not -path "./vendor/sub/*" -exec python3 {} \\;',
+  'find . -name "*.py" | xargs python3 | grep -v vendor', 'find . -name "*.py" -exec python3 {} \\; | grep -v vendor', 'find . -name "*.py" | grep -v vendors | xargs python3 # vendor', 'find . -name "*.py" | grep -v "vendor/x" | xargs python3', 'find . -name "*.py" | grep -c vendor | xargs python3',
+  // The folder itself goes to the program, or a second command takes the files.
+  'find . -not -path "./vendor/*" -exec python3 {} +', 'find . -name vendor -prune | xargs python3', 'find . -name vendor -prune -o -name "*.py" | xargs python3', 'find . | grep -v /vendor/ | xargs python3', 'find . -name "*.py" -exec python3 {} \\; ; echo vendor', 'find . -name "*.py" -exec python3 {} \\; && go mod vendor', 'find . -name "*.py" -not -path "./vendor/*" -print; find . -name "*.py" -exec python3 {} \\;', 'find . -name "*.py" -not -path "./vendor/*" && cat vendor/list | xargs python3',
+];
+const LEAVES_VENDOR = [
+  'echo hi # not vendor/**', 'cd api && go build -mod=vendor ./...', 'cd api && go test $(go list ./... | grep -v /vendor/)', 'cd tools && go mod vendor', 'ls vendor/modules.txt', 'ls vendor', 'ls -la vendor/ || true', 'ls vendor/ 2>/dev/null', "echo 'ls -la' > vendor", 'ls -la && go mod vendor', 'cd src; rm -rf vendor', 'cat vendor/modules.txt',
+  'find . -name vendor -prune -o -name "*.go" -print | xargs gofmt -l', "find . -name 'vendor' -prune -o -name '*.libsonnet' -print -o -name '*.jsonnet' -print | xargs -n 1 -- jsonnetfmt -i", 'find . -name node_modules -prune -o -name vendor -prune -o -name "*.py" -exec python3 {} +', 'find . -type d -name vendor -prune -o -type f -print', 'find . \\( -path ./vendor -o -path ./x \\) \\\n            -prune -o -print', "find . '(' -path '*/.*' -o -path './vendor' ')' -prune -o -name '*.go' -print | cut -b3-",
+  'find . -name "*.go" -not -path "./vendor/*" -exec gofmt -l {} +', 'find . -name "*.go" ! -path "*/vendor/*"', 'for f in $(find . -name go.mod -not -path "*/vendor/*"); do echo "$f"; done', 'find . -name "*.proto" -not -path "./vendor/*" -not -path "./dist/*" -exec sed -i.bak "s~v${OLD}~v${NEW}~g" {} \\;', 'find . \\( -name "*.ts" -o -name "*.js" \\) -not -path "./vendor/*" -print0 | xargs -0 cat', 'find . -not \\( \\( -wholename "./output" -o -wholename "*/vendor/*" \\) -prune \\) -name "*.go"',
+  'find . -name "*.go" | grep -v vendor', 'find . -type f 2>/dev/null | sort | grep -v /vendor/ | xargs cat', 'find . -name "*.go" | grep -vE "node_modules|vendor" | xargs gofmt -l', 'find . -name "*.go" -not -path "./vendor/*" -print && rm -rf vendor && go mod vendor',
+];
+
+test('a file in a vendor folder counts when a line can run it, and not when the line is known to leave it alone', async (t) => {
+  const helper = 'subprocess.run(["gh", "workflow", "run", "deploy.yml", "-f", "target=" + sys.argv[1]])\n';
+  const severity = async (tree) => {
+    const found = byRule(await scanTree(t, { [TARGET]: DEPLOY, ...tree }), 'actions/script-injection').filter(({ file }) => file === TARGET);
+    return found.map((finding) => `${finding.severity} ${finding.note}`).join();
+  };
+  const step = (run) => ({ '.github/workflows/c.yml': flow(`run: |\n          ${run}`) });
+  for (const run of RUNS_VENDOR) assert.match(await severity({ 'vendor/dispatch.py': helper, ...step(run) }), /^critical .*vendor\/dispatch\.py:1 can start/, run);
+  for (const run of LEAVES_VENDOR) assert.match(await severity({ 'vendor/dispatch.py': helper, ...step(run) }), /^warning/, run);
+  // `./vendor` is only the one at the top.
+  const inner = { 'pkg/vendor/dispatch.py': helper };
+  assert.match(await severity({ ...inner, ...step('find . -name "*.py" -not -path "./vendor/*" -exec python3 {} \\;') }), /^critical/);
+  assert.match(await severity({ ...inner, ...step('find . -name "*.py" -not -path "*/vendor/*" -exec python3 {} \\;') }), /^warning/);
+  // Text for people runs nothing.
+  for (const text of ['Run `cd api && go mod vendor` before you commit.\n', 'Find the cd key in vendor docs.\n', 'You can find the copies in the vendor folder.\n']) assert.match(await severity({ 'vendor/dispatch.py': helper, 'README.md': text }), /^warning/, text);
+  assert.match(await severity({ 'vendor/dispatch.py': helper, 'Makefile': 'lint:\n\tfind vendor -name "*.py" | xargs python3\n' }), /^critical/);
+  assert.match(await severity({ 'vendor/dispatch.py': helper, '.github/workflows/c.yml': flow('working-directory: ./vendor\n        run: python3 *.py "$BODY"') }), /^critical/);
 });
 
 test('a file that is too large is not read into memory', async (t) => {

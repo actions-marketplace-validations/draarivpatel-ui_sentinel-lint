@@ -18,6 +18,8 @@
 import { isUtf8 } from 'node:buffer';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { getHeapStatistics } from 'node:v8';
+import { DEFAULT_CONFIG } from './config.mjs';
 import { matchesAnyGlob } from './globs.mjs';
 import { isDockerfile, securitySurface } from './surfaces.mjs';
 import { compareText as compareStrings } from './text.mjs';
@@ -64,10 +66,20 @@ const DOCKERFILE_ONLY_DIR = 'build';
 // Read early as well, or a file limit would report a policy that exists as missing.
 const POLICY_FILE = /^(?:\.github\/|docs\/)?security\.md$/i;
 const MAX_ENTRIES = 1_000_000;
+// The texts of all files stay in memory, so they have a limit too: 1 GB, and more
+// only when maxFiles is raised above its default. Trees, findings and the report
+// need the rest of the memory that Node.js has, so with little of it the limit is lower.
+const TEXT_BYTES_PER_FILE = 10_000;
+const TEXT_HEAP_SHARE = 0.4;
 const SAMPLE_BYTES = 8192;
 
 function stripBom(text) {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+/** What a text takes in memory: one sign outside Latin-1 makes every sign take two bytes. */
+function memorySize(text) {
+  return /[^\x00-\xff]/.test(text) ? text.length * 2 : text.length;
 }
 
 function decodeUtf16(buffer, bigEndian) {
@@ -96,7 +108,9 @@ function decodeText(buffer, isSurface) {
     if (nuls[0] > limit * 0.35 && nuls[1] < limit * 0.05) return decodeUtf16(buffer, true);
     if (!isSurface && (total > limit * 0.1 || !isUtf8(buffer))) return null;
   }
-  const text = stripBom(buffer.toString('utf8'));
+  // The mark is outside Latin-1, so it is cut off before it doubles the size of the text.
+  const marked = buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf;
+  const text = (marked ? buffer.subarray(3) : buffer).toString('utf8');
   // An actual replacement character is valid UTF-8. Only mark decoding loss.
   return text.includes('\ufffd') && !isUtf8(buffer) ? { text, nonUtf8: true } : { text };
 }
@@ -146,7 +160,8 @@ export async function reportFolder(target) {
  * @param {string} root Absolute or relative scan root, either a directory or one file.
  * @param {object} [options]
  * @param {number} [options.maxFileSize] Bytes, default 1048576.
- * @param {number} [options.maxFiles] Default 20000.
+ * @param {number} [options.maxFiles] Default 100000.
+ * @param {number} [options.maxText] Bytes that the texts take in memory, default 1 GB or 10 KB for each of maxFiles, and less when Node.js has little memory.
  * @param {number} [options.maxDepth] Default 32.
  * @param {string[]} [options.include] Whitelist globs, empty means everything.
  * @param {string[]} [options.exclude] Extra ignore globs.
@@ -166,7 +181,9 @@ export async function walkRepository(root, options = {}) {
   }
 
   const maxFileSize = options.maxFileSize ?? 1024 * 1024;
-  const maxFiles = options.maxFiles ?? 20000;
+  const maxFiles = options.maxFiles ?? DEFAULT_CONFIG.maxFiles;
+  const mostText = Math.max(maxFiles, DEFAULT_CONFIG.maxFiles) * TEXT_BYTES_PER_FILE;
+  const maxText = options.maxText ?? Math.min(mostText, Math.floor(getHeapStatistics().heap_size_limit * TEXT_HEAP_SHARE));
   const maxDepth = options.maxDepth ?? 32;
   const include = options.include ?? [];
   const exclude = options.exclude ?? [];
@@ -372,16 +389,31 @@ export async function walkRepository(root, options = {}) {
   }
 
   candidates.sort((left, right) => Number(right.first) - Number(left.first) || compareStrings(left.relative, right.relative));
-  let budget = maxFiles;
+  let textBytes = 0;
   for (let index = 0; index < candidates.length; index += 1) {
-    if (budget <= 0) {
-      stats.limitReached = true;
-      workflowsRead = false;
-      notRead('file-limit', `stopped after ${maxFiles} files; ${candidates.length - index} files were not read`);
-      break;
+    const { relative, absolute } = candidates[index];
+    let reason = null;
+    if (files.length >= maxFiles) {
+      reason = ['file-limit', `stopped after ${maxFiles} files`];
+    } else if (await load(relative, absolute)) {
+      const size = memorySize(files.at(-1).text);
+      if (textBytes + size > maxText) {
+        files.pop();
+        reason = ['text-limit', `stopped after ${Math.floor(textBytes / 1e6)} MB of text in ${files.length} files`];
+      }
+      textBytes += size;
+    } else {
+      leftOut(relative, absolute);
     }
-    if (await load(candidates[index].relative, candidates[index].absolute)) budget -= 1;
-    else leftOut(candidates[index].relative, candidates[index].absolute);
+    if (reason === null) continue;
+    stats.limitReached = true;
+    workflowsRead = false;
+    const more = maxText < mostText
+      ? `give Node.js more memory, as in NODE_OPTIONS=--max-old-space-size=${Math.ceil(mostText / TEXT_HEAP_SHARE / 2 ** 30) * 1024}`
+      : 'raise maxFiles';
+    const help = reason[0] === 'text-limit' ? `. Exclude folders that need no check, or ${more}` : '';
+    notRead(reason[0], `${reason[1]}; ${candidates.length - index} files were not read${help}`);
+    break;
   }
 
   if (links.length > 0) {

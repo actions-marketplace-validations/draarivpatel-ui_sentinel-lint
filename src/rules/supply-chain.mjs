@@ -5,6 +5,7 @@
  * directly at the offending value.
  */
 
+import path from 'node:path';
 import { defineRule } from '../rule-api.mjs';
 import {
   JsonDocumentError,
@@ -137,6 +138,35 @@ function classifyUnpinnedSource(spec) {
   return null;
 }
 
+// The addresses that npm surely gives to git. Behind any other https address is an
+// archive, whose "#..." is no commit, and "git@" with any other host is a folder. The
+// name of an owner has no dot, so "../lib" is none.
+const GIT_ADDRESSES = [
+  /^(?:git\+https|git\+ssh|ssh):\/\/[\w@.:-]+\/[^\s\\]+$/i,
+  /^(?:git@(?:github\.com|gitlab\.com|bitbucket\.org):|https:\/\/(?:github\.com|gitlab\.com|bitbucket\.org)\/)[\w-]+\/[\w.-]+$/i,
+  /^(?:(?:github|gitlab|bitbucket):)?[\w-]+\/[\w.-]+$/i,
+];
+
+/** True when a full commit names the code, so that a branch or tag that moves cannot change it. */
+function isPinnedToCommit(spec) {
+  // npm reads capital letters and "commit=..." as the name of a branch or tag.
+  const [, source] = /^([^#]*)#[0-9a-f]{40}$/.exec(spec) ?? [];
+  return source !== undefined && GIT_ADDRESSES.some((address) => address.test(source));
+}
+
+/**
+ * True for a package folder inside the scanned repository, whose code is reviewed
+ * like the rest. This scan has read its package.json, so it is no archive, no
+ * folder that is skipped or excluded, and no link to another folder. Other forms
+ * of the path are not resolved here.
+ */
+function isOwnFolder(spec, ctx) {
+  const folder = spec.replace(/^file:/i, '');
+  // The time to resolve a path grows faster than its length, and no real one is this long.
+  if (folder.length > 1024 || !/^(?!\/)[\w@.+ /-]+$/.test(folder)) return false;
+  return ctx.read(path.posix.join(path.posix.dirname(ctx.path), folder, 'package.json')) !== null;
+}
+
 export const gitUrlDependencyRule = defineRule({
   id: 'supply-chain/git-url-dependency',
   title: 'Package dependency uses an unpinned git, HTTP, file, or repository shorthand source',
@@ -164,6 +194,7 @@ export const gitUrlDependencyRule = defineRule({
         const spec = stringValue(entry.value);
         const sourceKind = classifyUnpinnedSource(spec);
         if (sourceKind === null) continue;
+        if (sourceKind === 'local file path' ? isOwnFolder(spec.trim(), ctx) : isPinnedToCommit(spec.trim())) continue;
         if (findings.length >= MAX_FINDINGS_PER_FILE) {
           reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
           return findings;

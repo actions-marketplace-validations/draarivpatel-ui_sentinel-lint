@@ -11,6 +11,11 @@ export function singleLine(text) {
   return String(text ?? '').replace(UNSAFE, ' ').replace(/##\[/g, '## [');
 }
 
+/** One harmless line that a "::command::" of a runner cannot start. */
+export function lineStart(text) {
+  return singleLine(text).replace(/^\s*:(?=:)/, ': ');
+}
+
 /** Same protection for a whole report. JSON reads the escape as "[" again. */
 export function escapeJsonLog(json) {
   return json.replace(/##\[/g, '##\\u005b');

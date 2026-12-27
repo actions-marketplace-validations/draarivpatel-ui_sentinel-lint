@@ -1,5 +1,5 @@
 /**
- * Type definitions for sentinel-lint 0.15.0.
+ * Type definitions for sentinel-lint 0.17.0.
  *
  * The package ships no JavaScript build step, so these declarations are the
  * contract for editor and TypeScript consumers. They are hand maintained and
@@ -272,6 +272,8 @@ export interface ScanOptions {
   rules?: readonly Rule[];
   /** The root is a checked real path. It is refused when a link leads elsewhere by now. */
   pinned?: boolean;
+  /** Most findings of the whole scan. The option --max-findings of the command line only caps what is printed. */
+  findingLimit?: number;
 }
 
 export interface FixedFinding {
@@ -458,6 +460,8 @@ export declare function walkRepository(
   options?: {
     maxFileSize?: number;
     maxFiles?: number;
+    /** Bytes that the texts of all files may take in memory. */
+    maxText?: number;
     maxDepth?: number;
     include?: string[];
     exclude?: string[];

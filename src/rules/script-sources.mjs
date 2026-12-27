@@ -316,7 +316,9 @@ function shellAssignments(text) {
 /** Variables that a POSIX script reads, or a word for what is not understood. */
 function readShell(given) {
   const text = simplified(withoutComments(given));
-  if (/\$\(|`|[<>]\(/.test(text) || RUNS_OUTPUT_RE.test(text) || !writesOnlyText(text)) return { other: 'the output of a command' };
+  if (/\$\(|`|[<>]\(/.test(text) || RUNS_OUTPUT_RE.test(text)) return { other: 'the output of a command' };
+  // A group such as `{ echo A=1; } >> "$GITHUB_ENV"` is one that is not read.
+  if (!writesOnlyText(text)) return { other: 'a value that is not followed' };
   if (OTHER_TEXT_RE.test(withoutMessages(text)) || namesFiles(text) || new RegExp(`\\$\\{?[!#]?${EXPRESSION}|\\$\\{!|\\$\\{(?![\\w#@*?!$-])`).test(text)) return { other: 'text that is not followed' };
   const reads = [];
   for (const match of text.matchAll(new RegExp(`\\$\\{?#?(${NAME})`, 'g'))) reads.push({ name: match[1], at: match.index });

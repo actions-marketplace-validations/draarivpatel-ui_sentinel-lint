@@ -26,7 +26,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   trustedArtifactOnlyScratchStages: Object.freeze([]),
   trustedActionsLockEnforcement: false,
   maxFileSize: 1024 * 1024,
-  maxFiles: 20000,
+  maxFiles: 100_000,
 });
 
 const KNOWN_KEYS = new Set([

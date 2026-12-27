@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { byRule, scanTree } from './helpers.mjs';
+import { symlink } from 'node:fs/promises';
+import path from 'node:path';
+import { scan } from '../src/engine.mjs';
+import { byRule, makeTree, scanTree } from './helpers.mjs';
 
 test('supply-chain/lifecycle-script flags curl piped to sh in postinstall', async (t) => {
   const pkg = JSON.stringify({
@@ -103,8 +106,8 @@ test('supply-chain/git-url-dependency flags git URLs, HTTP tarballs, file paths,
     '    "from-gist": "gist:11081aaa281"',
     '  },',
     '  "devDependencies": {',
-    '    "local-lib": "file:../local-lib",',
-    '    "relative-lib": "../relative-lib"',
+    '    "local-lib": "file:../../../local-lib",',
+    '    "relative-lib": "../../../relative-lib"',
     '  },',
     '  "optionalDependencies": {',
     '    "opt-shorthand": "example-org/opt-pkg#v1.2.3"',
@@ -159,6 +162,81 @@ test('supply-chain/git-url-dependency ignores semver ranges and workspace protoc
 
   const result = await scanTree(t, { 'package.json': `${pkg}\n` });
   assert.equal(byRule(result, 'supply-chain/git-url-dependency').length, 0);
+});
+
+test('supply-chain/git-url-dependency accepts a full commit and a package of the same repository, and nothing near them', async (t) => {
+  const commit = '0123456789abcdef0123456789abcdef01234567';
+  const own = Object.fromEntries(['packages/lib', 'apps/web/lib', 'packages/@scope/a b', 'apps/web/node_modules/x', '.git/x', 'dist/lib', 'vendor/lib', 'packages/left-out'].map((folder) => [`${folder}/package.json`, '{}\n']));
+  const reported = async (specs, manifest = 'apps/web/package.json') => {
+    const dependencies = Object.fromEntries(specs.map((spec, index) => [`d${index}`, spec]));
+    const root = await makeTree(t, { ...own, [manifest]: `${JSON.stringify({ dependencies }, null, 2)}\n` });
+    const canLink = await symlink(path.join(root, 'packages/lib'), path.join(root, 'linked')).then(() => true, () => false);
+    if (process.platform !== 'win32') assert.ok(canLink);
+    const result = await scan({ root, config: { exclude: ['packages/left-out/**'] } });
+    return byRule(result, 'supply-chain/git-url-dependency').filter(({ file }) => file === manifest).map((finding) => specs[finding.line - 3]);
+  };
+  assert.deepEqual(await reported([
+    `git+https://git.example.com/a/b.git#${commit}`,
+    `git+ssh://git@github.com/a/b.git#${commit}`,
+    `git@github.com:a/b.git#${commit}`,
+    `https://github.com/a/b.git#${commit}`,
+    `github:a/b#${commit}`,
+    `a/b#${commit}`,
+    'file:../../packages/lib',
+    'file:lib',
+    './lib',
+    'file:../../packages/@scope/a b/',
+  ]), []);
+  // npm reads each of these as a folder that ends in "#...", also outside the project.
+  const outside = [`../outside#${commit}`, `./..#${commit}`, `../..#${commit}`, `file:../outside#${commit}`, `./lib#${commit}`];
+  assert.deepEqual(await reported(outside), outside);
+  assert.deepEqual(await reported(outside, 'package.json'), outside);
+  const kept = [
+    'a/b#main',
+    'a/b#v1.2.3',
+    'a/b#semver:^1.0.0',
+    `a/b#${commit.slice(0, 7)}`,
+    `a/b#${commit}0`,
+    `a/b#${commit}#main`,
+    `a/b#heads/${commit}`,
+    // npm reads these as the name of a branch or tag.
+    `a/b#${commit.toUpperCase()}`,
+    `git+https://git.example.com/a/b.git#${commit.replace('a', 'A')}`,
+    `https://github.com/a/b.git#commit=${commit}`,
+    `github:../b#${commit}`,
+    // Only the three hosts are git for npm in this form, any other is a folder.
+    `git@host:../../../../outside#${commit}`,
+    `git@example.com:a/b.git#${commit}`,
+    `git@github.com:../b#${commit}`,
+    `https://github.com/../b#${commit}`,
+    'a/b',
+    // Without encryption somebody on the way can answer, and "#" behind an archive is no commit.
+    `git://github.com/a/b.git#${commit}`,
+    `git+http://github.com/a/b.git#${commit}`,
+    `http://github.com/a/b.git#${commit}`,
+    `https://example.com/a/b.tgz#${commit}`,
+    `https://github.com/a/b/archive/main.tar.gz#${commit}`,
+    // Not a folder of this repository, or not surely one.
+    'file:../../../lib',
+    'file:lib/../../../../lib',
+    'file:/opt/lib',
+    'file:///opt/lib',
+    'file:~/lib',
+    'file:%2e%2e/%2e%2e/%2e%2e/lib',
+    'file:..\\..\\..\\lib',
+    // Folders that this scan does not read.
+    'file:node_modules/x',
+    'file:../../.git/x',
+    '../../dist/lib',
+    '../../vendor/lib',
+    'file:../../packages/left-out',
+    'file:../../linked',
+    'file:../../packages/none',
+    // Nobody reviews what is in an archive.
+    'file:../../vendor/lib-1.0.0.tgz',
+    './lib.tar.gz',
+  ];
+  assert.deepEqual(await reported(kept), kept);
 });
 
 test('supply-chain/git-url-dependency handles malformed JSON without throwing', async (t) => {

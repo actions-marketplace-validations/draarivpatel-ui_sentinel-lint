@@ -146,7 +146,7 @@ test('a name such as PATH is known until an earlier step can change it', async (
   const job = (...before) => `on:\n  workflow_dispatch:\n    inputs:\n      flags: {type: string}\n  issue_comment:\npermissions: {}\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n${before.join('')}      - env:\n          FLAGS: \${{ inputs.flags }}\n        run: eval "./notify.sh $FLAGS $PATH $HOME"\n`;
   const run = (script) => `      - env:\n          BODY: \${{ github.event.comment.body }}\n        run: |\n          ${script.replace(/\n/g, '\n          ')}\n`;
   const last = async (...before) => byRule(await scanTree(t, { '.github/workflows/a.yml': job(...before) }), DATAFLOW).at(-1);
-  const unread = ['echo "PATH=$BODY" >> "$GITHUB_ENV"', 'echo "$BODY" >> $GITHUB_PATH', 'printf "HOME=%s" x >> "$GITHUB_ENV"', '{ echo "A=1"; ./x; } >> "$GITHUB_ENV"', 'python3 set.py "$GITHUB_ENV"', 'echo "A=${{ steps.a.outputs.b }}" >> "$GITHUB_ENV"', 'echo hi >> ${{ github.env }}', 'echo a >> "$GITHUB_ENV"; ./x >> "$GITHUB_ENV"'];
+  const unread = ['echo "PATH=$BODY" >> "$GITHUB_ENV"', 'echo "$BODY" >> $GITHUB_PATH', 'printf "HOME=%s" x >> "$GITHUB_ENV"', '{ echo "A=1"; ./x; } >> "$GITHUB_ENV"', 'python3 set.py "$GITHUB_ENV"', 'echo "A=${{ steps.a.outputs.b }}" >> "$GITHUB_ENV"', 'echo hi >> ${{ github.env }}', 'echo a >> "$GITHUB_ENV"; ./x >> "$GITHUB_ENV"', './x >> "$GITHUB_ENV"', '"./x" >> "$GITHUB_ENV"', './x --all \\\n  echo PATH >> "$GITHUB_ENV"', './x \\\n  "$HOME" >> $GITHUB_PATH'];
   for (const script of unread) {
     const found = await last(run(script), run('echo hi'));
     assert.equal(found.severity, 'error', script);
@@ -162,6 +162,11 @@ test('a PowerShell script that runs no command gets a true note', async (t) => {
     const [[found]] = await findings(t, [{ script, shell: 'pwsh' }], { where: 'none' });
     assert.equal(found.note, 'Not known who writes all of this script: it uses a value that is not followed.', script);
   }
+});
+
+test('a group that writes to GITHUB_ENV gets a true note', async (t) => {
+  const [[found]] = await findings(t, [{ script: '{ echo "K=1"; } >> "$GITHUB_ENV"\neval "$A"' }], { where: 'none' });
+  assert.equal(found.note, 'Not known who writes all of this script: it uses a value that is not followed.');
 });
 
 test('scripts that use only known text are warnings', async (t) => {

@@ -58,9 +58,9 @@ export function scanCommand(spec, flags) {
   return commandLine('scan', spec, flags);
 }
 
-/** The command that pins the actions in the files of the same scan. */
-function pinCommand({ target, changed, include, exclude, config, baseline }) {
-  return commandLine('pin', { target, changed, include, exclude, config, baseline }, ['--write']);
+/** The command that pins the actions in the files of the same scan. Without --write it only shows the change. */
+export function pinCommand({ target, changed, include, exclude, config, baseline }, flags) {
+  return commandLine('pin', { target, changed, include, exclude, config, baseline }, flags);
 }
 
 function commandLine(command, spec, flags) {
@@ -99,7 +99,7 @@ function fixCommands(repairable, { recheck = {}, fixable = 0 }) {
   const pinnable = repairable.filter((finding) => finding.ruleId === 'actions/unpinned-action' && / uses ref "/.test(finding.message)).length;
   if (pinnable > 0) {
     lines.push(`# pins actions to commits (${pinnable} ${plural(pinnable, 'finding')}), asks the GitHub API. Run it once, it names what it leaves and why`);
-    lines.push(pinCommand(recheck));
+    lines.push(pinCommand(recheck, ['--write']));
   }
   if (fixable > 0) {
     lines.push(`# repairs script injection (${fixable} ${plural(fixable, 'finding')}), then reports what is left`);

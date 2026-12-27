@@ -8,7 +8,7 @@
 
 import { defineRule } from '../rule-api.mjs';
 import { reportFindingLimit } from './helpers.mjs';
-import { YAML_FALSE_WORDS, YAML_TRUE_WORDS, readYamlFile } from './yaml-file.mjs';
+import { YAML_FALSE_WORDS, YAML_TRUE_WORDS, keptTree, readYamlFile } from './yaml-file.mjs';
 import { lowerWord, readYaml, resolveNode, scalarNode, scalarOffset, visitEntries } from './yaml-reader.mjs';
 
 const DOCS = 'docs/rules.md#';
@@ -243,7 +243,7 @@ function settingReader(names) {
   return reader;
 }
 
-const manifests = new WeakMap();
+const syntaxReported = new WeakSet();
 
 /**
  * The YAML trees of a manifest. Comments can hold braces too, so a file that is
@@ -251,19 +251,16 @@ const manifests = new WeakMap();
  */
 function readManifest(ctx) {
   const manifest = readYamlFile(ctx);
-  let readings = manifests.get(ctx.file);
-  if (readings === undefined) {
-    const helm = ctx.text.includes('{{');
-    readings = manifest.errors.length === 0 || !helm ? [manifest] : [];
-    if (helm) {
-      const masked = readYaml(maskHelmActions(ctx.text));
-      readings.push(masked);
-      if (masked.errors.length > 0) {
-        const [error] = masked.errors;
-        ctx.diagnostic?.('yaml-syntax', `${ctx.path}: not valid YAML after Helm actions were masked at line ${error.line}, column ${error.column}: ${error.message}; the rest was still read`);
-      }
+  const readings = [manifest];
+  if (ctx.text.includes('{{')) {
+    const masked = keptTree(ctx, 'masked', () => readYaml(maskHelmActions(ctx.text)));
+    if (manifest.errors.length > 0) readings.pop();
+    readings.push(masked);
+    if (masked.errors.length > 0 && !syntaxReported.has(ctx.file)) {
+      syntaxReported.add(ctx.file);
+      const [error] = masked.errors;
+      ctx.diagnostic?.('yaml-syntax', `${ctx.path}: not valid YAML after Helm actions were masked at line ${error.line}, column ${error.column}: ${error.message}; the rest was still read`);
     }
-    manifests.set(ctx.file, readings);
   }
   if (readings.some((yaml) => yaml.truncated)) {
     ctx.diagnostic?.('yaml-work-limit', `${ctx.path}: YAML reader limit reached; later content was not analyzed`);

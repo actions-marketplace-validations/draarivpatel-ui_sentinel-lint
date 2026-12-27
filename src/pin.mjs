@@ -12,6 +12,7 @@ import { COPY_LEFT, copyKey, heldCopies, knownLeftNotice, withCopies } from './b
 import { DEFAULT_CONFIG } from './config.mjs';
 import { scan } from './engine.mjs';
 import { applyEdits, byPosition, passesCheck, REASONS } from './fix.mjs';
+import { NEEDS_TAG } from './rules/actions.mjs';
 import { BUILTIN_RULES } from './rules/index.mjs';
 import { readWorkflow } from './rules/workflow-steps.mjs';
 import { lowerText, scalarNode, scalarOffset, visitEntries } from './rules/yaml-reader.mjs';
@@ -25,8 +26,6 @@ const OWNER = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 const REPOSITORY = /^(?!\.+$)[A-Za-z0-9._-]+$/;
 // No part starts with a dot and there is no "..", so a ref cannot change the address of a request.
 const REF = /^(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9_+@-][A-Za-z0-9._+@-]*(?:\/[A-Za-z0-9_+@-][A-Za-z0-9._+@-]*)*$/;
-// Its workflows look at the tag that they are called with, and fail without one.
-const NEEDS_TAG = /^slsa-framework\/slsa-github-generator\//i;
 
 const LEFT = Object.freeze({
   'no-ref': 'it names no tag, so there is nothing to look up',
@@ -196,12 +195,12 @@ export async function planPins(result, lookup, { branches = false, maxFileSize =
   const files = [];
   const skipped = [];
   for (const { source, items } of sources) {
-    skipped.push(...items.filter(({ code }) => code !== undefined).map(({ place, code, reason }) => ({ ...place, code, reason })));
+    for (const { place, code, reason } of items) if (code !== undefined) skipped.push({ ...place, code, reason });
     const found = items.filter((item) => item.found !== undefined);
     if (found.length === 0) continue;
     const { file, left = [] } = planFile(source, found, maxFileSize);
     if (file !== undefined) files.push(file);
-    skipped.push(...left);
+    for (const place of left) skipped.push(place);
   }
   return { files, fixed: files.flatMap((file) => file.fixed).sort(byPosition), skipped: skipped.sort(byPosition) };
 }

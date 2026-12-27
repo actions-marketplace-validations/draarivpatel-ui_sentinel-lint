@@ -8,7 +8,8 @@
 
 import { plural, singleLine } from '../text.mjs';
 import { VERSION } from '../version.mjs';
-import { nextStep, openFindings, overviewLines } from './overview.mjs';
+import { foldFile, groupedLines } from './groups.mjs';
+import { isUrgent, nextStep, openFindings, overviewLines } from './overview.mjs';
 
 const ANSI = Object.freeze({
   reset: '\u001b[0m',
@@ -51,8 +52,11 @@ function rowsOf(lines, width) {
   return lines.reduce((sum, line) => sum + Math.max(1, Math.ceil(line.replace(ANSI_CODE, '').length / width)), 0);
 }
 
+// Below the severity of a finding.
+const DETAIL = ' '.repeat(12);
+
 /** Lines of one finding below the name of its file. */
-function findingLines(finding, color) {
+function findingLines(finding, color, { others = [], hasFix = true } = {}) {
   const position = `${finding.line}:${finding.column}`.padEnd(9);
   const severity = finding.severity.toUpperCase().padEnd(8);
   const head = [
@@ -61,10 +65,37 @@ function findingLines(finding, color) {
     paint(color, ANSI.dim, finding.ruleId),
   ].join(' ');
   const known = finding.baselineState === 'unchanged' ? `${paint(color, ANSI.gray, '[known]')} ` : '';
-  const lines = [`  ${head}  ${known}${clean(finding.message)}`];
-  if (finding.note !== undefined) lines.push(`  ${' '.repeat(9)} ${paint(color, ANSI.gray, `note: ${clean(finding.note)}`)}`);
-  if (finding.fix !== null) lines.push(`  ${' '.repeat(9)} ${paint(color, ANSI.gray, `fix: ${clean(finding.fix)}`)}`);
+  const lines = [`  ${head}  ${known}${clean(finding.message)}`, ...others];
+  if (finding.note !== undefined) lines.push(`${DETAIL}${paint(color, ANSI.gray, `note: ${clean(finding.note)}`)}`);
+  if (hasFix && finding.fix !== null) lines.push(`${DETAIL}${paint(color, ANSI.gray, `fix: ${clean(finding.fix)}`)}`);
   return lines;
+}
+
+/** The findings of each file. They are sorted, so those of one file stand together. */
+function byFile(findings) {
+  const files = [];
+  for (const finding of findings) {
+    if (files.length > 0 && files.at(-1)[0].file === finding.file) files.at(-1).push(finding);
+    else files.push([finding]);
+  }
+  return files;
+}
+
+const hasCritical = (findings) => Number(findings.some((finding) => finding.severity === 'critical'));
+
+/** True when these findings fill more than one screen. */
+function isLongList(findings, screen = {}) {
+  const limit = screen.rows > 0 ? Math.max(screen.rows, SMALLEST_SCREEN) : PAGE_ROWS;
+  const width = screen.columns > 0 ? screen.columns : Infinity;
+  let rows = 0;
+  let file;
+  for (const finding of findings) {
+    if (finding.file !== file) rows += file === undefined ? 1 : 2;
+    file = finding.file;
+    rows += rowsOf(findingLines(finding, false), width);
+    if (rows > limit) return true;
+  }
+  return false;
 }
 
 /**
@@ -73,18 +104,8 @@ function findingLines(finding, color) {
  * @param {object} result
  * @param {{rows?: number, columns?: number}} [screen] Unknown for a file or a log.
  */
-export function needsOverview(result, screen = {}) {
-  const limit = screen.rows > 0 ? Math.max(screen.rows, SMALLEST_SCREEN) : PAGE_ROWS;
-  const width = screen.columns > 0 ? screen.columns : Infinity;
-  let rows = 0;
-  let file;
-  for (const finding of openFindings(result)) {
-    if (finding.file !== file) rows += file === undefined ? 1 : 2;
-    file = finding.file;
-    rows += rowsOf(findingLines(finding, false), width);
-    if (rows > limit) return true;
-  }
-  return false;
+export function needsOverview(result, screen) {
+  return isLongList(openFindings(result), screen);
 }
 
 /** A path at the start of a line must not read as a "::command::" of a runner. */
@@ -151,17 +172,43 @@ export function formatTerminal(result, options = {}) {
     ].slice(0, maxFindings === Infinity ? undefined : maxFindings),
   );
   const visible = quiet ? [] : result.findings.filter((finding) => chosen.has(finding));
-  let currentFile = null;
-  let printed = 0;
+  const printed = visible.length;
 
-  for (const finding of visible) {
-    if (finding.file !== currentFile) {
-      if (currentFile !== null) out.push('');
-      currentFile = finding.file;
-      out.push(paint(color, ANSI.bold, cleanPath(currentFile ?? '(repository)')));
+  const { rows, columns } = options.screen ?? {};
+  const style = {
+    title: (text) => paint(color, ANSI.bold, text),
+    dim: (text) => paint(color, ANSI.gray, text),
+    severity: (severity, text) => paint(color, SEVERITY_COLOR[severity] ?? ANSI.yellow, text),
+  };
+  // In a long report the critical and error findings stand first, the files with a
+  // critical one before the others and equal findings of a file as one entry. The
+  // rest is one part for each rule.
+  const isLong = isLongList(visible, options.screen);
+  const width = columns > 0 ? columns : Infinity;
+  const alone = isLong ? visible.filter(isUrgent) : visible;
+  const grouped = isLong ? visible.filter((finding) => !isUrgent(finding)) : [];
+  const explained = new Set();
+
+  const files = byFile(alone);
+  // The sort is stable, so the files keep their order otherwise.
+  if (isLong) files.sort((left, right) => hasCritical(right) - hasCritical(left));
+
+  for (const findings of files) {
+    if (out.at(-1) !== '') out.push('');
+    out.push(paint(color, ANSI.bold, cleanPath(findings[0].file ?? '(repository)')));
+    const entries = isLong ? foldFile(findings, { indent: DETAIL, width }) : findings.map((finding) => ({ finding, others: [] }));
+    for (const { finding, others } of entries) {
+      // Most findings of a rule have the same fix, so a long report says each one once.
+      const step = JSON.stringify([finding.ruleId, finding.fix]);
+      const hasFix = !explained.has(step);
+      if (isLong) explained.add(step);
+      // One at a time: a call with 100,000 values and more can fail.
+      for (const line of findingLines(finding, color, { others, hasFix })) out.push(line);
     }
-    out.push(...findingLines(finding, color));
-    printed += 1;
+  }
+  if (grouped.length > 0) {
+    if (alone.length > 0) out.push('');
+    for (const line of groupedLines(grouped, { style, width, repository: options.repository })) out.push(line);
   }
 
   if (!quiet && result.findings.length > printed) {
@@ -253,16 +300,10 @@ export function formatTerminal(result, options = {}) {
 
   // A terminal stops at the end of a long report, so the overview stands there.
   if (!quiet && needsOverview(result, options.screen)) {
-    const { rows, columns } = options.screen ?? {};
-    const width = columns > 0 ? columns : Infinity;
     // One row stays free for the prompt, and one line is between the parts.
     const room = rows > 0 ? Math.max(rows, SMALLEST_SCREEN) - rowsOf(out.slice(end), width) - 2 : Infinity;
     const lines = overviewLines(openFindings(result), {
-      style: {
-        title: (text) => paint(color, ANSI.bold, text),
-        dim: (text) => paint(color, ANSI.gray, text),
-        severity: (severity, text) => paint(color, SEVERITY_COLOR[severity] ?? ANSI.yellow, text),
-      },
+      style,
       fits: (drawn) => rowsOf(drawn, width) <= room,
       width,
       next: options.next === undefined ? nextStep(result) : options.next,

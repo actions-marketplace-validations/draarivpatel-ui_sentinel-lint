@@ -90,8 +90,9 @@ export function positionAt(text, offset) {
   if (text !== indexedText) {
     lineStarts = [0];
     for (let index = text.indexOf('\n'); index !== -1; index = text.indexOf('\n', index + 1)) lineStarts.push(index + 1);
-    indexedText = text;
   }
+  // Also when another file has the same text, or every call compares all of it again.
+  indexedText = text;
   const target = Math.min(Math.max(offset, 0), text.length);
   let low = 0;
   let high = lineStarts.length - 1;

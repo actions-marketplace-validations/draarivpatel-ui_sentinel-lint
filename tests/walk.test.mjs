@@ -155,6 +155,29 @@ test('the file limit stops the walk and reports it', async (t) => {
   assert.ok(walked.diagnostics.some((entry) => entry.code === 'file-limit'));
 });
 
+test('the limit for the text of all files stops the walk, reports it and reads security files first', async (t) => {
+  const root = await makeTree(t, { 'a.txt': 'a'.repeat(60), 'b.txt': 'b'.repeat(60), 'c.txt': `${'c'.repeat(59)}\u2192`, 'z/Dockerfile': 'FROM a\n' });
+  const read = async (options) => {
+    const walked = await walkRepository(root, options);
+    return [walked.files.map((file) => file.path).join(' '), walked.stats.limitReached, walked.workflowsRead, walked.diagnostics];
+  };
+  const stopped = (files, missing) => [{
+    code: 'text-limit',
+    message: `stopped after 0 MB of text in ${files} files; ${missing} files were not read. Exclude folders that need no check, or give Node.js more memory, as in NODE_OPTIONS=--max-old-space-size=3072`,
+    incomplete: true,
+  }];
+  // The arrow makes each of the 60 signs in c.txt take two bytes.
+  assert.deepEqual(await read({ maxText: 247 }), ['a.txt b.txt c.txt z/Dockerfile', false, true, []]);
+  assert.deepEqual(await read({ maxText: 246 }), ['a.txt b.txt z/Dockerfile', true, false, stopped(3, 1)]);
+  assert.deepEqual(await read({ maxText: 66 }), ['z/Dockerfile', true, false, stopped(1, 3)]);
+});
+
+test('a byte order mark does not make a text take two bytes for each sign', async (t) => {
+  const root = await makeTree(t, { 'a.txt': '\ufeffplain\n', 'b.txt': Buffer.from('\ufeffplain\n', 'utf16le') });
+  const walked = await walkRepository(root, { maxText: 12 });
+  assert.deepEqual(walked.files.map((file) => file.text), ['plain\n', 'plain\n']);
+});
+
 test('a missing root throws a clear error', async () => {
   await assert.rejects(() => walkRepository('/definitely/not/a/real/path'), /not a directory|ENOENT/);
 });

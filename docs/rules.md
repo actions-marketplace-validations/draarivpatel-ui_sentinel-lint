@@ -277,10 +277,22 @@ it, but emptying the file there does not end the finding. Fixed text in the file
 also from a here-document with a quoted delimiter, is judged where the file is
 run, like `bash -c '...'`: an unquoted `$NAME` in it is reported when `NAME` holds
 untrusted text and is exported, as every `env` name is. A file that `.` or
-`source` reads also sees names that are not exported.
+`source` reads also sees names that are not exported. The text of a `printf` with
+a fixed format of `%s` and `%b` counts as well.
+
+A file that gets the text of such a file is followed too, as with `cp`, `mv`, `cat`,
+`sed`, `head` or `grep`. After `cp f.sh dir/` the copy is `dir/f.sh`, also with
+`cp -t dir f.sh` or `--target-directory=dir`. `cp -r`, `mv` and `rsync -a` bring the files
+of a folder along, and a `*` in the name of a file that one of them copies stands for
+every file that the script wrote there. Behind 500 such files the rest of the script is
+read without following more copies. A value that `sed` puts into a script counts as
+well, as in `sed -i "s|VERSION|$NAME|" deploy.sh; ./deploy.sh`. Programs that only
+start another one do not hide it: `timeout`, `nohup`, `setsid`, `stdbuf`, `xargs` and
+`find -exec`. The files that `xargs` or `find` put in place of `{}` are not known.
 
 The finding ends when the file is surely emptied before it runs, as in
-`: > file`, or gets only fixed text. It stays when the redirection might be
+`: > file` or `: > "$file"`, or gets only fixed text, also from
+`cp safe.sh file`, `mv` or `cat safe.sh > file` when this script wrote `safe.sh`. It stays when the redirection might be
 skipped, when it appends, when noclobber can block `>` (also from `shell: bash -C {0}`
 or SHELLOPTS in env), after a `umask` that takes away the write permission, and
 when an earlier command can still write in the background. It comes back when a
@@ -322,9 +334,12 @@ Copies are followed through assignments, strings, `+`, `-f`, `-replace`,
 `-split`, `-join`, methods such as `.Trim()`, pipelines, script blocks, loops
 and functions of the same script. Each parameter gets its own argument, by name, alias
 or position. An option that a simple function does not know goes to `$args` with
-the argument behind it. When it is not clear which parameter gets what, as with
-`@splat` arguments, every parameter gets all of them. A function that is defined
-more than once can run with any of its definitions. The arguments of `Start-Job`
+the argument behind it. A parameter with `ValueFromRemainingArguments` gets what is
+left over. `Func @table` gives the values of `$table = @{ Name = $env:NAME }` to the
+parameters with these names, unless other code uses the table before. When it is not
+clear which parameter gets what, as with a list behind `@`, every parameter gets all of
+them. A function that is defined more than once can run with any of its definitions.
+The arguments of `Start-Job`
 and `Invoke-Command` go to their script block, also as `-ArgumentList:$env:NAME`. An `[int]`, `[switch]` or `[scriptblock]` parameter carries no text.
 `Write-Output $env:NAME` and
 `git checkout $env:NAME` are accepted, because PowerShell does not split a value
@@ -351,8 +366,18 @@ bracket that never closes, or nesting that is too deep, gives a diagnostic.
 including settings inherited from job or workflow defaults. Percent expansion
 puts the value in the line before cmd reads its syntax. The rule reports
 `%NAME%` inside double quotes, in blocks, in tests, and in assignments, also
-with substring or replacement modifiers. A plain `%%NAME%%` is quiet, while
-`call cmd /c echo %%NAME%%` is read again. Labels and remarks are skipped.
+with substring or replacement modifiers. `"%NAME:"=%"` is accepted for `echo`,
+`set`, `if`, `curl` and common `git` and `gh` commands, because no quote is left that
+could end the quoted text, and so is `"%COPY%"` after `set "COPY=%NAME:"=%"`. In a
+pipe, in `cmd /c`, in a block `( )` and after `setlocal EnableDelayedExpansion` that does
+not help (in a block a line break in the value ends the line), and
+neither does it when the text goes to a file, which another shell can run. Only
+`GITHUB_OUTPUT`, `GITHUB_ENV` and `GITHUB_STEP_SUMMARY` are known as files with data. A
+plain `%%NAME%%` is quiet, and so is `call echo %%NAME%%` with the same exception for
+files, because a real cmd.exe runs nothing there, while `call echo.%%NAME%%`, which starts
+a program for a path such as `\..\tool.cmd`, `call cmd /c echo %%NAME%%`
+and a block in a pipe, as in `(echo %%NAME%%) | tool`, are read again. Labels and
+remarks are skipped. A caret at the end of a remark does not join the next line.
 
 After `setlocal EnableDelayedExpansion`, `echo !NAME!` keeps the value as
 data. The rule reports delayed values handed to inline code such as `cmd /c`,
@@ -1634,8 +1659,11 @@ comparison is not one. Assignments to `innerHTML` or `outerHTML` are ignored whe
 the entire value is fixed: a single string literal, a template literal without
 interpolation, fixed strings joined with `+`, or `null`, with brackets around
 the value or a joined piece allowed. One variable among the joined pieces and
-interpolated templates are still reported. Use `textContent`, an escaping
-template engine or a maintained sanitizer.
+interpolated templates are still reported. `props.dangerouslySetInnerHTML` and its
+`__html` are ignored in a comparison with `==`, `!=`, `===` or `!==`, also behind
+`typeof`, and as the whole condition in `if (props.dangerouslySetInnerHTML)`. Every
+other use is reported. Use `textContent`, an escaping template engine or a
+maintained sanitizer.
 
 ## repo/child-process-injection
 
@@ -2040,6 +2068,19 @@ Flags entries in `dependencies`, `devDependencies`, `optionalDependencies` and
 repository shorthand such as `owner/repo`, `github:owner/repo` or `gist:<id>`
 instead of a registry semver version.
 
+Two forms are accepted, because a tag or branch that moves cannot change them:
+
+- a git address that ends in a full 40 character commit: `owner/repo#<commit>`,
+  also with `github:`, `gitlab:` or `bitbucket:` before it or as an `https://` or
+  `git@` address of one of the three, `git+https://`, `git+ssh://` and `ssh://`.
+  A tag, a branch, a `semver:` range and a short commit are reported, also a commit
+  in capital letters or behind `commit=`, which npm reads as the name of a branch,
+  and so is every address without encryption
+- a folder inside the scanned folder whose `package.json` this scan has read, as in
+  `file:../lib`. A path that leaves the scanned folder, a folder that is not
+  scanned, such as `node_modules`, `vendor`, `dist` or an excluded one, a path
+  through a link, an absolute path and an archive such as `lib.tgz` are reported
+
 ```json
 {
   "dependencies": {
@@ -2048,6 +2089,8 @@ instead of a registry semver version.
     "bad-gist": "gist:11081aaa281",
     "bad-http": "http://example.com/pkg.tgz",
     "bad-shorthand": "example/pkg",
+    "good-commit": "github:example/pkg#0123456789abcdef0123456789abcdef01234567",
+    "good-folder": "file:./packages/lib",
     "good-semver": "^1.4.2",
     "good-workspace": "workspace:*"
   }
@@ -2284,6 +2327,40 @@ A new cluster without the setting is not encrypted either, because the default o
 the AWS provider is `false`. This rule does not report that, so write the setting
 down there.
 
+## terraform/neptune-unencrypted-cluster
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags `aws_neptune_cluster` resources that explicitly set
+`storage_encrypted = false`. The cluster data and snapshots are then stored
+without encryption at rest, which can expose sensitive graph data if the
+underlying storage is accessed without authorization.
+
+```hcl
+# finding
+resource "aws_neptune_cluster" "example" {
+  storage_encrypted = false
+}
+
+# safe
+resource "aws_neptune_cluster" "example" {
+  storage_encrypted = true
+}
+```
+
+Set `storage_encrypted = true` when creating the cluster. An existing
+unencrypted cluster cannot be encrypted in place; create an encrypted
+replacement and migrate its data. When the setting changes on an existing
+cluster, Terraform plans to delete the cluster and create a new one, so read the
+plan before you apply it. The string `"false"` counts too, because Terraform
+reads it as `false`. Comments, strings and heredoc text are skipped. Only direct
+attributes of `aws_neptune_cluster` resources are checked, and variables are not
+resolved. Findings are capped at 100 per file.
+
+A new cluster without the setting is not encrypted either, because the default of
+the AWS provider is `false`. This rule does not report that, so write the setting
+down there.
+
 ## terraform/rds-publicly-accessible
 
 Severity: `error` | CWE: CWE-284 | Applies to: `**/*.tf`
@@ -2367,6 +2444,36 @@ per file.
 
 A cluster without the setting is not reported. The default of the AWS provider is
 `true` since version 6, so with an older version write the setting down.
+
+## terraform/rds-global-cluster-unencrypted
+
+Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
+
+Flags `aws_rds_global_cluster` resources that explicitly set
+`storage_encrypted = false` (or `"false"`). An RDS global cluster with
+storage encryption explicitly disabled stores cluster data without
+encryption at rest.
+
+```hcl
+# finding
+resource "aws_rds_global_cluster" "global" {
+  storage_encrypted = false
+}
+
+# ok
+resource "aws_rds_global_cluster" "global" {
+  storage_encrypted = true
+}
+```
+
+Comments, strings and heredoc text are skipped. Only direct
+attributes of the resource are checked, and variables are not resolved.
+Findings are capped at 100 per file.
+
+A new global cluster without the setting is not encrypted either, because the
+default is `false`. This rule does not report that, so write the setting down
+there. A global cluster made from an existing one with `source_db_cluster_identifier`
+takes over the encryption of that source cluster, so encrypt the source instead.
 
 ## terraform/kms-key-rotation-disabled
 

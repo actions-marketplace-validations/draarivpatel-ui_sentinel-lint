@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { promises } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { chmod, link as hardLink, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildStepSummary, runGitHubAction } from '../bin/github-action.mjs';
@@ -67,6 +67,21 @@ test('workflows are read before other files when the file limit is small', async
   assert.ok(result.findings.some((finding) => finding.ruleId === 'actions/script-injection'));
   assert.equal(result.complete, false);
   assert.match(result.incomplete[0].message, /stopped after 1 files; 2 files were not read/);
+});
+
+test('rules get the lines of a file on demand', async (t) => {
+  const seen = [];
+  const rule = defineRule({
+    id: 'team/lines', title: 't', category: 'repo', severity: 'warning', rationale: 'r', fix: 'f', appliesTo: ['*.txt'],
+    check(ctx) {
+      const { lines, lineCount } = ctx;
+      seen.push([ctx.path, lines, lineCount, { ...ctx }.lines === lines]);
+      return [{ line: lineCount, message: 'here' }];
+    },
+  });
+  const result = await scanTree(t, { 'a.txt': 'a\nb' }, { rules: [rule] });
+  assert.deepEqual(seen, [['a.txt', ['a', 'b'], 2, true]]);
+  assert.deepEqual(result.findings.map(({ line }) => line), [2]);
 });
 
 test('CLI exits 4 for an incomplete scan, and findings still win', async (t) => {
@@ -389,4 +404,30 @@ test('SARIF retains incomplete reasons when warnings fill the diagnostic limit',
   assert.equal(invocation.executionSuccessful, false);
   const errors = invocation.toolExecutionNotifications.filter((entry) => entry.level === 'error');
   assert.deepEqual(errors.map((entry) => entry.message.text), [reason.message]);
+});
+
+/** The JSON report of a scan with that many copies of one file and little memory. Links need no disk space. */
+async function scanCopies(t, { first, name, text, copies, megabytes }) {
+  const root = await makeTree(t, { ...POLICY, [first]: text });
+  for (let index = 1; index < copies; index += 1) await hardLink(path.join(root, first), path.join(root, name(index)));
+  const bin = fileURLToPath(new URL('../bin/sentinel-lint.mjs', import.meta.url));
+  const { status, stdout, stderr } = spawnSync(process.execPath, [`--max-old-space-size=${megabytes}`, bin, root, '--format', 'json'], { encoding: 'utf8' });
+  assert.ok(stdout.startsWith('{'), `no report: ${stderr.slice(0, 500)}`);
+  return { status, incomplete: JSON.parse(stdout).incomplete };
+}
+
+test('a scan with more text than the memory of Node.js holds ends with a report', async (t) => {
+  // One arrow makes the whole text take two bytes for each sign.
+  const text = `\u2192\n${'plain words\n'.repeat(75_000)}`;
+  const { status, incomplete } = await scanCopies(t, { first: 'f0.txt', name: (index) => `f${index}.txt`, text, copies: 140, megabytes: 200 });
+  assert.equal(status, EXIT_CODES.incomplete);
+  assert.deepEqual(incomplete.map((entry) => entry.code), ['text-limit']);
+  assert.match(incomplete[0].message, /Exclude folders .* NODE_OPTIONS=--max-old-space-size=\d+$/);
+});
+
+test('the trees of many manifests do not fill the memory', async (t) => {
+  const text = '- a: 1\n  b: [1,2,3]\n'.repeat(1000);
+  const { status, incomplete } = await scanCopies(t, { first: 'k8s/f0.yaml', name: (index) => `k8s/f${index}.yaml`, text, copies: 45, megabytes: 64 });
+  assert.deepEqual(incomplete, []);
+  assert.equal(status, EXIT_CODES.ok);
 });

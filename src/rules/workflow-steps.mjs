@@ -253,7 +253,9 @@ function readDeclaredInputTypes(triggerNode) {
 
 const RUNNER_FILE_RE = /GITHUB_(?:ENV|PATH)\b|\bgithub\.(?:env|path)\b|::(?:set-env|add-path)\b|\b(?:exportVariable|addPath)\b/;
 // One line that prints fixed text to such a file, as in `echo "$HOME/.local/bin" >> "$GITHUB_PATH"`.
-const FIXED_LINE_RE = /^\s*(?:echo\s+)?(?:"(?:[^"$`%\\;|&]|\$(?:HOME|GITHUB_WORKSPACE|RUNNER_TEMP)\b)*"|(?:[\w=./:-]|\$(?:HOME|GITHUB_WORKSPACE|RUNNER_TEMP)\b)+)\s*>>\s*(?:"\$GITHUB_(?:ENV|PATH)"|\$(?:env:)?GITHUB_(?:ENV|PATH))\s*$/;
+const FIXED_LINE_RE = /^\s*echo\s+(?:"(?:[^"$`%\\;|&]|\$(?:HOME|GITHUB_WORKSPACE|RUNNER_TEMP)\b)*"|(?:[\w=./:-]|\$(?:HOME|GITHUB_WORKSPACE|RUNNER_TEMP)\b)+)\s*>>\s*(?:"\$GITHUB_(?:ENV|PATH)"|\$(?:env:)?GITHUB_(?:ENV|PATH))\s*$/;
+// PowerShell needs no echo. In another shell the text in front of `>>` is a program.
+const FIXED_TEXT_RE = /^\s*"[^"$`%\\;|&]*"\s*>>\s*\$env:GITHUB_(?:ENV|PATH)\s*$/;
 const rewriting = new WeakMap();
 
 /** True when a step writes more than fixed text to the files that set variables and PATH for later steps. */
@@ -261,7 +263,7 @@ function rewritesRunnerNames(step) {
   const texts = step.with.filter(({ name }) => name.toLowerCase() === 'script').map(({ value }) => value);
   if (texts.some((text) => RUNNER_FILE_RE.test(text))) return true;
   return step.runNodes.some((node) => {
-    if (!rewriting.has(node)) rewriting.set(node, RUNNER_FILE_RE.test(node.value) && node.value.split('\n').some((line) => RUNNER_FILE_RE.test(line) && !FIXED_LINE_RE.test(line)));
+    if (!rewriting.has(node)) rewriting.set(node, RUNNER_FILE_RE.test(node.value) && node.value.replace(/[\\`^]\r?\n/g, ' ').split('\n').some((line) => RUNNER_FILE_RE.test(line) && !FIXED_LINE_RE.test(line) && !FIXED_TEXT_RE.test(line)));
     return rewriting.get(node);
   });
 }

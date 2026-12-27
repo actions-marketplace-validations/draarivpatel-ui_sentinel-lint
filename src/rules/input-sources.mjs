@@ -42,13 +42,18 @@ function shorten(text) {
   return line.length > MAX_SNIPPET ? `${line.slice(0, MAX_SNIPPET)}...` : line;
 }
 
+const MAX_USES = 1024;
+
 const plainPath = (file) => file.replace(/[^\w./-]+/g, '_');
 
 /**
  * Scanned files that `uses:` can mean. `./x`, `./checkout/x` and
  * `owner/repo/x@ref` all count, but the last can be a file of another repository.
+ * The time to resolve a path grows faster than its length. A value that no real
+ * path has counts as a local action that was not read, so it lowers no finding.
  */
 function localTargets(uses, known) {
+  if (uses.length > MAX_USES) return { isLocal: true, targets: [] };
   const at = uses.indexOf('@');
   const plain = path.posix.normalize(at === -1 ? uses : uses.slice(0, at)).replace(/\/+$/, '');
   const isLocal = /^(?:\.|\$\/)/.test(uses);

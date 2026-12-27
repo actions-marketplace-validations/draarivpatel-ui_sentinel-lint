@@ -1375,3 +1375,133 @@ test('actions/expression-dataflow keeps an emptied script file when the shell st
   assert.equal(await scan(atWorkflow('pipefail')), 0);
   assert.equal(await scan(base.replace('jobs:', 'defaults:\n  run:\n    shell: bash -C {0}\njobs:')), 1);
 });
+
+// Bash 5.2 on Ubuntu 24.04 ran the text in every script of the first lists below, and in none of the second ones.
+const heldBy = (script) => analyzeShellTaint(script, [{ name: 'T', sourceEnv: 'T' }], { shell: 'bash' }).events.length;
+const runs = (scripts) => { for (const script of scripts) assert.ok(heldBy(script) > 0, script); };
+const runsNot = (scripts) => { for (const script of scripts) assert.equal(heldBy(script), 0, script); };
+
+test('text in a file is followed when a program copies the file', () => {
+  const file = 'echo "$T" > a.txt; ';
+  runs([
+    'cat a.txt > f.sh', 'cat a.txt >> f.sh', 'cat -- a.txt > f.sh', "echo 'echo hi' > h.sh; cat h.sh a.txt > f.sh", 'cat a.txt | tee f.sh >/dev/null', "sed 's/zz/y/' a.txt > f.sh", 'sed -n 1p a.txt > f.sh', 'head -n 5 a.txt > f.sh', 'tail -n +1 a.txt > f.sh', 'sort a.txt > f.sh',
+    'grep touch a.txt > f.sh', "awk '{print}' a.txt > f.sh", 'cp a.txt f.sh', 'install -m 444 a.txt f.sh', 'mv a.txt f.sh', 'ln -s a.txt f.sh',
+  ].map((copy) => `${file}${copy}; bash f.sh`));
+  runs(['printf "%s" "$T" | tee f.sh; X=$(sed s/x/y/ f.sh); echo "$X" > f.sh; bash f.sh']);
+  runs([`${file}X=$(cat a.txt); eval "$X"`, `${file}eval "$(sed 's/zz/y/' a.txt)"`, `${file}bash <(cat a.txt)`]);
+  runs(['cat a.sh > f.sh', 'cp a.sh f.sh'].map((copy) => `echo 'eval "$T"' > a.sh; ${copy}; bash f.sh`));
+  // A script with fixed text that names T, in the files of the copy.
+  const script = `echo 'eval $T' > a; echo 'echo hi' > h; `;
+  runs(['cat h a > f.sh', 'cat a h > f.sh', 'sed "s/zz/y/" a > f.sh', 'head -n 5 a > f.sh', 'grep -v "^#" a > f.sh', 'cat a >> f.sh', 'cat < a > f.sh', 'cat a | tee f.sh', 'cat a | sudo tee f.sh > /dev/null', 'cat h a | grep -v "^#" > f.sh', `echo 'eval "$T"' | tee f.sh`, 'tee f.sh < a'].map((copy) => `${script}${copy}; bash f.sh`));
+  runsNot(['cat h > f.sh', 'cat a | wc -l > f.sh', 'cat a; cat h | tee f.sh', 'cat a > g.sh; cat h > f.sh', 'cat h h > f.sh'].map((copy) => `${script}${copy}; bash f.sh`));
+  // A copy that may not run or not work leaves the old text.
+  const safe = `echo 'eval $T' > f.sh; echo 'ls' > h; `;
+  runs(['if [ -f nope ]; then cat h > f.sh; fi', 'test -f f.sh || cat h > f.sh', 'false && cat h > f.sh', 'set -C; cat h > f.sh', 'cat h >> f.sh', 'if x; then cp h f.sh; fi', 'x || cp h f.sh', 'for i in $L; do cat h > f.sh; done', 'cat h | grep x > g.sh'].map((copy) => `${safe}${copy}; bash f.sh`));
+  runsNot(['cat h > f.sh', 'cp h f.sh'].map((copy) => `${safe}${copy}; bash f.sh`));
+  // These keep a file that is there.
+  runs(['rsync -a --ignore-existing h f.sh', 'rsync -au h f.sh', 'rsync -an h f.sh', 'cp -n h f.sh', 'cp -u h f.sh', 'mv -n h f.sh'].map((copy) => `${safe}${copy}; bash f.sh`));
+  // Fixed text in the place of a file with the value.
+  const tainted = `echo "$T" > f.sh; echo 'ls' > h; `;
+  runsNot(['cp h f.sh', 'mv h f.sh', 'cat h > f.sh', 'cat h h > f.sh'].map((copy) => `${tainted}${copy}; bash f.sh`));
+  runs(['cat other > f.sh', 'cat h other > f.sh', 'x && cp h f.sh', 'cp -n h f.sh', 'cat h >> f.sh', 'x && echo ls > k; cp k f.sh', '(echo ls > k); mv k f.sh', 'rm -f h; cp h f.sh', 'x && rm h; cp h f.sh', 'mv h k; cp h f.sh', 'cp h f.sh; echo "$T" >> f.sh'].map((copy) => `${tainted}${copy}; bash f.sh`));
+  runs(['cp() { :; }; cp h f.sh; bash f.sh', 'if x; then cp() { :; }; fi; cp h f.sh; bash f.sh', `echo 'eval "$T"' > h; cat h > f.sh; bash < f.sh`, `echo 'eval "$T"' > h; cp h f.sh; bash < f.sh`].map((rest) => tainted + rest));
+  runsNot([`echo "$T" > f.sh; echo 'ls' > h; mkdir d; cp f.sh d/; cp h d/f.sh; bash d/f.sh`]);
+  // A here-document takes the place of the pipe.
+  runs(["echo hi | tee f.sh <<'EOF'\neval $T\nEOF\nbash f.sh"]);
+  runsNot(["echo 'eval $T' | tee f.sh <<'EOF'\nls\nEOF\nbash f.sh"]);
+  runsNot([
+    `${file}cat a.txt > f.sh; echo 'echo hi' > f.sh; bash f.sh`, `${file}wc -c a.txt > f.sh; bash f.sh`, `echo "$T" > a.txt; echo 'echo hi' > a.txt; cat a.txt > f.sh; bash f.sh`, `${file}cat other.txt > f.sh; bash f.sh`,
+    `${file}cat a.txt > /dev/null; echo 'echo hi' > f.sh; bash f.sh`, `${file}cat a.txt; cat a.txt >> "$GITHUB_STEP_SUMMARY"`, `echo 'echo "$T"' > a.sh; cat a.sh > f.sh; bash f.sh`,
+  ]);
+});
+
+test('a copy into a folder keeps the name of the file', () => {
+  const file = 'mkdir d; echo "echo $T" > f.sh; ';
+  runs([
+    'cp f.sh d/; bash d/f.sh', 'cp f.sh d; bash d/f.sh', 'mv f.sh d/; bash d/f.sh', "echo 'echo hi' > g.sh; cp f.sh g.sh d/; bash d/f.sh", "echo 'echo hi' > g.sh; cp g.sh f.sh d; bash d/f.sh", 'cp f.sh d/ && cd d && bash f.sh',
+    'cp f.sh d/; chmod +x d/f.sh; ./d/f.sh', 'cp f.sh "$PWD/d/"; bash "$PWD/d/f.sh"', 'install -m 755 f.sh d/; ./d/f.sh', 'cp f.sh d/; cd d; cp f.sh ..; cd ..; bash f.sh',
+  ].map((rest) => file + rest));
+  runsNot(["cp f.sh d/; echo 'echo hi' > d/f.sh; bash d/f.sh", "echo 'echo hi' > d/g.sh; cp f.sh d/; bash d/g.sh", "cp f.sh d/x.sh; echo 'echo hi' > d/f.sh; bash d/f.sh", 'cp f.sh d/; cat d/f.sh'].map((rest) => file + rest));
+});
+
+test('a copied folder and a name with a star bring their files along', () => {
+  const file = 'mkdir s d; echo "echo $T" > s/f.sh; ';
+  runs([
+    'cp -r s d; bash d/s/f.sh', 'cp -r s e; bash e/f.sh', 'cp -r s/ d/; bash d/s/f.sh', 'cp -R s/. d; bash d/f.sh', 'cp -r s/* d/; bash d/f.sh', 'cp -a s/. d/; bash d/f.sh', 'cp --recursive ./s ./e; bash e/f.sh', 'cp -r "$PWD/s" "$PWD/e"; bash e/f.sh', 'cp s/*.sh d/; bash d/f.sh', 'cp s/f.* d; bash d/f.sh',
+    'cp s/?.sh d/; bash d/f.sh', 'cp s/[a-g].sh d/; bash d/f.sh', 'cp */f.sh d/; bash d/f.sh', 'cp -t d s/f.sh; bash d/f.sh', 'cp --target-directory=d s/f.sh; bash d/f.sh', 'cp -r -t d s; bash d/s/f.sh', 'install -t d s/f.sh; bash d/f.sh', 'mv s e; bash e/f.sh', 'mv s/*.sh d/; bash d/f.sh', 'ln -s "$PWD/s" e; bash e/f.sh', 'rsync -a s/ d/; bash d/f.sh', 'rsync -a s d/; bash d/s/f.sh',
+    'cd s; cp -r . ../d; cd ..; bash d/f.sh', 'cd s; cp *.sh ../d/; cd ..; bash d/f.sh', 'mkdir s/u; cp s/f.sh s/u/; cp -r s e; bash e/u/f.sh', 'mkdir s/u; cp s/f.sh s/u/g.sh; cp -r s/* d/; bash d/u/g.sh',
+  ].map((rest) => file + rest));
+  runs([`mkdir s; echo 'eval "$T"' > s/f.sh; cp -r s e; bash e/f.sh`, `mkdir s d; echo 'eval "$T"' > s/f.sh; cp s/*.sh d/; bash d/f.sh`]);
+  runsNot([
+    'cp s d; bash d/f.sh', 'cp s/*.txt d/; bash d/f.sh', "cp -r s e; echo 'echo hi' > e/f.sh; bash e/f.sh", "echo 'echo hi' > d/g.sh; cp -r s d; bash d/g.sh", "echo 'echo hi' > s/g.sh; cp -r s e; bash e/g.sh", 'cp -r s e; cat e/f.sh', 'mkdir s/u; cp s/f.sh s/u/g.sh; cp s/* d/; bash d/u/g.sh', 'cp s/f*x.sh d/; bash d/f.sh',
+  ].map((rest) => file + rest));
+  runsNot([`mkdir s; echo 'echo "$T"' > s/f.sh; cp -r s e; bash e/f.sh`]);
+});
+
+test('a long list of copies does not end the reading of a script', () => {
+  const files = (count) => Array.from({ length: count }, (_, index) => `echo hi > s/f${index}\n`).join('');
+  const lines = (count, line) => Array.from({ length: count }, (_, index) => `${line(index)}\n`).join('');
+  for (const script of [
+    files(20) + lines(50, (index) => `cp -r s d${index}`), files(40) + lines(35, (index) => `cp -r s d${index}`), files(10) + lines(200, (index) => `cp -r s d${index}`), files(100) + lines(30, (index) => `cp s/*.sh d${index}/`),
+    lines(300, () => 'echo hi > f.tmp\nmv f.tmp f'), files(30) + lines(60, (index) => `(cp -r s d${index})`), files(10) + 'cp -r s s/t\n'.repeat(200),
+  ]) {
+    for (const [end, count] of [['eval "$T"', 1], ['echo "done: $T"', 0], [`echo 'eval $T' > r.sh\ncp -r s x\ncp x/f1 other\nbash r.sh`, 1]]) {
+      const { events, diagnostics } = analyzeShellTaint(script + end, [{ name: 'T', sourceEnv: 'T' }], { shell: 'bash' });
+      assert.equal(events.length, count, `${script.slice(-40)}${end}`);
+      assert.deepEqual(diagnostics, []);
+    }
+  }
+});
+
+test('a program that only starts another one does not hide it', () => {
+  const file = 'echo "echo $T" > f.sh; chmod +x f.sh; ';
+  runs([
+    'timeout 5 ./f.sh', 'timeout 5 bash f.sh', 'timeout -k 5 5 bash f.sh', 'timeout --signal=KILL 5s bash f.sh', 'timeout --foreground 5 sh f.sh', 'nohup ./f.sh', 'nohup bash f.sh > out.log 2>&1 & wait', 'setsid ./f.sh; sleep 1', 'stdbuf -oL -eL bash f.sh', 'echo x | xargs ./f.sh', 'echo x | xargs -n1 bash f.sh', 'echo x | xargs -rn 1 bash f.sh',
+    'if timeout 5 ./f.sh; then echo ok; fi',
+  ].map((rest) => file + rest));
+  runs([
+    'timeout 5 bash -c "echo $T"', "timeout 5 bash -c 'eval \"$T\"'", 'timeout -k 1 5 bash -c "echo $T"', 'timeout "$LIMIT" bash -c "echo $T"', 'timeout $((60 * 5)) bash -c "echo $T"', 'nohup sh -c "echo $T" > out.log 2>&1 & wait', 'stdbuf -oL bash -c "echo $T"', 'timeout 5 python3 -c "print(\'$T\')"',
+    'echo "$T" | timeout 5 bash', 'timeout 5 bash <<< "$T"', 'timeout 5 $T', 'timeout 5 "$T"', 'env timeout 5 bash -c "echo $T"', 'timeout 5 timeout 4 bash -c "echo $T"', 'timeout 60 bash -c "until echo $T; do sleep 1; done"',
+    'echo x | xargs -I{} bash -c "echo {} $T"', 'echo x | xargs -r -n 1 -P 4 sh -c "echo $T"', 'echo x | xargs -0rn 1 bash -c "echo $T"', 'echo x | xargs -rI {} bash -c "echo $T {}"', 'echo x | xargs -rn1 bash -c "echo $T"', "echo x | xargs -d '\\n' bash -c \"echo $T\"", 'echo x | xargs env A=1 bash -c "echo $T"', 'echo x | xargs timeout 5 bash -c "echo $T"', 'find . -maxdepth 0 -exec sh -c "echo $T" \\;',
+  ]);
+  runsNot([
+    'timeout 5 bash -c \'echo "$T"\'', 'timeout 60 bash -c \'until echo "$T"; do sleep 1; done\'', 'timeout 5 echo "$T"', 'timeout "$T" echo hi', 'timeout 5 bash -c \'echo "$1"\' _ "$T"', 'nohup echo "$T" > out.log 2>&1 & wait', `${file}timeout 5 cat f.sh`, `${file}echo f.sh | xargs cat`, 'echo \'echo hi\' > f.sh; timeout 5 bash f.sh "$T"',
+    'echo x | xargs bash -c \'echo "$T"\'', 'echo "$T" | xargs echo', 'echo "$T" | xargs -I{} echo {}', 'find . -maxdepth 0 -exec sh -c \'echo "$1"\' _ "$T" \\;', 'find . -name "$T" -exec bash -c \'echo hi\' \\;', 'find . -maxdepth 0 -exec echo "$T" \\;',
+  ]);
+});
+
+test('printf with a fixed format is read as the text that it writes', () => {
+  runs([
+    `printf 'eval %s\\n' '$T' > f.sh`, `printf 'eval "%s"\\n' '$T' > f.sh`, `printf '%s %s\\n' eval '$T' > f.sh`, `printf '#!/bin/bash\\n%s\\n' 'eval "$T"' > f.sh`, `printf '%s\\n' '#!/bin/bash' 'set -e' 'eval "$T"' > f.sh`, `printf 'echo 100%%\\neval "$T"\\n' > f.sh`, `printf 'echo %s\\n' "$T" > f.sh`,
+  ].map((write) => `${write}; bash f.sh`));
+  runsNot([`printf 'echo "%s"\\n' '$T' > f.sh`, `printf '%s\\n' '#!/bin/bash' 'set -e' 'echo "$T"' > f.sh`, `printf 'echo %q\\n' "$T" > f.sh`, `printf 'A="%s"\\n' '$T' > f.sh`].map((write) => `${write}; bash f.sh`));
+});
+
+test('a file with a name from a variable is emptied like any other', () => {
+  const file = 'file=f.sh; echo "$T" > "$file"; ';
+  runsNot([': > "$file"; bash "$file"', ': > "$file"; echo \'echo hi\' >> "$file"; bash "$file"', ': > f.sh; bash f.sh', ': > f.sh; echo "build & test"; grep "a & b" x.txt; bash f.sh'].map((rest) => file + rest));
+  runs(['set -o noclobber; : > "$file"; bash "$file"', 'file=g.sh; : > "$file"; file=f.sh; bash "$file"', 'x || : > "$file"; bash "$file"', '(file=g.sh; : > "$file"); bash "$file"', 'f() { local file=g.sh; : > "$file"; }; f; bash "$file"', 'cd x; : > "$file"; cd ..; bash "$file"', ': > "$other"; bash "$file"', `: > "$file"; echo "$T" >> "$file"; bash "$file"`].map((rest) => file + rest));
+  runs(['echo "$T" > "$RANDOM"; : > "$RANDOM"; bash "$RANDOM"', `echo "$T" > f.sh; cp f.sh s.sh; echo '(sleep 1; cp s.sh f.sh) &' | bash; : > f.sh; sleep 2; bash f.sh`]);
+});
+
+test('a value that sed writes into a script file is followed', () => {
+  const file = "echo 'echo x' > f.sh; ";
+  runs([
+    'sed -i "s|x|$T|" f.sh; bash f.sh', 'sed -i -e "s|x|$T|g" f.sh; bash f.sh', 'sed -i.bak "s|x|$T|" f.sh; bash f.sh', `sed -E -i 's|x|'"$T"'|' f.sh; bash f.sh`, 'sed "s|x|$T|" f.sh > g.sh; bash g.sh', 'sed "s|x|$T|" f.sh | bash', 'sed -i "1i $T" f.sh; bash f.sh', 'sed -i "/x/a $T" f.sh; bash f.sh',
+    'sed -n "s|x|$T|p" f.sh > g.sh; bash g.sh', 'sed -i "s|x|$T|; s|y|z|" f.sh; bash f.sh', `sed -i "s|x|$(printf '%s' "$T" | sed 's/[&|]/\\\\&/g')|" f.sh; bash f.sh`,
+  ].map((rest) => file + rest));
+  runs(['sed -i "s|VERSION|$T|" deploy.sh; chmod +x deploy.sh; ./deploy.sh']);
+  // An address stands in front of the command.
+  for (const address of ['/^hosts=/', '/images:/', '/a/,/tags/', '1,/paths/', '3', '$', '\\|s/a|', '/x/!', '/a\\/s\\/b/']) {
+    runs([`sed -i "${address.replaceAll('$', '\\$')}s/x/$T/" f.sh; bash f.sh`, `sed -i "${address.replaceAll('$', '\\$')}{s|a|b|;s|x|$T|}" f.sh; bash f.sh`]);
+    runsNot([`sed -i "${address.replaceAll('$', '\\$')}s/$T/latest/" f.sh; bash f.sh`]);
+  }
+  // A backslash in front of a mark, also in double quotes.
+  runs(['sed -i "s/a\\/b/$T/" f.sh; bash f.sh', 'sed -i "s|a\\|b|$T|" f.sh; bash f.sh', 'sed -i "s/a/b\\/$T/" f.sh; bash f.sh', 'sed -i "s/a\\\\/b/$T/" f.sh; bash f.sh', `sed -i 's/a\\/b/'"$T"'/' f.sh; bash f.sh`]);
+  runsNot(['sed -i "s/$T\\/b/c/" f.sh; bash f.sh', 'sed -i "s/a\\/$T/c/" f.sh; bash f.sh']);
+  runs(['sed "1,2a $T" a > f.sh; bash f.sh', 'sed "/x/aexport B=$T" a > f.sh; bash f.sh', 'sed -ne "s|x|$T|p" a > f.sh; bash f.sh', 'sed -i -e"s|x|$T|" f.sh; bash f.sh', `printf 's|x|%s|' "$T" > a.sed; sed -i -f a.sed f.sh; bash f.sh`]);
+  runsNot(['sed -i "s/a/b/;s/$T/y/" f.sh; bash f.sh', 'sed -i "/$T/s/a/b/" f.sh; bash f.sh', 'sed -i "/$T/d;s/a/b/" f.sh; bash f.sh', "sed -i -f a.sed f.sh; bash f.sh"]);
+  runsNot([
+    'sed -i "s|$T|x|" f.sh; bash f.sh', 'sed "/$T/d" f.sh > g.sh; bash g.sh', 'sed -i "s|x|$T|" f.sh; cat f.sh', `sed -i 's|x|y|' f.sh; bash f.sh "$T"`, 'sed -i "s|x|$(echo "$T" | wc -c)|" f.sh; bash f.sh', 'sed -i "s|x|$T|" config.yml; bash f.sh',
+  ].map((rest) => file + rest));
+});

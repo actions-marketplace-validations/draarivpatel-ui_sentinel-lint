@@ -323,7 +323,7 @@ function ruleTables(findings, repository) {
     lines.push('', '| Action that is not pinned | Places |', '| --- | --- |');
     for (const { name, places } of actions.slice(0, 10)) lines.push(`| ${escapeSummaryCell(name)} | ${places} |`);
     if (actions.length > 10) lines.push(`| ${actions.length - 10} more | ${actions.slice(10).reduce((sum, action) => sum + action.places, 0)} |`);
-    if (ownPlaces > 0) lines.push(`| Actions of this repository itself | ${ownPlaces} |`);
+    if (ownPlaces > 0) lines.push(`| Actions of the owner of this repository | ${ownPlaces} |`);
   }
   return lines;
 }

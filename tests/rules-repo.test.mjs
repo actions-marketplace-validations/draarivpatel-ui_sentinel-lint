@@ -1758,3 +1758,69 @@ test('repo/python-subprocess-shell-true still reports a conditional shell=True',
   });
   assert.deepEqual(byRule(result, 'repo/python-subprocess-shell-true').map((hit) => hit.line), [2, 3]);
 });
+
+test('repo/dangerous-html-sink skips a comparison of dangerouslySetInnerHTML, and nothing that hands it on', async (t) => {
+  const reported = async (lines) => {
+    const result = await scanTree(t, { 'a.tsx': `${lines.join('\n')}\n// end\n` });
+    return byRule(result, 'repo/dangerous-html-sink').map(({ line }) => lines[line - 1]);
+  };
+  assert.deepEqual(await reported([
+    'if (props.dangerouslySetInnerHTML != null) warn();',
+    'if (props?.dangerouslySetInnerHTML === saved) warn();',
+    'if (rest.dangerouslySetInnerHTML) warn();',
+    'if (!rest.dangerouslySetInnerHTML?.__html) warn();',
+    "const has = typeof props.dangerouslySetInnerHTML === 'object' && props.dangerouslySetInnerHTML.__html != null;",
+    "const has = ('object' === typeof props.dangerouslySetInnerHTML && null !== props.dangerouslySetInnerHTML && null != props.dangerouslySetInnerHTML.__html);",
+    'const f = (p) => p.dangerouslySetInnerHTML == null && done();',
+    'const n = null==p?.dangerouslySetInnerHTML?.__html?1:2;',
+  ]), []);
+  const kept = [
+    'const a = <div dangerouslySetInnerHTML={{ __html: html }} />;',
+    'const a = <div dangerouslySetInnerHTML={props.children} />;',
+    "const a = h('div', { dangerouslySetInnerHTML: { __html: html } });",
+    "const a = h('div', { dangerouslySetInnerHTML });",
+    'const a = <div {...dangerouslySetInnerHTML} />;',
+    'const has = {...dangerouslySetInnerHTML == null};',
+    'props.dangerouslySetInnerHTML = { __html: html };',
+    'props.dangerouslySetInnerHTML ??= { __html: html };',
+    'props . dangerouslySetInnerHTML = { __html: html };',
+    'props.dangerouslySetInnerHTML.__html = html;',
+    "props.dangerouslySetInnerHTML['__html'] += html;",
+    'props.dangerouslySetInnerHTML! = value;',
+    'props.dangerouslySetInnerHTML!.__html = html;',
+    '(props.dangerouslySetInnerHTML as any).__html = html;',
+    'Object.assign(props.dangerouslySetInnerHTML, { __html: html });',
+    '[props.dangerouslySetInnerHTML.__html] = [html];',
+    '({ h: props.dangerouslySetInnerHTML } = JSON.parse(html));',
+    "props.dangerouslySetInnerHTML![ 'x' ] = html;",
+    'props.dangerouslySetInnerHTML[keys[0]] = html;',
+    'for (props.dangerouslySetInnerHTML.__html of list) {}',
+    'for (props.dangerouslySetInnerHTML in list) {}',
+    '(props.dangerouslySetInnerHTML) = { __html: html };',
+    'props.dangerouslySetInnerHTML.__html++;',
+    "document.body.insertAdjacentHTML('beforeend', props.dangerouslySetInnerHTML.__html);",
+    // Only looked at in part, or kept under another name.
+    'const html = props.dangerouslySetInnerHTML.__html;',
+    'if (add(props.dangerouslySetInnerHTML)) warn();',
+    'if (props.dangerouslySetInnerHTML && add(node)) warn();',
+    'if (null != props.dangerouslySetInnerHTML.set(html)) warn();',
+    'if (null != props.dangerouslySetInnerHTML?.set(html)) warn();',
+    'if (last >= props.dangerouslySetInnerHTML) warn();',
+    'const h = x===a?p.dangerouslySetInnerHTML:null;',
+    'return null!=p?p.dangerouslySetInnerHTML:null;',
+    'const h = x===a?p?.dangerouslySetInnerHTML:null;',
+    "document.body.insertAdjacentHTML('beforeend', t===1?p.dangerouslySetInnerHTML.__html:'');",
+    "res.send(t!==void_?p.dangerouslySetInnerHTML.__html:'');",
+    'render(a==b??p.dangerouslySetInnerHTML);',
+    'chain.if(p.dangerouslySetInnerHTML);',
+    '$if(p.dangerouslySetInnerHTML);',
+  ];
+  assert.deepEqual(await reported(kept), kept);
+});
+
+test('repo/dangerous-html-sink stays linear on a text with many uses of dangerouslySetInnerHTML', async (t) => {
+  const units = ['?.dangerouslySetInnerHTML', 'a?p.dangerouslySetInnerHTML:', `== ${' '.repeat(80)}p.dangerouslySetInnerHTML`, `if(${'!'.repeat(80)}p.dangerouslySetInnerHTML `];
+  const start = performance.now();
+  await scanTree(t, Object.fromEntries(units.map((unit, index) => [`${index}.js`, unit.repeat(500_000 / unit.length)])));
+  assert.ok(performance.now() - start < 5000);
+});

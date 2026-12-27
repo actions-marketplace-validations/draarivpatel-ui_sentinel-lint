@@ -6,12 +6,14 @@
  * points outside the repository produces a diagnostic and the scan continues.
  */
 
+import { getHeapStatistics } from 'node:v8';
 import { DEFAULT_CONFIG, isPlainObject } from './config.mjs';
 import { matchesAnyGlob } from './globs.mjs';
 import { buildIgnoreMap, hasIgnoreMarkers } from './ignore.mjs';
 import { withLimits } from './limits.mjs';
 import { loadBuiltinRules } from './rules/index.mjs';
 import { endWorkflowScan, startWorkflowScan } from './rules/workflow-steps.mjs';
+import { dropTrees } from './rules/yaml-file.mjs';
 import { compareText as compareStrings, singleLine } from './text.mjs';
 import { findUnscannedStarts } from './unscanned-starts.mjs';
 import { walkRepository } from './walk.mjs';
@@ -38,6 +40,13 @@ const INCOMPLETE_CODES = new Set([
 ]);
 const MAX_RELATED_EVIDENCE_PER_FINDING = 64;
 const MAX_RELATED_EVIDENCE_PER_SCAN = 512;
+// All findings stay in memory until the report is written, and the report is one string,
+// which V8 ends at 512 MB. More than these would end the scan without a report.
+const MAX_FINDINGS = 300_000;
+const FINDING_HEAP_SHARE = 0.4;
+const FINDING_BYTES = 2500;
+// Lines of files that were split, in characters of text.
+const LINES_CACHE_CHARACTERS = 32_000_000;
 const RELATED_KIND_PATTERN = /^[a-z0-9/-]+$/;
 
 function normalizeRepoRelative(filePath) {
@@ -97,6 +106,11 @@ function coerceReport(args) {
   };
 }
 
+/** A plugin may assign its own value to a property that is computed on demand. */
+function replace(target, name, value) {
+  Object.defineProperty(target, name, { value, writable: true, enumerable: true, configurable: true });
+}
+
 /**
  * Run a scan.
  *
@@ -105,6 +119,7 @@ function coerceReport(args) {
  * @param {object} [options.config] Validated config object.
  * @param {object[]} [options.rules] Rule list, defaults to the built in pack.
  * @param {boolean} [options.pinned] The root is a checked real path; refuse it when a link leads elsewhere by now.
+ * @param {number} [options.findingLimit] Most findings of a scan, default 300000 and less when Node.js has little memory.
  * @returns {Promise<object>}
  */
 export async function scan(options = {}) {
@@ -154,8 +169,13 @@ export async function scan(options = {}) {
     return file === undefined ? null : file.text;
   };
   const linesCache = new Map();
+  let linesCharacters = 0;
   const ignoreCache = new Map();
-  const findings = [];
+  const findingLimit = options.findingLimit ?? Math.min(MAX_FINDINGS, Math.floor((getHeapStatistics().heap_size_limit * FINDING_HEAP_SHARE) / FINDING_BYTES));
+  const listed = [];
+  // Places in the list by severity, the lowest first.
+  const places = { info: [], warning: [], error: [], critical: [] };
+  let findingsLeftOut = 0;
   const findingKeys = new Set();
   const stats = { suppressed: 0, ruleErrors: 0 };
   let scanRelatedEvidenceCount = 0;
@@ -166,6 +186,11 @@ export async function scan(options = {}) {
     let lines = linesCache.get(file.path);
     if (lines === undefined) {
       lines = file.text.split('\n');
+      linesCharacters += file.text.length;
+      if (linesCharacters > LINES_CACHE_CHARACTERS) {
+        linesCache.clear();
+        linesCharacters = file.text.length;
+      }
       linesCache.set(file.path, lines);
     }
     return lines;
@@ -327,6 +352,22 @@ export async function scan(options = {}) {
     return entries.slice(0, allowed);
   }
 
+  /** In a full list a finding takes the place of the last one with the lowest severity below its own. */
+  function list(finding, key) {
+    if (listed.length - findingsLeftOut >= findingLimit) {
+      findingsLeftOut += 1;
+      const lowest = Object.keys(places).find((severity) => severity === finding.severity || places[severity].length > 0);
+      if (lowest === finding.severity) {
+        findingKeys.delete(key);
+        listed.push(null);
+        return;
+      }
+      listed[places[lowest].pop()] = null;
+    }
+    places[finding.severity].push(listed.length);
+    listed.push(finding);
+  }
+
   function record(rule, partial, file, lineCount) {
     if (!isPlainObject(partial)) {
       stats.ruleErrors += 1;
@@ -412,7 +453,7 @@ export async function scan(options = {}) {
       finding.endColumn = partial.endColumn;
     }
 
-    findings.push(finding);
+    list(finding, key);
   }
 
   function runRuleCheck(rule, ctx, targetFile) {
@@ -506,8 +547,12 @@ export async function scan(options = {}) {
         path: file.path,
         file,
         text: file.text,
-        lines: linesFor(file),
-        lineCount: linesFor(file).length,
+        // Split on demand, because no built in rule needs them and those of all files
+        // take much memory.
+        get lines() { return linesFor(file); },
+        set lines(value) { replace(this, 'lines', value); },
+        get lineCount() { return linesFor(file).length; },
+        set lineCount(value) { replace(this, 'lineCount', value); },
         root: walked.root,
         config,
         files: walked.files,
@@ -522,12 +567,29 @@ export async function scan(options = {}) {
   }
 
   endWorkflowScan();
+  dropTrees(walked.files);
 
   for (const { code, path: file, message } of readerLimits.values()) {
     const known = incomplete.some((entry) => entry.code === code && (file === null || entry.message.startsWith(`${file}: `)));
     if (!known) pushDiagnostic({ code, message: file === null ? message : `${file}: ${message}` });
   }
 
+  if (findingsLeftOut > 0) {
+    // First, because the list of reasons can be full.
+    const reason = {
+      code: 'finding-scan-limit',
+      message: `the report holds ${findingLimit} findings; ${findingsLeftOut} more were left out, those with the lowest severity first. Exclude folders that need no check, or turn off rules that find too much`,
+    };
+    diagnostics.unshift(reason);
+    incomplete.unshift(reason);
+    if (incomplete.length > MAX_INCOMPLETE_REASONS) incomplete.pop();
+    if (diagnostics.length > MAX_DIAGNOSTICS) {
+      diagnostics.pop();
+      truncatedDiagnostics += 1;
+    }
+  }
+
+  const findings = listed.filter((finding) => finding !== null);
   findings.sort((left, right) => {
     const byFile = compareStrings(left.file ?? '', right.file ?? '');
     if (byFile !== 0) return byFile;

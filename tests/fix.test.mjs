@@ -479,6 +479,41 @@ test('--fix says how many known findings it left, whatever the report is', async
   assert.equal(await readFile(path.join(root, FILE), 'utf8'), text);
 });
 
+test('copies of a finding that differ only in who writes the text are repaired together or both stay', async (t) => {
+  const input = '${{ inputs.name }}';
+  const head = 'on:\n  workflow_dispatch:\n    inputs:\n      name: {type: string}\npermissions: {}\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n';
+  const own = `      - run: echo "${input}"\n`;
+  const root = await makeTree(t, repo(head + own));
+  await runCli(['scan', '.', '--write-baseline', 'baseline.json'], root);
+  const go = (...more) => runCli(['scan', '.', '--baseline', 'baseline.json', ...more], root);
+  const now = () => readFile(path.join(root, FILE), 'utf8');
+  assert.equal((await go()).code, EXIT_CODES.ok);
+
+  // The new step also prints the output of a program, so it has the higher severity and another note.
+  const mixed = `      - run: echo "${input} $(cat out.txt)"\n`;
+  const text = `${head}${own}${mixed}`;
+  await writeFile(path.join(root, FILE), text);
+  const report = (await go('--format', 'agent')).stdout;
+  assert.match(report, /- critical `actions\/script-injection` at `[^`]*:11`/);
+  assert.match(report, /- warning \[known\] `actions\/script-injection` at `[^`]*:10`/);
+  assert.match(report, /note: `Only someone with write access/);
+  assert.match(report, /note: `Not known who writes all of this script: it uses the output of a command/);
+  assert.equal(report.match(/^ {2}fix: /gm).length, 1);
+  assert.match(report, /# repairs script injection \(2 findings\)/);
+  const both = await go('--fix');
+  assert.equal(both.code, EXIT_CODES.ok);
+  assert.match(both.stderr, /fixed 2 findings in 1 file, skipped 0/);
+
+  for (const order of [[own, mixed.replace('echo', 'eval')], [mixed.replace('echo', 'eval'), own]]) {
+    await writeFile(path.join(root, FILE), head + order.join(''));
+    const held = await go('--fix');
+    assert.equal(held.code, EXIT_CODES.findings);
+    assert.match(held.stderr, /skipped 2/);
+    assert.equal(await now(), head + order.join(''));
+    assert.equal((await go()).code, EXIT_CODES.findings, 'the next scan fails too');
+  }
+});
+
 test('a new baseline written with --fix holds only what is left', async (t) => {
   const root = await makeTree(t, repo(`${HEAD}      - run: echo "${TITLE}"\n      - run: eval "${ISSUE}"\n`));
   assert.equal((await runCli(['scan', '.', '--fix', '--write-baseline', 'baseline.json'], root)).code, EXIT_CODES.ok);

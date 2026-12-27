@@ -28,7 +28,7 @@ test('the default config is frozen and documented', () => {
   assert.equal(Object.isFrozen(DEFAULT_CONFIG), true);
   assert.equal(DEFAULT_CONFIG.failOn, 'warning');
   assert.equal(DEFAULT_CONFIG.maxFileSize, 1048576);
-  assert.equal(DEFAULT_CONFIG.maxFiles, 20000);
+  assert.equal(DEFAULT_CONFIG.maxFiles, 100_000);
   assert.equal(CONFIG_FILE, '.sentinelrc.json');
 });
 

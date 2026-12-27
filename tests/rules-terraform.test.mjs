@@ -419,6 +419,52 @@ test('caps Redshift encryption findings', async (t) => {
   assert.equal(byRule(result, REDSHIFT_ENCRYPTION_RULE_ID).length, 100);
 });
 
+const RDS_GLOBAL_CLUSTER_RULE_ID = 'terraform/rds-global-cluster-unencrypted';
+
+test('detects RDS global clusters with explicitly unencrypted storage', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_rds_global_cluster" "global" {
+  storage_encrypted = false
+}
+resource aws_rds_global_cluster text { storage_encrypted = "false" }
+`,
+  });
+
+  const findings = byRule(result, RDS_GLOBAL_CLUSTER_RULE_ID);
+
+  assert.equal(findings.length, 2);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-311');
+  assert.match(findings[0].message, /storage_encrypted/);
+});
+
+test('does not flag encrypted or unresolved RDS global cluster settings', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_rds_global_cluster" "encrypted" {
+  storage_encrypted = true
+}
+resource "aws_rds_global_cluster" "variable" {
+  storage_encrypted = var.encrypted
+}
+resource "aws_rds_global_cluster" "unset" {}
+# resource "aws_rds_global_cluster" "commented" { storage_encrypted = false }
+resource "aws_rds_cluster" "other" { storage_encrypted = false }
+data "aws_rds_global_cluster" "lookup" { storage_encrypted = false }
+module "global" { storage_encrypted = false }
+resource "aws_rds_global_cluster" "string" {
+  database_name = "storage_encrypted = false"
+}
+resource "aws_rds_global_cluster" "heredoc" {
+  database_name = <<-EOT
+    storage_encrypted = false
+  EOT
+}
+`,
+  });
+
+  assert.equal(byRule(result, RDS_GLOBAL_CLUSTER_RULE_ID).length, 0);
+});
+
 const DOCDB_RULE_ID = 'terraform/docdb-unencrypted-cluster';
 
 test('detects DocumentDB clusters with explicitly unencrypted storage', async (t) => {
@@ -464,6 +510,59 @@ module "docdb" { storage_encrypted = false }
   });
 
   assert.deepEqual(byRule(result, DOCDB_RULE_ID), []);
+});
+
+const NEPTUNE_RULE_ID = 'terraform/neptune-unencrypted-cluster';
+
+test('detects Neptune clusters with explicitly unencrypted storage', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_neptune_cluster" "primary" {
+  storage_encrypted = false
+}
+resource aws_neptune_cluster text { storage_encrypted = "false" }`,
+  });
+
+  const findings = byRule(result, NEPTUNE_RULE_ID);
+
+  assert.equal(findings.length, 2);
+  assert.deepEqual(findings.map((finding) => [finding.line, finding.column]), [[2, 3], [4, 37]]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-311');
+  assert.match(findings[0].message, /storage_encrypted/);
+});
+
+test('does not flag encrypted, defaulted, or unresolved Neptune settings', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_neptune_cluster" "encrypted" {
+  storage_encrypted = true
+}
+resource "aws_neptune_cluster" "encrypted_string" {
+  storage_encrypted = "true"
+}
+resource "aws_neptune_cluster" "defaulted" {
+  engine = "neptune"
+}
+resource "aws_neptune_cluster" "variable" {
+  storage_encrypted = var.encrypted
+}
+resource "aws_neptune_cluster" "commented" {
+  # storage_encrypted = false
+  /* storage_encrypted = false */
+  description = "storage_encrypted = false"
+  policy = <<-EOT
+    storage_encrypted = false
+  EOT
+}
+resource "aws_rds_cluster" "other" { storage_encrypted = false }
+resource "aws_docdb_cluster" "other" { storage_encrypted = false }
+resource "aws_neptune_cluster_instance" "instance" { storage_encrypted = false }
+resource "aws_s3_bucket" "unrelated" { bucket = "example" }
+data "aws_neptune_cluster" "read" { storage_encrypted = false }
+module "neptune" { storage_encrypted = false }
+`,
+  });
+
+  assert.deepEqual(byRule(result, NEPTUNE_RULE_ID), []);
 });
 
 const RDS_PUBLICLY_ACCESSIBLE_RULE_ID = 'terraform/rds-publicly-accessible';

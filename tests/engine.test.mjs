@@ -70,6 +70,39 @@ test('a rule can report an object through ctx.report', async (t) => {
   assert.equal(result.findings[0].message, 'object finding');
 });
 
+test('a rule can assign its own lines to the context', async (t) => {
+  const direct = fileRule('demo/direct', (ctx) => {
+    ctx.lines = ctx.lines.map((line) => line.toUpperCase());
+    ctx.lineCount = 1;
+    return [{ line: 1, column: 1, message: `${ctx.lines[0]} ${ctx.lineCount} ${Object.keys(ctx).filter((key) => key.startsWith('line'))}` }];
+  });
+  const merged = fileRule('demo/merged', (ctx) => {
+    Object.assign(ctx, { lines: ['mine'], lineCount: 7 });
+    return [{ line: 2, column: 1, message: `${ctx.lines} ${ctx.lineCount}` }];
+  });
+  const fresh = fileRule('demo/fresh', (ctx) => [{ line: 3, column: 1, message: `${ctx.lines} ${{ ...ctx }.lineCount}` }]);
+  const result = await scanTree(t, { 'note.txt': 'hello\nagain\n' }, { rules: [direct, merged, fresh] });
+  assert.deepEqual(result.findings.map((finding) => finding.message), ['HELLO 1 lines,lineCount', 'mine 7', 'hello,again, 3']);
+  assert.deepEqual(result.diagnostics, []);
+});
+
+test('a full list keeps the findings with the highest severity and says how many are missing', async (t) => {
+  const rules = ['warning', 'info', 'critical', 'error'].map((severity) => fileRule(`demo/${severity}`, () => [1, 2].map((line) => ({ line, message: 'found' })), { severity }));
+  const root = await makeTree(t, { 'a.txt': 'a\nb\n' });
+  const read = async (findingLimit) => {
+    const { findings, incomplete, diagnostics, complete } = await scan({ root, rules, findingLimit });
+    assert.deepEqual(diagnostics, incomplete);
+    return [findings.map((finding) => `${finding.line} ${finding.severity}`), incomplete.map((entry) => `${entry.code}: ${entry.message}`), complete];
+  };
+  const text = (kept, left) => [`finding-scan-limit: the report holds ${kept} findings; ${left} more were left out, those with the lowest severity first. Exclude folders that need no check, or turn off rules that find too much`];
+  const [all, none] = await read(8);
+  assert.equal(all.length, 8);
+  assert.deepEqual(none, []);
+  assert.deepEqual(await read(5), [['1 critical', '1 error', '1 warning', '2 critical', '2 error'], text(5, 3), false]);
+  assert.deepEqual(await read(3), [['1 critical', '1 error', '2 critical'], text(3, 5), false]);
+  assert.deepEqual(await read(1), [['1 critical'], text(1, 7), false]);
+});
+
 test('a missing message falls back to the rule title', async (t) => {
   const rule = fileRule('demo/title-fallback', () => [{ line: 1, column: 1 }]);
   const result = await scanTree(t, { 'note.txt': 'hello\n' }, { rules: [rule] });

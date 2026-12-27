@@ -1035,6 +1035,9 @@ function isPinnedByActionsLock(spec, workflowPath, lock) {
   return dependency !== undefined && LOCKFILE_COMMIT_RE.test(dependency.commit ?? '');
 }
 
+// These workflows look at the tag that they are called with, and fail without one.
+export const NEEDS_TAG = /^slsa-framework\/slsa-github-generator\//i;
+
 export function assessUnpinnedActionReference(spec, workflowPath, config, lock) {
   if (spec.startsWith('./') || spec.startsWith('$/') || spec.startsWith('docker://')) return null;
   const at = spec.lastIndexOf('@');
