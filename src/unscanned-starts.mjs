@@ -9,6 +9,7 @@
 
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { retryOpen } from './open-files.mjs';
 import { mayStartWorkflow } from './rules/workflow-starts.mjs';
 
 const MAX_ENTRIES = 50_000;
@@ -45,6 +46,7 @@ async function readScript(absolute, size, room) {
 export async function findUnscannedStarts(places, { pinned = false, maxBytes = MAX_BYTES } = {}) {
   const files = [];
   const queue = [...places];
+  const patiently = retryOpen();
   let entries = 0;
   let bytes = 0;
   let complete = true;
@@ -54,7 +56,7 @@ export async function findUnscannedStarts(places, { pinned = false, maxBytes = M
     try {
       if (pinned && (await fs.realpath(absolute)) !== absolute) throw new Error('a link');
       if (isDirectory) {
-        const listed = await fs.readdir(absolute, { withFileTypes: true });
+        const listed = await patiently(() => fs.readdir(absolute, { withFileTypes: true }));
         entries += listed.length;
         if (entries > MAX_ENTRIES) return { files, complete: false };
         for (const entry of listed) {
@@ -64,7 +66,7 @@ export async function findUnscannedStarts(places, { pinned = false, maxBytes = M
         continue;
       }
       const { size } = await fs.stat(absolute);
-      const text = await readScript(absolute, size, maxBytes - bytes);
+      const text = await patiently(() => readScript(absolute, size, maxBytes - bytes));
       if (text === null) continue;
       if (text === undefined) return { files, complete: false };
       bytes += size;

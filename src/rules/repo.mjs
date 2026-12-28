@@ -223,6 +223,16 @@ export function maskHtmlComments(text) {
   return chars.join('');
 }
 
+/**
+ * True when the text has all of the words. A mask blanks parts of a text and never adds to it,
+ * so a word that a rule looks for in masked text has to be in the file. Most files do not have
+ * it, and asking takes a small part of the time that the mask takes.
+ * When a rule learns to find something new, its words belong into this check as well.
+ */
+function hasWords(text, ...words) {
+  return words.every((word) => text.includes(word));
+}
+
 function isMarkupFile(file) {
   return /\.(?:html?|vue|svelte)$/i.test(file.name ?? '');
 }
@@ -272,6 +282,17 @@ const hardcodedToken = defineRule({
   },
 });
 
+// The two sinks in text that is not masked yet. Only a whole comment, or the inside of a
+// string, a template or a regular expression is blanked. So what stands next to a name is
+// the same as in masked text, or the start or the end of a comment.
+const EVAL_WORD_RE = /(?<![\w.$])eval[\s(/<]/;
+const FUNCTION_WORD_RE = /[\s/>]Function[\s(/<]/;
+
+/** False when no mask of the text can leave a call of eval or new Function. */
+function mayRunText(text) {
+  return (text.includes('eval') && EVAL_WORD_RE.test(text)) || (text.includes('Function') && FUNCTION_WORD_RE.test(text));
+}
+
 const dangerousEval = defineRule({
   id: 'repo/dangerous-eval',
   title: 'Code uses a dynamic code execution sink',
@@ -284,6 +305,7 @@ const dangerousEval = defineRule({
   fix: 'Parse data with JSON.parse, a schema validator or a lookup table. If a rule engine truly needs dynamic behavior, expose a fixed set of operations instead of JavaScript source.',
   appliesTo: [...JS_GLOBS, ...MARKUP_GLOBS],
   check(ctx) {
+    if (!mayRunText(ctx.text)) return [];
     const component = ctx.file.ext === '.vue' || ctx.file.ext === '.svelte';
     const masked = component
       ? maskJsSource(maskHtmlComments(ctx.text), { strings: true })
@@ -430,6 +452,8 @@ function onlyLooksAtHtml(code, start, end) {
   return (COMPARED_BEFORE_RE.test(before) && VALUE_ENDS_RE.test(behind)) || (CONDITION_STARTS_RE.test(before) && CONDITION_ENDS_RE.test(behind));
 }
 
+const HTML_SINK_WORD_RE = /dangerouslySetInnerHTML|\.(?:inn|out)erHTML|document\.write/;
+
 const dangerousHtmlSink = defineRule({
   id: 'repo/dangerous-html-sink',
   title: 'Code writes untrusted data into an HTML sink',
@@ -442,6 +466,7 @@ const dangerousHtmlSink = defineRule({
   fix: 'Use textContent, a templating engine that escapes by default, or a maintained sanitizer such as DOMPurify before assigning HTML.',
   appliesTo: [...JS_GLOBS, ...MARKUP_GLOBS],
   check(ctx) {
+    if (!HTML_SINK_WORD_RE.test(ctx.text)) return [];
     const source = isMarkupFile(ctx.file) ? maskHtmlComments(ctx.text) : ctx.text;
     let masked;
     if (ctx.file.ext === '.vue' || ctx.file.ext === '.svelte') {
@@ -830,6 +855,7 @@ const tlsRejectUnauthorizedFalse = defineRule({
   appliesTo: [...JS_GLOBS, ...MARKUP_GLOBS],
   check(ctx) {
     if (/\.test-d\.tsx?$/.test(ctx.file.name)) return [];
+    if (!hasWords(ctx.text, 'rejectUnauthorized') && !hasWords(ctx.text, 'NODE_TLS_REJECT_UNAUTHORIZED')) return [];
     const component = ctx.file.ext === '.vue' || ctx.file.ext === '.svelte';
     const noComments = component
       ? maskJsSource(maskHtmlComments(ctx.text))
@@ -1067,6 +1093,7 @@ const pythonSubprocessShellTrue = defineRule({
   fix: 'Pass the command and arguments as a list with shell=False (the default) instead of shell=True.',
   appliesTo: ['**/*.py'],
   check(ctx) {
+    if (!hasWords(ctx.text, 'subprocess', 'shell', 'True')) return [];
     const findings = [];
     for (const { index } of shellTrueCalls(maskPythonSource(ctx.text))) {
       if (findings.length >= MAX_TOKENS_PER_FILE) {
@@ -1138,6 +1165,7 @@ const pythonTempfileMktemp = defineRule({
   fix: 'Use tempfile.NamedTemporaryFile or tempfile.mkstemp, which create the file when they choose its name.',
   appliesTo: ['**/*.py'],
   check(ctx) {
+    if (!hasWords(ctx.text, 'mktemp')) return [];
     const findings = [];
     for (const start of mktempCalls(maskPythonSource(ctx.text))) {
       if (findings.length >= MAX_TOKENS_PER_FILE) {
@@ -1243,6 +1271,7 @@ const pythonFlaskDebugTrue = defineRule({
   fix: 'Remove debug=True. Use flask run --debug on your own machine, and a production server such as gunicorn for deployments.',
   appliesTo: ['**/*.py'],
   check(ctx) {
+    if (!hasWords(ctx.text, 'flask', 'debug', 'True')) return [];
     const findings = [];
     for (const start of flaskDebugCalls(maskPythonSource(ctx.text))) {
       if (findings.length >= MAX_TOKENS_PER_FILE) {
@@ -1383,6 +1412,7 @@ const pythonHashlibWeakHash = defineRule({
   fix: 'Use hashlib.sha256 or a stronger algorithm, and a password hash such as hashlib.scrypt for passwords. If MD5 or SHA-1 is only a checksum with no security purpose, pass usedforsecurity=False to say so.',
   appliesTo: ['**/*.py'],
   check(ctx) {
+    if (!hasWords(ctx.text, 'hashlib')) return [];
     const masked = maskPythonSource(ctx.text);
     const calls = weakHashCalls(masked, ctx.text, () => {
       ctx.diagnostic?.('call-scan-work-limit', `${ctx.path}: too many nested hashlib calls; later calls were not checked`);
@@ -1456,6 +1486,7 @@ const pythonMarshalLoads = defineRule({
   fix: 'Use a data-only format such as JSON for untrusted input; only deserialize marshal data from trusted sources.',
   appliesTo: ['**/*.py'],
   check(ctx) {
+    if (!hasWords(ctx.text, 'marshal')) return [];
     const findings = [];
     for (const start of importedCalls(maskPythonSource(ctx.text), 'marshal', ['load', 'loads'])) {
       if (findings.length >= MAX_TOKENS_PER_FILE) {
@@ -1485,6 +1516,7 @@ const pythonShelveOpen = defineRule({
   fix: 'Use sqlite3 or a JSON file for data that can come from outside; only open shelve files that the program wrote itself.',
   appliesTo: ['**/*.py'],
   check(ctx) {
+    if (!hasWords(ctx.text, 'shelve')) return [];
     const findings = [];
     for (const start of importedCalls(maskPythonSource(ctx.text), 'shelve', ['open'])) {
       if (findings.length >= MAX_TOKENS_PER_FILE) {
@@ -1592,6 +1624,7 @@ const pythonXmlEtreeUnsafe = defineRule({
   fix: 'Read XML that can come from outside with defusedxml, which has the same functions, such as defusedxml.ElementTree.parse.',
   appliesTo: ['**/*.py'],
   check(ctx) {
+    if (!hasWords(ctx.text, 'xml')) return [];
     const masked = maskPythonSource(ctx.text);
     // This call makes the standard library parsers safe for the whole program.
     if (/\bdefuse_stdlib\s*\(/.test(masked)) return [];
@@ -1687,6 +1720,7 @@ const pythonSslUnverifiedContext = defineRule({
   fix: 'Use ssl.create_default_context() and configure trusted CA certificates instead of disabling verification.',
   appliesTo: ['**/*.py'],
   check(ctx) {
+    if (!hasWords(ctx.text, '_create_unverified_context')) return [];
     const findings = [];
     for (const start of sslUnverifiedContexts(maskPythonSource(ctx.text))) {
       if (findings.length >= MAX_TOKENS_PER_FILE) {
@@ -1717,6 +1751,7 @@ const pythonVerifyFalse = defineRule({
   fix: 'Remove verify=False. For a private certificate authority, pass its bundle: a path in verify with requests, an ssl.SSLContext with httpx.',
   appliesTo: ['**/*.py'],
   check(ctx) {
+    if (!hasWords(ctx.text, 'verify', 'False')) return [];
     const findings = [];
     for (const { index, module, fn } of verifyFalseCalls(maskPythonSource(ctx.text))) {
       if (findings.length >= MAX_TOKENS_PER_FILE) {

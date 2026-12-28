@@ -275,14 +275,22 @@ export async function loadConfig(options = {}) {
     configPath = candidate;
   } else {
     for (const candidate of [path.join(root, CONFIG_FILE), path.join(cwd, CONFIG_FILE)]) {
+      let discovered;
+      try {
+        discovered = await fs.lstat(candidate);
+      } catch (error) {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') continue;
+        throw new ConfigError(`could not resolve config file ${path.basename(candidate)}: ${error.code ?? error.message}`);
+      }
+      if (!discovered.isFile() && !discovered.isSymbolicLink()) continue;
       try {
         const stat = await fs.stat(candidate);
         if (stat.isFile()) {
           configPath = candidate;
           break;
         }
-      } catch {
-        // Not present, keep looking.
+      } catch (error) {
+        throw new ConfigError(`could not resolve config file ${path.basename(candidate)}: ${error.code ?? error.message}`);
       }
     }
   }

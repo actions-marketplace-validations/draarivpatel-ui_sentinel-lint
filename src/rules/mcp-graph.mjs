@@ -96,7 +96,7 @@ function npmAliasTarget(spec) {
   return { alias: aliasParts.name, target };
 }
 
-function canonicalRegistryPackageSpec(spec, depth = 0) {
+export function canonicalRegistryPackageSpec(spec, depth = 0) {
   const value = String(spec ?? '').trim();
   if (value.length === 0 || depth > 2) return null;
   const alias = npmAliasTarget(value);

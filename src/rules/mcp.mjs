@@ -17,7 +17,7 @@ import {
 } from './helpers.mjs';
 import { getMember, stringValue } from '../json-pos.mjs';
 import { collectMcpCredentials } from './mcp-credentials.mjs';
-import { buildMcpToxicGraph, filesystemServerArgumentScope, packageNameOf } from './mcp-graph.mjs';
+import { buildMcpToxicGraph, canonicalRegistryPackageSpec, filesystemServerArgumentScope, packageNameOf } from './mcp-graph.mjs';
 
 const DOCS = 'docs/rules.md#';
 
@@ -26,9 +26,21 @@ function serverName(server) {
 }
 
 
+function isIPv4Address(value) {
+  const parts = value.split('.');
+  return parts.length === 4 && parts.every((part) => /^(?:0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255);
+}
+
 export function isLoopback(hostname) {
   const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0';
+  if (host === 'localhost' || host === '::1') return true;
+  if (isIPv4Address(host)) return host.startsWith('127.') || host === '0.0.0.0';
+  const mappedDot = /^::ffff:(\d+(?:\.\d+){3})$/.exec(host);
+  if (mappedDot !== null) return isIPv4Address(mappedDot[1]) && mappedDot[1].startsWith('127.');
+  const mappedHex = /^::ffff:([0-9a-f]{1,4}):[0-9a-f]{1,4}$/.exec(host);
+  if (mappedHex === null) return false;
+  const upper = Number.parseInt(mappedHex[1], 16);
+  return upper >= 0x7f00 && upper <= 0x7fff;
 }
 
 export function collectInsecureUrls(text) {
@@ -42,10 +54,22 @@ export function collectInsecureUrls(text) {
   return urls;
 }
 
+const EXACT_REGISTRY_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+// `${env:VERSION}`, `${input:version}`, `${VERSION:-latest}` and `$env:VERSION`: the colon is part of the variable, not
+// of a URL or an alias.
+const COLON_VARIABLE = /\$\{[^{}]*\}|\$env:\w+/gi;
+
 export function isPinnedPackageSpec(spec) {
-  const trimmed = String(spec).trim();
+  const trimmed = String(spec).trim().replace(COLON_VARIABLE, () => '$VARIABLE');
   if (trimmed.length === 0) return true;
   if (/^(?:https?:|git\+|file:|\.{1,2}\/|\/)/i.test(trimmed)) return true;
+
+  const registry = canonicalRegistryPackageSpec(trimmed);
+  if (registry !== null) {
+    if (registry.version === null) return false;
+    return EXACT_REGISTRY_VERSION.test(registry.version.replace(/^=?v?/, ''));
+  }
 
   let version;
   if (trimmed.startsWith('@')) {

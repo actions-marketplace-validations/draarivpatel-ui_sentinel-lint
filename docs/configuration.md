@@ -110,8 +110,9 @@ Nothing is left out. More memory for Node.js makes such a scan fast again.
 Folders such as `node_modules`, `dist` and `vendor` are skipped. In a folder named
 `build` only Dockerfiles are read, at any depth, because such a folder can hold
 source or output. Folders in it that are too deep, cannot be read or are over the
-limit for files and folders are left out and do not make a scan incomplete. Put
-`build/**` into `exclude` to leave all of it out.
+limit for files and folders are left out and do not make a scan incomplete. Only one
+that cannot be read because too many files are open does. Put `build/**` into
+`exclude` to leave all of it out.
 
 Below `.github` only `.git` and `node_modules` are skipped, and a `build` folder is
 read in full. A `.github` inside a `build` folder is limited to Dockerfiles too.

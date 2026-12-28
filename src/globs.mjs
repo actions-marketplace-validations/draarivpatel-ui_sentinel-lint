@@ -92,9 +92,24 @@ export function globToRegExp(pattern) {
 }
 
 function normalizePath(filePath) {
-  let normalized = String(filePath).replace(/\\/g, '/');
+  let normalized = String(filePath);
+  if (normalized.includes('\\')) normalized = normalized.replace(/\\/g, '/');
   if (normalized.startsWith('./')) normalized = normalized.slice(2);
   return normalized;
+}
+
+/**
+ * True when a normalized path matches. Plain text at the end of a pattern, such as
+ * ".py", has to end the path as well. Most paths fail there, without the expression.
+ */
+function matchesNormalized(normalized, pattern) {
+  let glob = cache.get(pattern);
+  if (glob === undefined) {
+    const regexp = globToRegExp(pattern);
+    glob = { regexp, ending: pattern.split(/[*?{}[\]/\\]/).at(-1) };
+    cache.set(pattern, glob);
+  }
+  return normalized.endsWith(glob.ending) && glob.regexp.test(normalized);
 }
 
 /**
@@ -104,12 +119,7 @@ function normalizePath(filePath) {
  * @returns {boolean}
  */
 export function matchesGlob(filePath, pattern) {
-  let regexp = cache.get(pattern);
-  if (regexp === undefined) {
-    regexp = globToRegExp(pattern);
-    cache.set(pattern, regexp);
-  }
-  return regexp.test(normalizePath(filePath));
+  return matchesNormalized(normalizePath(filePath), pattern);
 }
 
 /**
@@ -119,8 +129,9 @@ export function matchesGlob(filePath, pattern) {
  * @returns {boolean}
  */
 export function matchesAnyGlob(filePath, patterns) {
+  const normalized = normalizePath(filePath);
   for (const pattern of patterns) {
-    if (matchesGlob(filePath, pattern)) return true;
+    if (matchesNormalized(normalized, pattern)) return true;
   }
   return false;
 }

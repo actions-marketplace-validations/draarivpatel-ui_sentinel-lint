@@ -93,3 +93,18 @@ test('assertValidGlob accepts ordinary patterns', () => {
   assert.doesNotThrow(() => assertValidGlob('**/*.mjs'));
   assert.doesNotThrow(() => assertValidGlob('.github/workflows/*.yml'));
 });
+
+test('a pattern decides the same as its whole regular expression', () => {
+  const parts = ['src', 'a', 'app.js', '.js', 'x.yaml', '/', '//', './', '*', '**/', '**', '?', '{js,ts}', '[a-c]', '[!a]', '.', '\\', ''];
+  const texts = ['src/app.js', 'a/x.yaml', 'app.js', '.js', 'a//app.js', '/app.js', 'src/a', 'x.yaml/', 'src/appxjs', 'a/b/c/app.ts', './a.js', 'src\\app.js', 'a\n.js', ''];
+  for (const one of parts) for (const two of parts) for (const three of parts) {
+    const pattern = one + two + three;
+    if (pattern === '') continue;
+    const regexp = globToRegExp(pattern);
+    for (const text of texts) {
+      const plain = text.replace(/\\/g, '/').replace(/^\.\//, '');
+      assert.equal(matchesGlob(text, pattern), regexp.test(plain), `${JSON.stringify(text)} against ${pattern}`);
+      assert.equal(matchesAnyGlob(text, ['no', pattern]), regexp.test(plain), `${JSON.stringify(text)} against any of ${pattern}`);
+    }
+  }
+});

@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { symlink } from 'node:fs/promises';
+import fs, { symlink } from 'node:fs/promises';
 import path from 'node:path';
+import timers from 'node:timers/promises';
+import { findUnscannedStarts } from '../src/unscanned-starts.mjs';
 import { walkRepository } from '../src/walk.mjs';
 import { makeTree } from './helpers.mjs';
 
@@ -188,4 +190,187 @@ test('stats count directories and visited files', async (t) => {
   assert.ok(walked.stats.directoriesVisited >= 2);
   assert.equal(walked.stats.filesVisited, 2);
   assert.equal(walked.stats.filesScanned, 2);
+});
+
+/** Calls of a file system function that run at the same time, each answered later than the one after it. More than `most` fail. */
+function slowDown(t, name, most = Infinity) {
+  const original = fs[name];
+  const seen = { now: 0, most: 0, calls: 0 };
+  t.mock.method(fs, name, async (...args) => {
+    seen.calls += 1;
+    if (seen.now >= most) throw Object.assign(new Error('too many open files'), { code: 'EMFILE' });
+    seen.now += 1;
+    seen.most = Math.max(seen.most, seen.now);
+    await new Promise((resolve) => { setTimeout(resolve, 40 - (seen.calls % 32)); });
+    try {
+      return await original(...args);
+    } finally {
+      seen.now -= 1;
+    }
+  });
+  return seen;
+}
+
+test('files and folders are read at the same time and used in order', async (t) => {
+  const names = Array.from({ length: 100 }, (_, index) => `d${index % 20}/f${String(index).padStart(3, '0')}.txt`);
+  const root = await makeTree(t, { ...Object.fromEntries(names.map((name) => [name, `${name}\n`])), 'd3/large.txt': 'x'.repeat(1_100_000), 'd4/image.bin': Buffer.from([1, 0, 0, 0, 2, 0, 0, 0]) });
+  const plain = await walkRepository(root, { maxFileSize: 2_000_000 });
+  const reads = slowDown(t, 'readFile');
+  const lists = slowDown(t, 'readdir');
+  const walked = await walkRepository(root, { maxFileSize: 2_000_000 });
+  assert.deepEqual(walked, plain);
+  assert.deepEqual(walked.files.map((file) => file.path), [...names, 'd3/large.txt'].sort());
+  assert.ok(walked.files.every((file) => file.name === 'large.txt' || file.text === `${file.path}\n`));
+  assert.ok(reads.most > 8 && reads.most <= 33, `${reads.most} files at the same time`);
+  assert.ok(lists.most > 8 && lists.most <= 32, `${lists.most} folders at the same time`);
+  assert.equal(reads.now + lists.now, 0);
+});
+
+test('a file limit starts no read that it does not need, and none is left behind', async (t) => {
+  const root = await makeTree(t, Object.fromEntries(Array.from({ length: 50 }, (_, index) => [`f${index}.txt`, 'text\n'])));
+  const reads = slowDown(t, 'readFile');
+  assert.equal((await walkRepository(root, { maxFiles: 3 })).files.length, 3);
+  assert.equal(reads.calls, 3);
+  const walked = await walkRepository(root, { maxText: 12 });
+  assert.equal(walked.files.length, 2);
+  assert.equal(walked.diagnostics[0].code, 'text-limit');
+  assert.equal(reads.now, 0);
+});
+
+for (const name of ['readFile', 'readdir']) {
+  const tree = Object.fromEntries(Array.from({ length: 100 }, (_, index) => [`d${index % 40}/f${index}.txt`, index % 20 === 0 ? 'x'.repeat(300_000) : `${index}\n`]));
+
+  test(`a low limit for open files leaves nothing out: ${name}`, async (t) => {
+    const root = await makeTree(t, tree);
+    const plain = await walkRepository(root);
+    const seen = slowDown(t, name, 3);
+    assert.deepEqual(await walkRepository(root), plain);
+    assert.equal(plain.files.length, 100);
+    assert.ok(seen.calls > (name === 'readFile' ? 100 : 41), 'some calls have failed and were made again');
+  });
+
+  test(`two walks at the same time under one low limit leave nothing out: ${name}`, async (t) => {
+    const root = await makeTree(t, tree);
+    const plain = await walkRepository(root);
+    const seen = slowDown(t, name, 3);
+    const walked = await Promise.all([walkRepository(root), walkRepository(root)]);
+    assert.deepEqual(walked.map(({ files, diagnostics }) => [files.length, diagnostics]), [[100, []], [100, []]]);
+    assert.deepEqual(walked, [plain, plain]);
+    assert.ok(seen.calls > (name === 'readFile' ? 200 : 82), 'some calls have failed and were made again');
+  });
+}
+
+for (const [name, first, others] of [['readFile', `${path.sep}f00.txt`, /[\\/]f(?:3[2-9]|[45]\d)\.txt$/], ['readdir', `${path.sep}d59`, /[\\/]d(?:[0-3]\d|4[0-3])$/]]) {
+  test(`after one call without a free open file, one is read after the other: ${name}`, async (t) => {
+    // Files are read from the first to the last, folders from the last to the first. The calls that
+    // started before the failure is known are not looked at: 32 files or 16 folders.
+    const names = Array.from({ length: 60 }, (_, index) => String(index).padStart(2, '0'));
+    const root = await makeTree(t, Object.fromEntries(names.map((id) => [name === 'readFile' ? `f${id}.txt` : `d${id}/a.txt`, 'text\n'])));
+    const plain = await walkRepository(root);
+    const original = fs[name];
+    for (const failures of [0, 1]) {
+      const seen = { now: 0, most: 0, late: 0, failed: 0 };
+      const mock = t.mock.method(fs, name, async (file, ...args) => {
+        if (String(file).endsWith(first) && seen.failed < failures) {
+          seen.failed += 1;
+          throw Object.assign(new Error('too many open files'), { code: 'EMFILE' });
+        }
+        seen.now += 1;
+        if (others.test(String(file))) {
+          seen.late += 1;
+          seen.most = Math.max(seen.most, seen.now);
+        }
+        await timers.setTimeout(2);
+        try {
+          return await original(file, ...args);
+        } finally {
+          seen.now -= 1;
+        }
+      });
+      assert.deepEqual(await walkRepository(root), plain);
+      mock.mock.restore();
+      assert.equal(seen.failed, failures);
+      assert.equal(seen.late, name === 'readFile' ? 28 : 44);
+      assert.equal(seen.most === 1, failures === 1, `${seen.most} at the same time with ${failures} failures`);
+    }
+  });
+}
+
+/** Every call for a path with this part fails with this code, and no time passes in a wait. */
+function failAll(t, name, code, part = 'late') {
+  const original = fs[name];
+  const seen = { waited: 0, longest: 0 };
+  t.mock.method(fs, name, (file, ...args) => (String(file).includes(part) ? Promise.reject(Object.assign(new Error(code), { code })) : original(file, ...args)));
+  t.mock.method(timers, 'setTimeout', async (ms) => {
+    seen.waited += ms;
+    seen.longest = Math.max(seen.longest, ms);
+  });
+  return seen;
+}
+
+for (const code of ['EMFILE', 'ENFILE']) {
+  test(`a walk that never gets an open file ends and says what is missing: ${code}`, async (t) => {
+    const root = await makeTree(t, { 'a.txt': 'a\n', 'late0.txt': 'x\n', 'late1.txt': 'x\n', 'late2.txt': 'x\n', 'z.txt': 'z\n' });
+    const seen = failAll(t, 'readFile', code);
+    const walked = await walkRepository(root);
+    assert.deepEqual(walked.files.map((file) => file.path), ['a.txt', 'z.txt']);
+    assert.deepEqual(walked.diagnostics, [0, 1, 2].map((index) => ({ code: 'unreadable-file', message: `could not read late${index}.txt: ${code}`, incomplete: true })));
+    assert.deepEqual(seen, { waited: 30_000, longest: 1000 });
+  });
+}
+
+test('a folder that never opens is reported after the same wait, another error at once', async (t) => {
+  const root = await makeTree(t, { 'a.txt': 'a\n', 'late/b.txt': 'b\n' });
+  const seen = failAll(t, 'readdir', 'EMFILE');
+  const missing = (code) => [{ code: 'unreadable-directory', message: `could not read directory late: ${code}`, incomplete: true }];
+  assert.deepEqual((await walkRepository(root)).diagnostics, missing('EMFILE'));
+  assert.equal(seen.waited, 30_000);
+  t.mock.restoreAll();
+  const denied = failAll(t, 'readdir', 'EACCES');
+  assert.deepEqual((await walkRepository(root)).diagnostics, missing('EACCES'));
+  assert.equal(denied.waited, 0);
+});
+
+test('a build folder is reported when too many files are open, and left out when it is closed', async (t) => {
+  const root = await makeTree(t, { 'a.txt': 'a\n', 'build/Dockerfile': 'FROM a\n' });
+  const folder = `${path.sep}build`;
+  const seen = failAll(t, 'readdir', 'EMFILE', folder);
+  const walked = await walkRepository(root);
+  assert.deepEqual(walked.diagnostics, [{ code: 'unreadable-directory', message: 'could not read directory build: EMFILE', incomplete: true }]);
+  assert.equal(walked.workflowsRead, false);
+  assert.equal(seen.waited, 30_000);
+  t.mock.restoreAll();
+  failAll(t, 'readdir', 'EACCES', folder);
+  assert.deepEqual((await walkRepository(root)).diagnostics, []);
+});
+
+test('very many folders that cannot be listed do not make a walk slow', async (t) => {
+  const root = await makeTree(t, { 'a.txt': 'a\n' });
+  const original = fs.readdir;
+  const folder = (name) => ({ name, isSymbolicLink: () => false, isDirectory: () => true, isFile: () => false });
+  t.mock.method(fs, 'readdir', async (directory, ...args) => {
+    if (/late\d+$/.test(String(directory))) throw Object.assign(new Error('closed'), { code: 'EACCES' });
+    return [...(await original(directory, ...args)), ...Array.from({ length: 30_000 }, (_, index) => folder(`late${index}`))];
+  });
+  const start = performance.now();
+  const walked = await walkRepository(root);
+  const time = performance.now() - start;
+  assert.equal(walked.files.length, 1);
+  assert.equal(walked.diagnostics.length, 30_000);
+  assert.ok(walked.diagnostics.every(({ code }) => code === 'unreadable-directory'));
+  // With a time that grows by the square of the number this takes more than half a minute.
+  assert.ok(time < 15_000, `took ${Math.round(time)} ms`);
+});
+
+test('the search in folders that are left out waits for a free open file as well', async (t) => {
+  const root = await makeTree(t, { 'dist/start.sh': 'gh workflow run a.yml -f x="$1"\n' });
+  const places = [{ relative: 'dist', absolute: path.join(root, 'dist'), isDirectory: true }];
+  const plain = await findUnscannedStarts(places);
+  assert.deepEqual([plain.files.length, plain.complete], [1, true]);
+  for (const name of ['readdir', 'open']) {
+    const original = fs[name];
+    let failures = 3;
+    t.mock.method(fs, name, (...args) => (failures-- > 0 ? Promise.reject(Object.assign(new Error('full'), { code: 'EMFILE' })) : original(...args)));
+  }
+  assert.deepEqual(await findUnscannedStarts(places), plain);
 });

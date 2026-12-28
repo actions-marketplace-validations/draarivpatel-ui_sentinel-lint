@@ -163,6 +163,48 @@ test('mcp/unpinned-npx-package flags the latest tag', async (t) => {
   assert.equal(byRule(result, 'mcp/unpinned-npx-package').length, 1);
 });
 
+test('mcp/unpinned-npx-package requires an exact registry version', async (t) => {
+  const cases = [
+    ['some-server@1.2.3', 0],
+    ['some-server@v1.2.3', 0],
+    ['some-server@=1.2.3', 0],
+    ['some-server@1.2.3-beta.1', 0],
+    ['some-server@1.2.3+build.5', 0],
+    ['@scope/server@2.0.0', 0],
+    ['alias@npm:other@1.2.3', 0],
+    ['@scope/alias@npm:@scope/other@1.2.3', 0],
+    ['some-server', 1],
+    ['some-server@latest', 1],
+    ['some-server@stable', 1],
+    ['some-server@next', 1],
+    ['some-server@^1.2.3', 1],
+    ['some-server@~1.2.3', 1],
+    ['some-server@1.2', 1],
+    ['some-server@1', 1],
+    ['some-server@1.2.x', 1],
+    ['some-server@*', 1],
+    ['some-server@1.2.3 || 2.0.0', 1],
+    ['@scope/server@beta', 1],
+    ['alias@npm:other@^1.2.3', 1],
+    ['some-server@${VERSION}', 1],
+    ['some-server@${env:VERSION}', 1],
+    ['some-server@${input:version}', 1],
+    ['some-server@${VERSION:-latest}', 1],
+    ['some-server@$env:VERSION', 1],
+    ['@scope/server@1.2.${env:PATCH}', 1],
+    ['alias@npm:other@${env:VERSION}', 1],
+    ['some-server@file:${workspaceFolder}/server', 0],
+    ['some-server@https://${env:HOST}/server-1.2.3.tgz', 0],
+  ];
+  for (const [spec, expected] of cases) {
+    const result = await scanTree(
+      t,
+      manifest(`      "command": "npx",\n      "args": ["-y", "${spec}"]`),
+    );
+    assert.equal(byRule(result, 'mcp/unpinned-npx-package').length, expected, spec);
+  }
+});
+
 test('mcp/unpinned-npx-package understands the package flag', async (t) => {
   const result = await scanTree(
     t,
@@ -250,6 +292,22 @@ test('mcp/insecure-remote-url flags a plaintext endpoint', async (t) => {
 test('mcp/insecure-remote-url allows loopback endpoints', async (t) => {
   const result = await scanTree(t, manifest('      "url": "http://127.0.0.1:8080/sse"'));
   assert.equal(byRule(result, 'mcp/insecure-remote-url').length, 0);
+});
+
+test('mcp/insecure-remote-url distinguishes loopback from unspecified addresses', async (t) => {
+  const cases = [
+    ['http://127.0.0.2:8080/sse', 0],
+    ['http://[::1]:8080/sse', 0],
+    ['http://[::ffff:127.0.0.1]:8080/sse', 0],
+    ['http://[::ffff:127.0.0.2]:8080/sse', 0],
+    ['http://0.0.0.0:8080/sse', 0],
+    ['http://[::]:8080/sse', 1],
+    ['http://192.0.2.1:8080/sse', 1],
+  ];
+  for (const [url, expected] of cases) {
+    const result = await scanTree(t, manifest(`      "url": "${url}"`));
+    assert.equal(byRule(result, 'mcp/insecure-remote-url').length, expected, url);
+  }
 });
 
 test('mcp/insecure-remote-url allows TLS endpoints', async (t) => {

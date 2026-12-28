@@ -1149,7 +1149,7 @@ export function collectPullRequestTargetCheckoutEvidence(input) {
       if (inputName !== 'ref' && inputName !== 'repository') continue;
       const paths = findExpressions(input.value).flatMap((found) => describeExpression(found.text, step.scope).paths);
       if (inputName === 'ref') {
-        if (!paths.some(isPullRequestHeadPath) && !(paths.length > 0 && /\brefs\/pull\//.test(input.value))) continue;
+        if (!paths.some(isPullRequestHeadPath) && !/\brefs\/pull\//.test(input.value)) continue;
         findings.push({
           line: input.valueLine,
           column: input.valueColumn,

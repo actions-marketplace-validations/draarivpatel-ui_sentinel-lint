@@ -13,11 +13,19 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 - A scan reads up to 100,000 files, no longer 20,000. A repository with a number between the two was an incomplete scan and is a complete one now, so its first scan takes longer and can report many more findings, all from files that were not read before. An input of a workflow or action can become a warning, because all of its callers are known now. A `maxFiles` in the configuration works as before.
 - A scan stops when the texts of the files take 40 percent of the memory that Node.js has, and at 1 GB at the latest. It is incomplete then, with `text-limit` as the reason, and the message says what helps. Before, such a scan could end without a report because the memory was full. A `maxFiles` above 100,000 raises the 1 GB too.
 - A report holds up to 300,000 findings, or fewer with little memory. A scan with more is incomplete, with `finding-scan-limit` as the reason, and leaves out those with the lowest severity first. Before, such a scan could end without a report.
+- A scan takes less time, most of all in large repositories. Many files are read at the same time, and text is only taken apart for a rule when the file has a word that this rule looks for. Findings, their order, exit codes and limits stay the same.
 - A scan needs less memory. The lines of a file are only split when a rule asks for them, a byte order mark no longer doubles the memory of a file, and the trees of very many Kubernetes, Compose, GitLab and CircleCI files are no longer all kept.
 
 ### Fixed
 
+- `actions/expression-dataflow` no longer keeps the old text of an emptied script file because of an `&` in text that is only written down, as in `echo "R&D" > log.txt` or `echo "url=...?a=1&b=2" >> "$GITHUB_OUTPUT"`. Text in a file that the script also uses still counts.
 - A scan no longer slows down when several files have the same content and many findings, or when `uses:` in a workflow has a very long path.
+- `actions/pull-request-target-checkout` now reports a privileged workflow that checks out a literal `refs/pull/.../head` or `refs/pull/.../merge` ref. Refs built from a value, as in `refs/pull/${{ inputs.pr }}/merge`, were already reported.
+- `container/remote-add` recognizes `--checksum` only before the source and destination. A download is no longer treated as verified when `--checksum` is its destination.
+- `mcp/unpinned-npx-package` requires an exact version for registry packages. Version ranges, partial versions, tags that can move and a variable such as `@${VERSION}` or `@${env:VERSION}` are reported; local paths and URL dependencies keep their existing behavior.
+- `mcp/insecure-remote-url` treats the whole IPv4 loopback range and IPv4-mapped IPv6 loopback addresses as local. `0.0.0.0` remains exempt.
+- A configuration file that exists but cannot be inspected now stops an automatically configured scan with exit code 2 instead of silently using defaults.
+- SARIF fingerprints for `mcp/invalid-config` stay the same when the same invalid JSON moves to another line.
 
 ## [0.17.0] - 2026-12-27
 

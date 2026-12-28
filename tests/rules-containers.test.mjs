@@ -532,6 +532,15 @@ test('container/remote-add accepts a checksummed remote artifact', async (t) => 
   assert.equal(byRule(result, 'container/remote-add').length, 0);
 });
 
+test('container/remote-add does not accept a checksum written as the destination', async (t) => {
+  const checksum = 'sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  const result = await dockerScan(
+    t,
+    `FROM example/base:1.0.0\nADD https://example.com/tool.tar.gz --checksum=${checksum}\nUSER app\n`,
+  );
+  assert.equal(byRule(result, 'container/remote-add').length, 1);
+});
+
 test('container/remote-add does not flag COPY instructions', async (t) => {
   const result = await dockerScan(t, 'FROM example/base:1.0.0\nCOPY artifacts/tool.tar.gz /tmp/\nUSER app\n');
   assert.equal(byRule(result, 'container/remote-add').length, 0);

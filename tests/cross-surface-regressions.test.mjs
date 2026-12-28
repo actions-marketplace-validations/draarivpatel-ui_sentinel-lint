@@ -3506,6 +3506,74 @@ test('text without a background command still lets a truncation end the finding'
   ]) assert.deepEqual(events('echo "$TAINTED" > fixture.sh\n' + before + '\n: > fixture.sh\nbash fixture.sh'), [], before);
 });
 
+test('text with an ampersand that is only written down starts nothing in the background', () => {
+  const run = (rest) => events('echo "$TAINTED" > fixture.sh\n' + rest + '\nbash fixture.sh');
+  const empty = '\n: > fixture.sh';
+  for (const before of [
+    'echo "R&D" > log.txt',
+    'echo "R&D" >> logs/build.log\necho "Q&A" >> logs/build.log',
+    'echo "R&D" >&2',
+    'echo "R&D" > /dev/null 2>&1',
+    'echo "R&D $HOME" > log.txt',
+    'printf "a & b\\n" > notes.md',
+    'echo "url=https://example.com/?a=1&b=2" >> "$GITHUB_OUTPUT"',
+    'echo "R&D" >> $GITHUB_STEP_SUMMARY',
+    "cat > log.txt <<'EOF'\nR & D\nEOF",
+  ]) assert.deepEqual(run(before + empty), [], before);
+  const later = `echo '(sleep 1; echo "$TAINTED" > fixture.sh) &'`;
+  for (const before of [
+    later + ' > other.sh\nbash other.sh',
+    later + ' > other.sh\n./other.sh',
+    later + ' > log.txt\nbash log.txt',
+    later + ' > log.txt\n. ./log.txt',
+    later + ' > log.txt\ncat log.txt | bash',
+    later + ' > log.txt\nN=log\nbash "$N.txt"',
+    later + ' > log.txt\ncat *.txt | bash',
+    later + ' > log.txt\nls | xargs -n 1 bash',
+    'bash < log.txt\n' + later + ' > log.txt',
+    later + ' >> "$GITHUB_OUTPUT"\nbash "$GITHUB_OUTPUT"',
+    later + ' > CMakeLists.txt\ncmake .',
+    later + ' > Makefile\nmake',
+    later + ' > >(bash)',
+    '{ ' + later + ' >&2; } 2>&1 | bash',
+    'exec 2> other.sh\n' + later + ' >&2\nbash other.sh',
+    'echo "$(sleep 1; echo "$TAINTED" > fixture.sh &)" > log.txt',
+    'cat > log.txt <<EOF\n$( (sleep 1; echo "$TAINTED" > fixture.sh) & )\nEOF',
+    'echo fixed > log.txt <<EOF\n$( (sleep 1; echo "$TAINTED" > fixture.sh) & )\nEOF',
+    later + ' > "$FILE"\nbash "$FILE"',
+  ]) assert.ok(run(before + empty).length > 0, before);
+  assert.ok(run(later + ' > log.txt' + empty + '\nbash log.txt').length > 0);
+});
+
+test('a written notes file found by a glob, a variable ending or another case is still run', () => {
+  const run = (rest) => events('echo "$TAINTED" > fixture.sh\n' + rest + '\nbash fixture.sh');
+  const empty = '\n: > fixture.sh';
+  const later = `echo '(sleep 1; echo "$TAINTED" > fixture.sh) &'`;
+  for (const before of [
+    later + ' > log.txt\nfor f in [lc]og.txt; do bash "$f"; done',
+    later + ' > log.txt\nbash {l,c}og.txt',
+    later + ' > log.txt\ncat "$N.txt" | bash',
+    later + ' > log.txt\ncat "${N}.txt" | bash',
+    later + ' > log.txt\ncat "$N".txt | bash',
+    later + ' > log.txt\ncat "$N.TXT" | bash',
+    later + ' > log.txt\ncat "${N:-x}.txt" | bash',
+    later + ' > log.txt\ncat "$1.txt" | bash',
+    later + ' > notes.log\ncat "$N.log" | bash',
+    later + ' > log.txt\ncat "$N.md" | bash',
+    later + ' > log.txt\ncat "$N.csv" | bash',
+    later + ' > log.txt\nbash LOG.txt',
+    later + ' > LOG.txt\nbash log.txt',
+  ]) assert.ok(run(before + empty).length > 0, before);
+  for (const before of [
+    later + ' > log.txt\n[ -f x ]',
+    later + ' > log.txt\n{ echo x; }',
+    later + ' > log.txt\ncat "$N.sh" | bash',
+    later + ' > log.txt\ncat "${N}x.txt" | bash',
+    later + ' > LOG.TXT',
+    'echo "Find R&D" > log.txt',
+  ]) assert.deepEqual(run(before + empty), [], before);
+});
+
 test('an uncertain argument overwrite keeps previously tracked file contents', () => {
   for (const overwrite of [
     'echo "$(sed s/x/y/ fixture.sh)" > fixture.sh',

@@ -68,7 +68,10 @@ export function artifactUri(filePath) {
  * @returns {string}
  */
 export function fingerprintFor(finding) {
-  const material = [finding.ruleId, finding.file ?? '', finding.message].join('\u0000');
+  const message = finding.ruleId === 'mcp/invalid-config'
+    ? finding.message.replace(/ at line \d+, column \d+\.$/, '.')
+    : finding.message;
+  const material = [finding.ruleId, finding.file ?? '', message].join('\u0000');
   return createHash('sha256').update(material, 'utf8').digest('hex').slice(0, 32);
 }
 

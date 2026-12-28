@@ -606,10 +606,12 @@ const remoteAdd = defineRule({
   match: isDockerfile,
   check(ctx) {
     const findings = [];
-    for (const instruction of collectDockerInstructions(ctx.text)) {
+    const collected = collectDockerInstructionResult(ctx.text);
+    for (const instruction of collected.instructions) {
       if (instruction.instruction !== 'ADD') continue;
       if (!/https?:\/\//i.test(instruction.text)) continue;
-      if (/(?:^|\s)--checksum=/.test(instruction.text)) continue;
+      const { flags } = extractDockerBuilderFlags(instruction.text, collected.escapeToken);
+      if (flags.some((flag) => flag.startsWith('--checksum='))) continue;
       findings.push({
         line: instruction.line,
         column: instruction.column,

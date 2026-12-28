@@ -276,6 +276,13 @@ test('the rules command lists every active rule', async (t) => {
   assert.match(result.stdout, new RegExp(`${RULE_COUNT} active rules`));
 });
 
+test('the rules command accepts a file path', async (t) => {
+  const root = await makeTree(t, CLEAN_TREE);
+  const result = await runCli(['rules', 'src/app.js'], root);
+  assert.equal(result.code, EXIT_CODES.ok);
+  assert.match(result.stdout, new RegExp(`${RULE_COUNT} active rules`));
+});
+
 test('the rules command accepts a JSON format', async (t) => {
   const root = await makeTree(t, CLEAN_TREE);
   const result = await runCli(['rules', '--format', 'json'], root);

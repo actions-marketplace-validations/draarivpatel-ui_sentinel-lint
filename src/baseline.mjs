@@ -40,10 +40,10 @@ function compareEntries(left, right) {
 }
 
 /**
- * The SARIF fingerprint, except that the parse position is removed from the one
- * built in message that carries it, so a broken manifest still matches after
- * lines move. A finding with the lower severity of its rule gets a mark, because
- * who accepted that has not accepted the higher one.
+ * The finding fingerprint, with a mark when the finding has the lower severity
+ * of its rule, because who accepted that has not accepted the higher one.
+ * Invalid MCP messages are normalized here as well as in fingerprintFor, so
+ * baseline entries written by older versions keep the same hash.
  */
 function baselineFingerprint(finding, isLesser = finding.lesser === true) {
   if (isLesser) return createHash('sha256').update(`${baselineFingerprint(finding, false)} lesser`).digest('hex').slice(0, 32);

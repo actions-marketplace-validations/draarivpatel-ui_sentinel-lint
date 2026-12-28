@@ -208,6 +208,19 @@ test('finds settings in the objects of a list', async (t) => {
   assert.deepEqual(byRule(chosen, RULE_ID), []);
 });
 
+test('plain and indented heredocs allow an indented delimiter', async (t) => {
+  const cases = [
+    ['plain spaces', 'resource "aws_s3_bucket" "real" {\n  policy = <<EOT\n  EOT\n  acl = "public-read"\n}\n'],
+    ['plain tab and trailing space', 'resource "aws_s3_bucket" "real" {\n  policy = <<EOT\n\tEOT \n  acl = "public-read"\n}\n'],
+    ['plain CRLF', 'resource "aws_s3_bucket" "real" {\r\n  policy = <<EOT\r\n  EOT\r\n  acl = "public-read"\r\n}\r\n'],
+    ['indented', 'resource "aws_s3_bucket" "real" {\n  policy = <<-EOT\n    EOT\n  acl = "public-read"\n}\n'],
+  ];
+  for (const [name, text] of cases) {
+    const result = await scanTree(t, { 'main.tf': text });
+    assert.equal(byRule(result, 'terraform/public-bucket-acl').length, 1, name);
+  }
+});
+
 // In groups, so that the limit does not depend on how many pieces and rules there are.
 const BROKEN_PIECES = [
   '{', '}', '"${', '"', '/*', '/* x', '<<A\n', '<<A', 'resource "a" ', 'a ', 'acl=', 'acl=(', '{acl=x\n', '"${{', '%{', '\\', '<<-A\nB\n', 'acl="${x}"\n',

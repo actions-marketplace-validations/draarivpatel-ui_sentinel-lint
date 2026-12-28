@@ -971,6 +971,38 @@ test('actions/pull-request-target-checkout flags a refs/pull checkout', async (t
   assert.equal(byRule(result, 'actions/pull-request-target-checkout').length, 1);
 });
 
+test('actions/pull-request-target-checkout flags a literal refs/pull checkout', async (t) => {
+  for (const ref of ['refs/pull/123/head', 'refs/pull/123/merge']) {
+    const result = await scanTree(
+      t,
+      workflow([
+        'on: pull_request_target',
+        'jobs:',
+        '  b:',
+        '    steps:',
+        `      - uses: actions/checkout@${PINNED}`,
+        '        with:',
+        `          ref: ${ref}`,
+      ]),
+    );
+    assert.equal(byRule(result, 'actions/pull-request-target-checkout').length, 1, ref);
+  }
+
+  const safe = await scanTree(
+    t,
+    workflow([
+      'on: pull_request_target',
+      'jobs:',
+      '  b:',
+      '    steps:',
+      `      - uses: actions/checkout@${PINNED}`,
+      '        with:',
+      '          ref: refs/heads/main',
+    ]),
+  );
+  assert.equal(byRule(safe, 'actions/pull-request-target-checkout').length, 0);
+});
+
 test('actions/pull-request-target-checkout flags a multiline ref expression', async (t) => {
   const result = await scanTree(
     t,

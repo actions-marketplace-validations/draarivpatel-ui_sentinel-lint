@@ -166,6 +166,13 @@ Engine changes must preserve three properties:
 - determinism: file order, finding order and severity counts are stable
 - bounded output: diagnostics are capped, as are pathological finding counts
 
+To see what a change does to the time of a scan, compare it with another checkout.
+The command makes its own files, and removes them, in about a minute:
+
+```bash
+node scripts/benchmark.mjs 10000 ../sentinel-lint-main
+```
+
 ## Pull requests
 
 Open the pull request against `main` and fill in the template. A change is

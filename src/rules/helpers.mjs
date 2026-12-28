@@ -266,70 +266,88 @@ const PRIVATE_KEY_KIND = 'private key block';
 /**
  * Vendor token shapes. These are regexes over synthetic formats only; no real
  * credential is embedded anywhere in this package.
+ * `part` matches something that every text with this shape has in it.
  */
 const TOKEN_PATTERNS = Object.freeze([
   {
     kind: 'AWS access key id',
+    part: 'AKIA',
     regex: /\bAKIA[0-9A-Z]{16}\b/g,
   },
   {
     kind: 'GitHub token',
+    part: 'gh[pousr]_',
     regex: /\bgh[pousr]_[A-Za-z0-9]{36}\b/g,
   },
   {
     kind: 'GitHub fine grained token',
+    part: 'github_pat_',
     regex: /\bgithub_pat_[A-Za-z0-9_]{22,}\b/g,
   },
   {
     kind: 'Slack token',
+    part: 'xox[baprs]-',
     regex: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
   },
   {
     kind: 'Stripe live key',
+    part: '[sr]k_live_',
     regex: /\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b/g,
   },
   {
     kind: 'Google API key',
+    part: 'AIza',
     // A key may end in a hyphen, where no word boundary follows.
     regex: /\bAIza[0-9A-Za-z_-]{35}(?:\b|(?![0-9A-Za-z_-]))/g,
   },
   {
     kind: 'npm token',
+    part: 'npm_',
     regex: /\bnpm_[A-Za-z0-9]{36}\b/g,
   },
   {
     kind: 'Anthropic API key',
+    part: 'sk-',
     regex: /\bsk-ant-[A-Za-z0-9_-]{20,}\b/g,
   },
   {
     kind: 'OpenAI style API key',
+    part: 'sk-',
     regex: /\bsk-(?!ant-)[A-Za-z0-9]{32,}\b/g,
   },
   {
     // Such a key holds the marker T3BlbkFJ. Without it, only a long run without
     // hyphens counts, because "sk-proj-" also starts class and file names.
     kind: 'OpenAI API key',
+    part: 'sk-',
     regex: /\bsk-(?:proj|svcacct|admin)-(?:[A-Za-z0-9_-]{20,100}?T3BlbkFJ[A-Za-z0-9_-]{20,100}|(?=[A-Za-z]{0,100}[0-9])[A-Za-z0-9]{32,100})\b/g,
   },
   {
     kind: 'Hugging Face token',
+    part: 'hf_',
     regex: /\bhf_[A-Za-z0-9]{30,}\b/g,
   },
   {
     kind: 'Neon API key',
+    part: 'napi_',
     regex: /\bnapi_[A-Za-z0-9]{64}\b/g,
   },
   {
     // Generated passwords have 12 characters in mixed case. Without a digit the
     // text may be a name such as npg_createClient, so it has to stand in a URL.
     kind: 'Neon database password',
+    part: 'npg_',
     regex: /\bnpg_(?=[a-z0-9]*[A-Z])(?=[A-Z0-9]*[a-z])(?:(?=[A-Za-z]*[0-9])[A-Za-z0-9]{12}\b|(?<=:npg_)[A-Za-z]{12}(?=@))/g,
   },
   {
     kind: PRIVATE_KEY_KIND,
+    part: 'PRIVATE KEY',
     regex: /-----BEGIN (?:(?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----/g,
   },
 ]);
+
+// One look for all parts, because nearly every text has none of them.
+const ANY_TOKEN_RE = new RegExp([...new Set(TOKEN_PATTERNS.map(({ part }) => part))].join('|'));
 
 /**
  * True when a source line is clearly a documentation placeholder rather than
@@ -426,6 +444,7 @@ function isBareKeyHeader(text, end, tail) {
  */
 export function findTokenMatches(text) {
   const matches = [];
+  if (!ANY_TOKEN_RE.test(text)) return matches;
   let tail = null;
   for (const { kind, regex } of TOKEN_PATTERNS) {
     regex.lastIndex = 0;

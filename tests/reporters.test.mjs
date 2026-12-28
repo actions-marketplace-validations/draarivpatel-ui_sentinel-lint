@@ -94,6 +94,24 @@ test('fingerprints do not depend on the line number', () => {
   assert.equal(fingerprintFor(first), fingerprintFor(second));
 });
 
+test('invalid MCP config fingerprints ignore only the parse position', async (t) => {
+  const first = await scanTree(t, { '.mcp.json': '{ "mcpServers": nope }\n' });
+  const moved = await scanTree(t, { '.mcp.json': '\n\n{ "mcpServers": nope }\n' });
+  const before = first.findings.find((finding) => finding.ruleId === 'mcp/invalid-config');
+  const after = moved.findings.find((finding) => finding.ruleId === 'mcp/invalid-config');
+  assert.ok(before !== undefined && after !== undefined);
+  assert.notEqual(before.message, after.message);
+  assert.equal(fingerprintFor(before), fingerprintFor(after));
+  assert.notEqual(
+    fingerprintFor(before),
+    fingerprintFor({ ...after, message: 'MCP configuration is not valid JSON: different at line 9, column 2.' }),
+  );
+
+  const beforeResult = toSarif(first).runs[0].results.find((result) => result.ruleId === 'mcp/invalid-config');
+  const afterResult = toSarif(moved).runs[0].results.find((result) => result.ruleId === 'mcp/invalid-config');
+  assert.deepEqual(beforeResult.partialFingerprints, afterResult.partialFingerprints);
+});
+
 test('formatSarif emits parseable text with a trailing newline', () => {
   const text = formatSarif(makeResult());
   assert.equal(text.endsWith('\n'), true);
