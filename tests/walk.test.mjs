@@ -374,3 +374,20 @@ test('the search in folders that are left out waits for a free open file as well
   }
   assert.deepEqual(await findUnscannedStarts(places), plain);
 });
+
+test('the directory entry limit stops the walk and reports it without a large listing', async (t) => {
+  const root = await makeTree(t, { 'a.txt': 'a\n' });
+  let calls = 0;
+  t.mock.method(fs, 'readdir', async () => {
+    calls += 1;
+    return { length: 1_000_001, sort() {} };
+  });
+  const walked = await walkRepository(root);
+  assert.equal(calls, 1);
+  assert.equal(walked.stats.limitReached, true);
+  assert.equal(walked.workflowsRead, false);
+  assert.deepEqual(walked.files, []);
+  assert.deepEqual(walked.diagnostics, [
+    { code: 'entry-limit', message: 'stopped listing after 1000000 directory entries', incomplete: true },
+  ]);
+});

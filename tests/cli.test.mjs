@@ -283,6 +283,25 @@ test('the rules command accepts a file path', async (t) => {
   assert.match(result.stdout, new RegExp(`${RULE_COUNT} active rules`));
 });
 
+test('the rules command reads the config next to a file target', async (t) => {
+  const root = await makeTree(t, {
+    '.sentinelrc.json': '{}',
+    'sub/.sentinelrc.json': '{ "rules": { "repo/missing-security-policy": "off" } }',
+    'sub/main.tf': 'resource "aws_s3_bucket" "example" {}\n',
+  });
+  const result = await runCli(['rules', 'sub/main.tf'], root);
+  assert.equal(result.code, EXIT_CODES.ok);
+  assert.equal(result.stdout.includes('repo/missing-security-policy'), false);
+  assert.match(result.stdout, new RegExp(`${RULE_COUNT - 1} active rules`));
+});
+
+test('the rules command keeps the usage error for a path that does not exist', async (t) => {
+  const root = await makeTree(t, CLEAN_TREE);
+  const result = await runCli(['rules', 'no-such-file.tf'], root);
+  assert.equal(result.code, EXIT_CODES.usage);
+  assert.match(result.stderr, /rules path not found: no-such-file\.tf/);
+});
+
 test('the rules command accepts a JSON format', async (t) => {
   const root = await makeTree(t, CLEAN_TREE);
   const result = await runCli(['rules', '--format', 'json'], root);

@@ -1,0 +1,19 @@
+{
+  "name": "sentinel-lint-agent-sdk-example",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node run.mjs",
+    "test": "node --test review.test.mjs"
+  },
+  "dependencies": {
+    "@ai-sdk/mcp": "2.0.122",
+    "ai": "7.1.20",
+    "zod": "4.6.7"
+  }
+}

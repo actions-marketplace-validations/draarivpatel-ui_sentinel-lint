@@ -1457,11 +1457,12 @@ test('compose rules read both services when a name is twice below services', asy
 test('compose rules stay fast when many services keys use the same mapping', async (t) => {
   const count = 20_000;
   const base = ['x-base: &base', ...UNSAFE_APP, ...Array.from({ length: count }, (_, index) => `  s${index}: {}`)];
-  for (const line of ['services: {<<: *base}', 'services: *base', '---\nservices: *base']) {
+  // Only services in the same document can refer to the base mapping.
+  for (const [line, expected] of [['services: {<<: *base}', 1], ['services: *base', 1], ['---\nservices: *base', 0]]) {
     const start = performance.now();
     const result = await composeScan(t, [...base, ...Array.from({ length: count }, () => line)].join('\n'));
     assert.deepEqual(result.diagnostics, [], line);
-    for (const rule of MERGED_SERVICE_RULES) assert.equal(byRule(result, rule).length, 1, `${line} ${rule}`);
+    for (const rule of MERGED_SERVICE_RULES) assert.equal(byRule(result, rule).length, expected, `${line} ${rule}`);
     assert.ok(performance.now() - start < 5000, line);
   }
 });

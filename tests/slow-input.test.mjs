@@ -30,7 +30,7 @@ const INPUTS = {
   'one object in many broken parts': ['k8s/a.yaml', '{kind: Pod}\n'.repeat(55_000)],
   'template actions': ['k8s/a.yaml', `a: ${fill('{{ x }} ')}\n`],
   'nested aliases': ['k8s/a.yaml', `x0: &x0 [a]\n${Array.from({ length: 150 }, (_, i) => `x${i + 1}: &x${i + 1} [${`*x${i}, `.repeat(9)}]\n`).join('')}args: *x150\n`],
-  'one context used many times': ['k8s/a.yaml', `x: &x {${fill('a: 1, ')}}\n${'---\nsecurityContext: {<<: *x}\n'.repeat(3000)}`],
+  'one context used many times': ['k8s/a.yaml', `x: &x {${fill('a: 1, ')}}\ncontainers:\n${'- securityContext: {<<: *x}\n'.repeat(3000)}`],
   'downloads in a Dockerfile': ['Dockerfile', `FROM a\nRUN ${fill('curl ')}\n`],
   'exec calls on one line': ['a.js', `child_process;${fill('a.exec(b);')}`],
   'exec calls on a regex': ['a.js', `child_process;const a = /x/;${fill('a.exec(b);')}`],
@@ -150,11 +150,11 @@ const LARGE_INPUTS = {
   'one long blank shell for many steps': [W, `x: &x "${lines(' ')}"\n${HEAD}${lines('      - {run: a, shell: *x}\n', 40_000)}`],
   'one long version for many orbs': ['.circleci/config.yml', `x: &x "a@${lines('1')}"\norbs:\n${numbered((i) => `  a${i}: *x\n`, HALF / 14)}`],
   'one pod template used many times': ['k8s/a.yaml', `x: &x {${lines('spec: {a: 1}, ', HALF / 2)}}\ny: &y {${lines('template: *x, ', HALF / 2)}}\nkind: List\nitems: [${lines('{kind: Deployment, spec: *y}, ', HALF / 2)}]\n`, true],
-  'one list of merged settings for many pods': ['k8s/a.yaml', `x: &x [${lines('{a: 1}, ')}]\n${lines('---\nkind: Pod\nspec: {<<: *x}\n')}`],
-  'two lists of merged settings for many pods': ['k8s/a.yaml', `x: &x [${lines('{a: 1}, ')}]\n${lines('---\nkind: Pod\nspec: {<<: [*x, *x]}\n')}`, true],
-  'one chain of merged annotations for many pods': ['k8s/a.yaml', `x:\n  - &m0 {container.apparmor.security.beta.kubernetes.io/a: unconfined}\n${numbered((i) => `  - &m${i + 1} {<<: *m${i}}\n`, 16000)}${lines('---\nkind: Pod\nmetadata: {annotations: *m16000}\nspec: {}\n')}`],
+  'one list of merged settings for many pods': ['k8s/a.yaml', `x: &x [${lines('{a: 1}, ')}]\nkind: PodList\nitems:\n${lines('- spec: {<<: *x}\n')}`],
+  'two lists of merged settings for many pods': ['k8s/a.yaml', `x: &x [${lines('{a: 1}, ')}]\nkind: PodList\nitems:\n${lines('- spec: {<<: [*x, *x]}\n')}`, true],
+  'one chain of merged annotations for many pods': ['k8s/a.yaml', `x:\n  - &m0 {container.apparmor.security.beta.kubernetes.io/a: unconfined}\n${numbered((i) => `  - &m${i + 1} {<<: *m${i}}\n`, 16000)}kind: PodList\nitems:\n${lines('- metadata: {annotations: *m16000}\n  spec: {}\n')}`],
   'one list of ports for many containers': ['k8s/a.yaml', `x: &x [${lines('{hostPort: 0}, ')}]\nkind: Pod\nspec:\n  containers:\n${lines('  - {ports: *x}\n')}`],
-  'one list of containers for many pods': ['k8s/a.yaml', `x: &x [${lines('{ports: [a]}, ')}]\n${lines('---\nkind: Pod\nspec: {containers: *x}\n')}`],
+  'one list of containers for many pods': ['k8s/a.yaml', `x: &x [${lines('{ports: [a]}, ')}]\nkind: PodList\nitems:\n${lines('- spec: {containers: *x}\n')}`],
   'one env for many steps': [W, `${MANY_NAMES}${HEAD}${lines('      - {run: a, env: *x}\n')}`, true],
   'one with for many steps': [W, `${MANY_NAMES}${HEAD}${lines('      - {uses: a, with: *x}\n')}`, true],
   'one with for many steps of many jobs': [W, `${MANY_NAMES}y: &y\n${lines('  - {uses: a, with: *x}\n', HALF / 2)}${JOBS}${numbered((i) => `  j${i}: {steps: *y}\n`, HALF / 60)}`, true],
@@ -255,7 +255,22 @@ test('stays fast: a very long path in uses, which lowers no finding', async (t) 
   assert.deepEqual(await severities('./.github/actions/x'), [['.github/workflows/a.yml', false]]);
   assert.deepEqual(await severities('owner/repo@v1'), [['.github/workflows/a.yml', true]]);
   const start = process.cpuUsage();
-  for (const path of [`./${'../'.repeat(330_000)}x`, `owner/repo/${'../'.repeat(330_000)}x@v1`]) assert.deepEqual(await severities(path), [['.github/workflows/a.yml', false]]);
+  for (const path of [`./${'../'.repeat(330_000)}x`, `owner/repo/${'../'.repeat(330_000)}x@v1`, `owner/repo@${'v'.repeat(1_000_000)}`]) assert.deepEqual(await severities(path), [['.github/workflows/a.yml', false]]);
   const { user } = process.cpuUsage(start);
   assert.ok(user / 1000 < LIMIT_MS, `${user / 1000} ms`);
+});
+
+test('stays fast: a hostile HTML page grows linearly', async (t) => {
+  const line = "document.write(['a'].join(''));\n";
+  const page = (size) => `<script>${line.repeat(Math.floor(size / line.length))}</script>`;
+  const measure = async (size) => {
+    const started = process.cpuUsage();
+    await scanTree(t, { 'test/a.html': page(size) });
+    const used = process.cpuUsage(started);
+    return (used.user + used.system) / 1000;
+  };
+  const small = await measure(250_000);
+  const large = await measure(500_000);
+  // Doubling a linear scan costs about twice as much, not four times as much.
+  assert.ok(large < small * 2.25 + 150, `250 KB: ${small.toFixed(0)} ms, 500 KB: ${large.toFixed(0)} ms`);
 });

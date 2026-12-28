@@ -6,10 +6,28 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
+- Added a checkout-only `examples/agent-sdk` program that shows how an agent SDK can drive the read only MCP server. Its offline run uses a fake model on a temporary repository, needs no key, prints the scanner's own fix preview and writes nothing.
+
+### Fixed
+
+- `mcp/unpinned-npx-package` says that a variable picks the package only when the variable stands in the package name. When the variable stands in the version, as in `some-server@${V:-a/b}` or `@scope/server@${V:-a@b}`, the message is the ordinary no-exact-version one again, like `some-server@${VERSION}` already got, instead of blaming the package name.
+- `mcp/unpinned-npx-package` no longer treats a spec whose variable is left unclosed, as in `some-server@${V:-${D}`, as a pinned version. A shell or the MCP client leaves such a variable unresolved, so the rule reports it; nested defaults, closed or not, are still read once however deep, and 200,000 nested characters take milliseconds.
+- `repo/committed-dotenv` reports a value with the shape of a US social security number, as in `ID=123-45-6789`, whatever the name of the setting says; before 0.18.0 such a line was a warning. Names that say TOTP or end in `_SEC` keep their warning, and durations such as `TIMEOUT_SEC=30` and `INTERVAL_SEC=5` stay quiet.
+
+## [0.18.0] - 2026-12-28
+
+### Added
+
 - Added `terraform/rds-global-cluster-unencrypted`, which reports an RDS global cluster that turns storage encryption off. Contributed by [@haseemajaz](https://github.com/haseemajaz) in [#241](https://github.com/draarivpatel-ui/sentinel-lint/pull/241).
 
 ### Changed
 
+- `repo/dangerous-eval` and `repo/dangerous-html-sink` report a call in a test, a fixture or a benchmark as a warning, no longer as an error, when the file writes the whole value itself, as in `eval("1 + 1")`. In a plain `<script>` block on an HTML test page, writing only quoted strings with `document.write(["a", "b"].join(""))` also gets a warning, unless a `<` or `>` stands before it in the block or the page holds `<svg>`, `<math>`, `<frameset>` or a broken comment. A note says why. Parameters, imports and unknown call results stay errors. In the GitHub Action, whose default is `fail-on: high`, these findings no longer fail the build. On the command line the default `--fail-on warning` still fails for them, `--fail-on error` does not. `"lowerTestFindings": false` in the configuration turns this off, and [the documentation](docs/configuration.md#findings-in-tests) has the list of names. Baselines and fingerprints stay valid.
+- `repo/hardcoded-token` no longer reports tokens that only count up or down or repeat a character, tokens of Slack, Anthropic and fine-grained ones of GitHub that are only words, closed private key blocks without a key in them, and a few examples that services print in their documentation. Nothing else changes for tokens, in tests either.
+- `repo/dangerous-eval` no longer reports a function that is declared with the name `eval`, and calls without an argument.
+- `repo/dangerous-html-sink` no longer reports numbers such as `value.toFixed(2)`, a condition with fixed text on both sides, fixed text in `document.write` and `dangerouslySetInnerHTML`, optional properties of types, and reads in the first argument of `expect` or `assert`.
+- `repo/child-process-injection` no longer reports `7z`, `unzip` and a few other tools that start no program, when they get a list of arguments, as in `exec.exec('7z', ['x', file])` of `@actions/exec`.
+- `repo/committed-dotenv` no longer reports files with only placeholders and harmless settings, such as `PORT=3000`. When a doubtful comment needs a location, it points to the first harmless setting; a file with only empty values and placeholders is not reported.
 - A scan reads up to 100,000 files, no longer 20,000. A repository with a number between the two was an incomplete scan and is a complete one now, so its first scan takes longer and can report many more findings, all from files that were not read before. An input of a workflow or action can become a warning, because all of its callers are known now. A `maxFiles` in the configuration works as before.
 - A scan stops when the texts of the files take 40 percent of the memory that Node.js has, and at 1 GB at the latest. It is incomplete then, with `text-limit` as the reason, and the message says what helps. Before, such a scan could end without a report because the memory was full. A `maxFiles` above 100,000 raises the 1 GB too.
 - A report holds up to 300,000 findings, or fewer with little memory. A scan with more is incomplete, with `finding-scan-limit` as the reason, and leaves out those with the lowest severity first. Before, such a scan could end without a report.
@@ -18,13 +36,16 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
-- `actions/expression-dataflow` no longer keeps the old text of an emptied script file because of an `&` in text that is only written down, as in `echo "R&D" > log.txt` or `echo "url=...?a=1&b=2" >> "$GITHUB_OUTPUT"`. Text in a file that the script also uses still counts.
+- `repo/dangerous-html-sink` no longer needs very long for a page with many `.innerHTML =` in one comment.
+- The `rules` command now reads the `.sentinelrc.json` next to a file target, like `scan` and `pin` already did, instead of falling back to the configuration in the current folder. A path that does not exist now stops with a usage error; on 0.17.0 it listed the rules and ended with 0. Contributed by [@arry043](https://github.com/arry043) in [#249](https://github.com/draarivpatel-ui/sentinel-lint/pull/249).
+- `actions/expression-dataflow` no longer keeps the old text of an emptied script file because of an `&` in text that is only written down, as in `echo "R&D" > log.txt` or `echo "url=...?a=1&b=2" >> "$GITHUB_OUTPUT"`. A notes file that is only written into and never run stays quiet, also when a glob, a variable or another case finds it. Text in a file that the script also uses still counts. Contributed by [@thecodeworm](https://github.com/thecodeworm) in [#244](https://github.com/draarivpatel-ui/sentinel-lint/pull/244).
 - A scan no longer slows down when several files have the same content and many findings, or when `uses:` in a workflow has a very long path.
 - `actions/pull-request-target-checkout` now reports a privileged workflow that checks out a literal `refs/pull/.../head` or `refs/pull/.../merge` ref. Refs built from a value, as in `refs/pull/${{ inputs.pr }}/merge`, were already reported.
 - `container/remote-add` recognizes `--checksum` only before the source and destination. A download is no longer treated as verified when `--checksum` is its destination.
-- `mcp/unpinned-npx-package` requires an exact version for registry packages. Version ranges, partial versions, tags that can move and a variable such as `@${VERSION}` or `@${env:VERSION}` are reported; local paths and URL dependencies keep their existing behavior.
+- `mcp/unpinned-npx-package` requires an exact version for registry packages. Version ranges, partial versions, tags that can move and a variable such as `@${VERSION}`, `@${env:VERSION}` or `@${V:-${D}}` are reported, and so is a variable in the package name; versions written without blanks that npm reads as one, such as `v=1.2.3`, are not; local paths and URL dependencies keep their existing behavior.
 - `mcp/insecure-remote-url` treats the whole IPv4 loopback range and IPv4-mapped IPv6 loopback addresses as local. `0.0.0.0` remains exempt.
 - A configuration file that exists but cannot be inspected now stops an automatically configured scan with exit code 2 instead of silently using defaults.
+- YAML files are read closer to the standard. An anchor counts only in its own document, and a block at the end of a file keeps its last line break. Text on the same line after an end marker (`...`) is reported as invalid and still checked; before, it was skipped without a word.
 - SARIF fingerprints for `mcp/invalid-config` stay the same when the same invalid JSON moves to another line.
 
 ## [0.17.0] - 2026-12-27
@@ -465,7 +486,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.14.2...v0.15.0

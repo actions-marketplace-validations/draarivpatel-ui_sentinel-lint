@@ -12,13 +12,16 @@ import {
   isMcpConfigFile,
   isObviousNonSecret,
   looksLikePlaceholderLine,
+  looksRandomEncoded,
   placeholderContext,
   positionAt,
   reportFindingLimit,
   splitAnyLines,
   tryParseJson,
 } from './helpers.mjs';
+import { madeUpTokenCheck } from './made-up-tokens.mjs';
 import { collectMcpCredentials } from './mcp-credentials.mjs';
+import { testCodeCheck } from './test-code.mjs';
 
 const DOCS = 'docs/rules.md#';
 const JS_GLOBS = ['**/*.js', '**/*.mjs', '**/*.cjs', '**/*.jsx', '**/*.ts', '**/*.tsx'];
@@ -262,10 +265,12 @@ const hardcodedToken = defineRule({
     const findings = [];
     const matches = findTokenMatches(ctx.text);
     const reported = matches.length > 0 && isMcpConfigFile(ctx.file) ? mcpCredentialValues(ctx.text) : [];
+    const isMadeUp = madeUpTokenCheck(ctx.text);
 
     for (const match of matches) {
       if (reported.some((value) => value.includes(match.value))) continue;
       if (looksLikePlaceholderLine(placeholderContext(ctx.text, match.index, match.value.length))) continue;
+      if (isMadeUp(match)) continue;
       if (findings.length >= MAX_TOKENS_PER_FILE) {
         reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
         break;
@@ -293,11 +298,33 @@ function mayRunText(text) {
   return (text.includes('eval') && EVAL_WORD_RE.test(text)) || (text.includes('Function') && FUNCTION_WORD_RE.test(text));
 }
 
+// "eval(code: string)" names the parameter of a declaration. No call can start like that.
+const TYPED_PARAMETER_RE = /^\s*(?:\.\.\.\s*)?[\w$]+\s*\??\s*:/;
+
+/**
+ * True when the sink at `start` with the bracket at `open` runs no text: it has no
+ * argument, or it declares a function with that name.
+ */
+function runsNoText(code, start, open, isMarkup) {
+  if (/^\(\s*\)/.test(code.slice(open, open + LOOK_AROUND))) return true;
+  const before = code.slice(Math.max(0, start - LOOK_AROUND), start);
+  // The comments and strings of a page are not blank, so what stands around a call says nothing
+  // there: "// Call the function" can be the line before it.
+  if (isMarkup) return false;
+  if (/\bfunction\s*\*?\s*$/.test(before)) return true;
+  // Behind "extends" and "new" stands a call, also with a "{" after it.
+  if (/\bextends\s*$/.test(before) || code.startsWith('new', start)) return false;
+  if (TYPED_PARAMETER_RE.test(code.slice(open + 1, open + LOOK_AROUND))) return true;
+  const end = closingBracket(code, open);
+  return end !== -1 && /^[ \t]*\{/.test(code.slice(end, end + LOOK_AROUND));
+}
+
 const dangerousEval = defineRule({
   id: 'repo/dangerous-eval',
   title: 'Code uses a dynamic code execution sink',
   category: 'repo',
   severity: 'error',
+  lesserSeverity: 'warning',
   cwe: 'CWE-95',
   docsUrl: DOCS + 'repodangerous-eval',
   rationale:
@@ -307,11 +334,10 @@ const dangerousEval = defineRule({
   check(ctx) {
     if (!mayRunText(ctx.text)) return [];
     const component = ctx.file.ext === '.vue' || ctx.file.ext === '.svelte';
-    const masked = component
-      ? maskJsSource(maskHtmlComments(ctx.text), { strings: true })
-      : isMarkupFile(ctx.file)
-        ? maskHtmlComments(ctx.text)
-        : maskJsSource(ctx.text, { strings: true });
+    const isPage = !component && isMarkupFile(ctx.file);
+    const source = component || isPage ? maskHtmlComments(ctx.text) : ctx.text;
+    const masked = isPage ? source : maskJsSource(source, { strings: true });
+    const { getText, getCode, inTest } = valueReader(ctx, source, component || isPage ? null : masked);
 
     const sinks = [
       { name: 'eval()', regex: /(?<![\w.$])eval\s*\(/g },
@@ -324,13 +350,15 @@ const dangerousEval = defineRule({
       sink.regex.lastIndex = 0;
       let match = sink.regex.exec(masked);
       while (match !== null) {
-        if (!seen.has(match.index)) {
+        const end = sink.regex.lastIndex;
+        if (!seen.has(match.index) && !runsNoText(masked, match.index, end - 1, isPage)) {
           seen.add(match.index);
           const { line, column } = positionAt(masked, match.index);
           findings.push({
             line,
             column,
             message: `${sink.name} executes a string as code. Replace it with a parser or a fixed dispatch table.`,
+            ...inTest((isFixedName) => hasFixedArguments(getText(), end, getCode, isFixedName)),
           });
         }
         match = sink.regex.exec(masked);
@@ -342,17 +370,86 @@ const dangerousEval = defineRule({
 
 // One fixed string: a quoted string, or a template without interpolation.
 const PLAIN_HTML_STRING = /(?:"(?:[^"\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*"|'(?:[^'\\\r\n\u2028\u2029]|\\(?:\r\n|[\s\S]))*'|`(?:[^`\\$]|\\[\s\S]|\$(?!\{))*`)/y;
+const LOOK_AROUND = 100;
 const EXPRESSION_CONTINUATION = /(?:[.([`?=!<>+*/%&|^:-]|(?:in|instanceof|as|satisfies)\b)/y;
 
+// Calls that can only give a number, or the text of one.
+const NUMBER_FUNCTION_RE = /(?:Math\.(?!constructor)\w+|(?:Number\.)?parse(?:Int|Float)|Number)(?=\()/y;
+const NUMBER_METHODS = new Set(['toFixed', 'toPrecision', 'toExponential']);
+const CALLED_NAME_RE = /[A-Za-z_$][\w$]*/y;
+const MEMBER_RE = /\s{0,128}(?:\?\.|\.)\s{0,128}([A-Za-z_$][\w$]*)/y;
+const FIXED_WORD_RE = /(?:undefined|true|false|NaN|Infinity|\d[\w.]*)(?![\w$])/y;
+const MAX_MEMBERS = 20;
+
+function endOfMatch(regex, text, index) {
+  regex.lastIndex = index;
+  return regex.test(text) ? regex.lastIndex : -1;
+}
+
+/** The offset after a call at `start` that gives a number, as in "(a / b).toFixed(2)", or -1. */
+function numberCallEnd(code, start) {
+  let end = endOfMatch(NUMBER_FUNCTION_RE, code, start);
+  let isNumber = end !== -1;
+  if (isNumber) end = closingBracket(code, end);
+  else end = code[start] === '(' ? closingBracket(code, start) : endOfMatch(CALLED_NAME_RE, code, start);
+  let method;
+  for (let part = 0; part < MAX_MEMBERS && end !== -1; part += 1) {
+    MEMBER_RE.lastIndex = end;
+    const member = MEMBER_RE.exec(code);
+    if (member !== null) {
+      [, method] = member;
+      isNumber = false;
+      end = MEMBER_RE.lastIndex;
+    } else if (code[end] === '(' || code[end] === '[') {
+      isNumber = code[end] === '(' && NUMBER_METHODS.has(method);
+      method = undefined;
+      end = closingBracket(code, end);
+    } else break;
+  }
+  return isNumber ? end : -1;
+}
+
+/** The offset after a name at `start` that can only hold fixed text, or -1. */
+function fixedNameEnd(code, start, isFixedName) {
+  const end = endOfMatch(CALLED_NAME_RE, code, start);
+  return end !== -1 && isFixedName(code.slice(start, end), start) ? end : -1;
+}
+
+/** The offset after a template at `start` with only numbers and fixed names in its placeholders, or -1. */
+function numberTemplateEnd(code, start, isFixedName) {
+  const skipBlanks = (index) => {
+    const from = index;
+    while (/\s/.test(code[index] ?? '')) {
+      index += 1;
+      if (index - from > MAX_REGEXP_CALL_LENGTH) return -1;
+    }
+    return index;
+  };
+  let index = skipBlanks(start + 1);
+  if (index === -1) return -1;
+  while (code.startsWith('${', index)) {
+    const from = skipBlanks(index + 2);
+    if (from === -1) return -1;
+    let end = numberCallEnd(code, from);
+    if (end === -1) end = fixedNameEnd(code, from, isFixedName);
+    if (end === -1) return -1;
+    index = skipBlanks(end);
+    if (index === -1 || code[index] !== '}') return -1;
+    index = skipBlanks(index + 1);
+    if (index === -1) return -1;
+  }
+  return code[index] === '`' ? index + 1 : -1;
+}
+
 /**
- * True when the whole right-hand side is fixed: fixed strings joined with
- * "+", or a single fixed string or null, with brackets allowed around the
- * value or around a joined piece. One variable among the pieces, or any
+ * The offset of what ends a fixed value, or -1 when it is not fixed. Fixed are
+ * strings joined with "+", numbers, or a single null, with brackets allowed around
+ * the value or around a joined piece. One variable among the pieces, or any
  * other operator, keeps the finding. Null only counts on its own, never as
  * a joined piece. The scan is iterative, so deep brackets cannot overflow
- * the call stack.
+ * the call stack. `isFixedName` tells which names count as fixed text too.
  */
-function isPlainHtmlAssignment(text, start) {
+function fixedPartEnd(text, start, getCode, isFixedName) {
   // One frame per open bracket, plus the top level. A frame remembers
   // whether it joined pieces with "+" and whether its whole content so
   // far is null, so "(null) + name" and '"a" + (null)' stay reported.
@@ -363,31 +460,39 @@ function isPlainHtmlAssignment(text, start) {
 
   while (true) {
     let lineBreak = false;
+    const blankStart = index;
     while (index < text.length && /\s/.test(text[index])) {
       if (/[\r\n\u2028\u2029]/.test(text[index])) lineBreak = true;
       index += 1;
+      // Behind a whole value nothing is read again, so a long comment there is fine.
+      if (expectOperand && index - blankStart > MAX_REGEXP_CALL_LENGTH) return -1;
     }
-    if (index >= text.length) return !expectOperand && stack.length === 1;
+    if (index >= text.length) return !expectOperand && stack.length === 1 ? index : -1;
 
     const frame = stack[stack.length - 1];
     const char = text[index];
 
     if (expectOperand) {
+      let end = endOfMatch(PLAIN_HTML_STRING, text, index);
+      if (end === -1) end = endOfMatch(FIXED_WORD_RE, text, index);
+      // Deep brackets are only fixed text, so that every one is read once.
+      if (end === -1 && char === '`') end = numberTemplateEnd(getCode(), index, isFixedName);
+      else if (end === -1 && stack.length < 4 && /[A-Za-z_$(]/.test(char)) end = numberCallEnd(getCode(), index);
+      if (end === -1) end = fixedNameEnd(text, index, isFixedName);
+      if (end !== -1) {
+        frame.hasOperand = true;
+        operandNull = false;
+        expectOperand = false;
+        index = end;
+        continue;
+      }
       if (char === '(') {
         stack.push({ joined: false, nullOnly: false, hasOperand: false });
         index += 1;
         continue;
       }
-      PLAIN_HTML_STRING.lastIndex = index;
-      if (PLAIN_HTML_STRING.exec(text) !== null) {
-        frame.hasOperand = true;
-        operandNull = false;
-        expectOperand = false;
-        index = PLAIN_HTML_STRING.lastIndex;
-        continue;
-      }
       if (text.startsWith('null', index) && !/[\w$]/.test(text[index + 4] ?? '')) {
-        if (frame.joined || frame.hasOperand) return false;
+        if (frame.joined || frame.hasOperand) return -1;
         frame.hasOperand = true;
         frame.nullOnly = true;
         operandNull = true;
@@ -395,14 +500,14 @@ function isPlainHtmlAssignment(text, start) {
         index += 4;
         continue;
       }
-      return false;
+      return -1;
     }
 
     if (char === ')') {
-      if (stack.length === 1) return true;
+      if (stack.length === 1) return index;
       const closed = stack.pop();
       const parent = stack[stack.length - 1];
-      if (closed.nullOnly && parent.joined) return false;
+      if (closed.nullOnly && parent.joined) return -1;
       if (closed.nullOnly && !parent.hasOperand) parent.nullOnly = true;
       parent.hasOperand = true;
       operandNull = closed.nullOnly;
@@ -410,35 +515,247 @@ function isPlainHtmlAssignment(text, start) {
       continue;
     }
     if (char === '+' && text[index + 1] !== '+' && text[index + 1] !== '=') {
-      if (operandNull || frame.nullOnly) return false;
+      if (operandNull || frame.nullOnly) return -1;
       frame.joined = true;
       expectOperand = true;
       index += 1;
       continue;
     }
-    if (stack.length > 1) return false;
-    if (';,]}'.includes(char)) return true;
+    if (stack.length > 1) return -1;
+    if (';,]}:'.includes(char)) return index;
     // A line break can terminate the assignment, unless the next token can
     // extend the value, such as a binary operator or property access.
-    if (!lineBreak) return false;
+    if (!lineBreak) return -1;
     EXPRESSION_CONTINUATION.lastIndex = index;
-    return !EXPRESSION_CONTINUATION.test(text);
+    return EXPRESSION_CONTINUATION.test(text) ? -1 : index;
   }
 }
 
+// An assignment in a condition can carry an earlier value into the result. Comparisons do not.
+const CONDITION_WRITE_RE = /\byield\b|(?:[-+*/%^&|]=|\*\*=|<<=|>>>=|>>=|&&=|\|\|=|\?\?=)/;
+
+/** The offset after the "?" of "condition ? a : b", or -1. The condition itself is never written. */
+function conditionEnd(code, start) {
+  const limit = Math.min(code.length, start + MAX_REGEXP_CALL_LENGTH);
+  let depth = 0;
+  for (let index = start; index < limit; index += 1) {
+    const char = code[index];
+    if (char === '(' || char === '[' || char === '{') depth += 1;
+    else if (char === ')' || char === ']' || char === '}') {
+      if (depth === 0) return -1;
+      depth -= 1;
+    } else if (depth > 0) continue;
+    else if (char === '?') {
+      // "a?.b" and "a ?? b" are no condition. "yield a ? b : c" gives a value from outside.
+      if (code[index + 1] === '.' || code[index + 1] === '?') index += 1;
+      else return CONDITION_WRITE_RE.test(code.slice(start, index)) ? -1 : index + 1;
+    } else if (';,:'.includes(char)) return -1;
+    // The next line can be the next statement.
+    else if (/[\r\n\u2028\u2029]/.test(char) && !/^\s*\?(?![.?])/.test(code.slice(index, index + LOOK_AROUND))) return -1;
+  }
+  return -1;
+}
+
+/** The offset of what ends a value that is fixed on both sides of every condition in it, or -1. */
+function fixedValueEnd(text, start, getCode, isFixedName) {
+  let index = start;
+  let waiting = 0;
+  for (let part = 0; part < MAX_MEMBERS; part += 1) {
+    const end = fixedPartEnd(text, index, getCode, isFixedName);
+    if (end === -1) {
+      index = conditionEnd(getCode(), index);
+      if (index === -1) return -1;
+      waiting += 1;
+    } else if (waiting === 0) return end;
+    else if (text[end] === ':') {
+      waiting -= 1;
+      index = end + 1;
+    } else return -1;
+  }
+  return -1;
+}
+
+/** True when every argument of the call behind the bracket is fixed. */
+function hasFixedArguments(text, start, getCode, isFixedName) {
+  let index = start;
+  for (let part = 0; part < MAX_MEMBERS; part += 1) {
+    if (text[index] === ')') return true;
+    const end = fixedValueEnd(text, index, getCode, isFixedName);
+    if (end === -1 || (text[end] !== ',' && text[end] !== ')')) return false;
+    index = text[end] === ',' ? end + 1 : end;
+  }
+  return false;
+}
+
+// An inline array in a test page may hold the whole list of scripts to load. Read the
+// original text, so a comment or markup cannot stand in for a missing piece. Require
+// a quoted separator and both closing parentheses, with no other argument or operator.
+const QUOTED_HTML = `(?=["'])${PLAIN_HTML_STRING.source}`;
+const JOINED_HTML_RE = new RegExp(String.raw`^\s*\[\s*${QUOTED_HTML}(?:\s*,\s*${QUOTED_HTML})*\s*\]\.join\(\s*${QUOTED_HTML}\s*\)\s*\)`);
+const HTML_RAW_TEXT = new Set(['iframe', 'noembed', 'noframes', 'noscript', 'style', 'textarea', 'title', 'xmp']);
+// Malformed comments and foreign content can give a script a different meaning in a browser.
+const UNSAFE_HTML_CONTEXT_RE = /<!-->|<!--->|--!>|<(?:svg|math|frameset)(?=[\s/>])/i;
+const DOCTYPE_RE = /<!DOCTYPE\s+html\s*>/iy;
+
+/**
+ * Ranges inside literal <script> elements. This is deliberately not a complete HTML
+ * parser. If a tag or comment cannot be read, it returns no ranges, so the test-only
+ * allowance stays an error. Tags inside quoted attributes and raw text elements are
+ * skipped rather than mistaken for script elements.
+ */
+function plainScriptRanges(text) {
+  if (UNSAFE_HTML_CONTEXT_RE.test(text)) return [];
+  const ranges = [];
+  let at = 0;
+  let open = null;
+
+  function readTag(start) {
+    const head = /^<(\/?)([A-Za-z][^\t\n\f\r />]*)/.exec(text.slice(start, start + 128));
+    if (head === null) return null;
+    const name = head[2].toLowerCase();
+    let quote = '';
+    let end = start + head[0].length;
+    for (; end < text.length; end += 1) {
+      const char = text[end];
+      if (quote !== '') {
+        if (char === quote) quote = '';
+      } else if (char === '"' || char === "'") {
+        // A browser takes a quote in any other place for a part of the name or value.
+        if (text[skipBlanksBack(text, end - 1)] !== '=') return { valid: false };
+        quote = char;
+      } else if (char === '<') {
+        return { valid: false };
+      } else if (char === '>') {
+        break;
+      }
+    }
+    if (end >= text.length || quote !== '') return { valid: false };
+    return {
+      valid: true,
+      closing: head[1] === '/',
+      name,
+      end: end + 1,
+      plain: name === 'script' && /^<script>$/i.test(text.slice(start, end + 1)),
+    };
+  }
+
+  while (at < text.length) {
+    if (open !== null) {
+      const closeRe = new RegExp(`</${open.name}(?=[\\s/>])`, 'ig');
+      closeRe.lastIndex = at;
+      const found = closeRe.exec(text);
+      if (found === null) return [];
+      const tag = readTag(found.index);
+      if (tag === null || tag.valid === false || !tag.closing || tag.name !== open.name) return [];
+      if (open.plain) {
+        // Only the text before the first markup can contain the literal-list exception.
+        // Truncating here keeps the ranges disjoint for a binary search later.
+        const markup = text.slice(open.from, found.index).search(/[<>]/);
+        const to = markup === -1 ? found.index : open.from + markup;
+        if (to > open.from) ranges.push({ from: open.from, to });
+      }
+      at = tag.end;
+      open = null;
+      continue;
+    }
+
+    const start = text.indexOf('<', at);
+    if (start === -1) break;
+    if (text.startsWith('<!--', start)) {
+      const end = text.indexOf('-->', start + 4);
+      if (end === -1) return [];
+      at = end + 3;
+      continue;
+    }
+    DOCTYPE_RE.lastIndex = start;
+    if (DOCTYPE_RE.test(text)) {
+      at = DOCTYPE_RE.lastIndex;
+      continue;
+    }
+    const tag = readTag(start);
+    if (tag === null) {
+      // A less-than sign in text is not a tag. Declarations, processing
+      // instructions and malformed end tags are left out conservatively.
+      if (text[start + 1] === '!' || text[start + 1] === '?' || text[start + 1] === '/') return [];
+      at = start + 1;
+      continue;
+    }
+    if (tag.valid === false) return [];
+    at = tag.end;
+    if (!tag.closing && (tag.name === 'script' || HTML_RAW_TEXT.has(tag.name))) {
+      open = { name: tag.name, from: at, plain: tag.plain };
+    }
+  }
+  return open === null ? ranges : [];
+}
+
+/** True when `start` is in one of the disjoint plain-script ranges. */
+function inScriptRanges(ranges, start) {
+  let low = 0;
+  let high = ranges.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    const { from, to } = ranges[middle];
+    if (start < from) high = middle - 1;
+    else if (start >= to) low = middle + 1;
+    else return true;
+  }
+  return false;
+}
+
+// "dangerouslySetInnerHTML={{ __html:", the same as a property, and the property alone.
+const HTML_PROP_RE = /\s{0,128}(?:=\s{0,128}\{|:)\s{0,128}(?:(\{)\s{0,128}(?:__html|"__html"|'__html')\s{0,128}:)?/y;
+
+/** True when the React property between `start` and `end` is a type, or gets fixed HTML or nothing. */
+function isFixedHtmlProp(text, start, end, getCode, isFixedName) {
+  // "dangerouslySetInnerHTML?: { __html: string }" can only be a type.
+  if (/^\s*\?\s*:/.test(text.slice(end, end + LOOK_AROUND))) return true;
+  HTML_PROP_RE.lastIndex = end;
+  const prop = HTML_PROP_RE.exec(text);
+  if (prop === null) return false;
+  // In "a ? dangerouslySetInnerHTML : b" the colon starts no value.
+  if (text[end + prop[0].search(/\S/)] === ':' && !'{,'.includes(text[skipBlanksBack(text, start - 1)] ?? ' ')) return false;
+  const valueEnd = fixedValueEnd(text, HTML_PROP_RE.lastIndex, getCode, isFixedName);
+  if (valueEnd === -1) return false;
+  const isAttribute = prop[0].trimStart().startsWith('=');
+  // Nothing may follow in the object, which could be a second __html, and nothing may use the
+  // object, as in "{ __html: 'a' }.b || html".
+  if (prop[1] !== undefined) return (isAttribute ? /^,?\s*\}\s*\}/ : /^,?\s*\}\s*[,}]/).test(text.slice(valueEnd, valueEnd + LOOK_AROUND));
+  // In an attribute, "{'a', html}" is html.
+  return text[valueEnd] === '}' || (text[valueEnd] === ',' && !isAttribute);
+}
+
+/**
+ * How a rule reads the values in a file: `getText` gives the text without comments, `getCode`
+ * without strings too, and `inTest` is what testCodeCheck gives. `code` is the text without
+ * comments and strings, or null for a page or a component, where a name can get its value
+ * in the markup.
+ */
+function valueReader(ctx, source, code) {
+  let withStrings;
+  const getText = () => (withStrings ??= maskJsSource(source));
+  let blank = code;
+  const getCode = () => (blank ??= maskJsSource(source, { strings: true }));
+  const inTest = testCodeCheck(ctx, () => code, (start, isFixedName) => fixedValueEnd(getText(), start, getCode, isFixedName) !== -1);
+  return { getText, getCode, inTest };
+}
+
 // The places where "props.dangerouslySetInnerHTML" or its "__html" is surely only
-// looked at: "x == ...", "... == x", also with typeof, and "if (x)".
+// looked at: "x == ...", "... == x", also with typeof, "if (x)" and "expect(x)".
 const HTML_PART = String.raw`^(?:\s*\??\.\s*__html\b)?\s*`;
 const COMPARED_BEHIND_RE = new RegExp(HTML_PART + String.raw`[!=]==?(?!=)`);
 const VALUE_ENDS_RE = new RegExp(HTML_PART + String.raw`(?:[);,:}\]]|&&(?!=)|\|\|(?!=)|\?(?![.?]))`);
 const CONDITION_ENDS_RE = new RegExp(HTML_PART + String.raw`\)`);
 const COMPARED_BEFORE_RE = /[!=]==?\s*(?:typeof\s+)?$/;
 const CONDITION_STARTS_RE = /(?<![.$\w])if\s*\(\s*!*$/;
-const LOOK_AROUND = 100;
+// "expect(" and "assert.equal(" in a test. What they get is compared.
+const ASSERTION_STARTS_RE = /(?<![.$\w])(?:expect|assert(?:\.\w+)?)\s*\(\s*$/;
+const ASSERTION_ENDS_RE = new RegExp(HTML_PART + String.raw`[,)]`);
 
 /**
- * True when the property between `start` and `end` is only compared or is the
- * whole condition of an "if". Every other use can write the HTML or hand it on.
+ * True when the property between `start` and `end` is only compared, is checked in
+ * an assertion or is the whole condition of an "if". Every other use can write the
+ * HTML or hand it on.
  */
 function onlyLooksAtHtml(code, start, end) {
   // Not the name alone and not "...dangerouslySetInnerHTML".
@@ -449,7 +766,11 @@ function onlyLooksAtHtml(code, start, end) {
   // A "?" belongs to the name only in "a?.b", not in "x?a.b:c".
   while (at > 0 && start - at < LOOK_AROUND && (/[\w$.]/.test(code[at - 1]) || (code[at - 1] === '?' && code[at] === '.'))) at -= 1;
   const before = code.slice(Math.max(0, at - LOOK_AROUND), at);
-  return (COMPARED_BEFORE_RE.test(before) && VALUE_ENDS_RE.test(behind)) || (CONDITION_STARTS_RE.test(before) && CONDITION_ENDS_RE.test(behind));
+  return (
+    (COMPARED_BEFORE_RE.test(before) && VALUE_ENDS_RE.test(behind)) ||
+    (CONDITION_STARTS_RE.test(before) && CONDITION_ENDS_RE.test(behind)) ||
+    (ASSERTION_STARTS_RE.test(before) && ASSERTION_ENDS_RE.test(behind))
+  );
 }
 
 const HTML_SINK_WORD_RE = /dangerouslySetInnerHTML|\.(?:inn|out)erHTML|document\.write/;
@@ -459,6 +780,7 @@ const dangerousHtmlSink = defineRule({
   title: 'Code writes untrusted data into an HTML sink',
   category: 'repo',
   severity: 'error',
+  lesserSeverity: 'warning',
   cwe: 'CWE-79',
   docsUrl: DOCS + 'repodangerous-html-sink',
   rationale:
@@ -477,34 +799,54 @@ const dangerousHtmlSink = defineRule({
       masked = maskJsSource(source, { strings: true });
     }
 
-    const assignment = { name: 'innerHTML or outerHTML assignment', regex: /\.(?:inner|outer)HTML\s*(?:\+|\?\?|\|\||&&)?=(?!=)/g };
+    const { getText, getCode, inTest } = valueReader(ctx, source, isMarkupFile(ctx.file) ? null : masked);
+    const noNames = () => false;
+    let scriptRanges;
+
+    // `isFixed` gets the start and the end of what the expression found.
     const sinks = [
-      { name: 'dangerouslySetInnerHTML', regex: /\bdangerouslySetInnerHTML\b/g },
-      assignment,
-      { name: 'document.write()', regex: /\bdocument\.write(?:ln)?\s*\(/g },
+      {
+        name: 'dangerouslySetInnerHTML',
+        regex: /\bdangerouslySetInnerHTML\b/g,
+        isRead: (start, end) => onlyLooksAtHtml(masked, start, end),
+        isFixed: (start, end, isFixedName) => isFixedHtmlProp(getText(), start, end, getCode, isFixedName),
+      },
+      {
+        name: 'innerHTML or outerHTML assignment',
+        regex: /\.(?:inner|outer)HTML\s*(?:\+|\?\?|\|\||&&)?=(?!=)/g,
+        isFixed: (start, end, isFixedName) => fixedValueEnd(getText(), end, getCode, isFixedName) !== -1,
+      },
+      {
+        name: 'document.write()',
+        regex: /\bdocument\.write(?:ln)?\s*\(/g,
+        isFixed: (start, end, isFixedName) => hasFixedArguments(getText(), end, getCode, isFixedName),
+        isTestPageList: (start, end) => {
+          if (!/\.html?$/i.test(ctx.file.name) || !ctx.text.startsWith('document.write(', start)) return false;
+          if (!JOINED_HTML_RE.test(ctx.text.slice(end, end + MAX_REGEXP_CALL_LENGTH))) return false;
+          scriptRanges ??= plainScriptRanges(ctx.text);
+          // An event attribute can turn a character reference into a quote. Only a
+          // parsed script range, with no markup before the call, can lower this finding.
+          return inScriptRanges(scriptRanges, start);
+        },
+      },
     ];
 
     const findings = [];
     const seen = new Set();
-    let assignmentSource;
     for (const sink of sinks) {
       sink.regex.lastIndex = 0;
       let match = sink.regex.exec(masked);
       while (match !== null) {
-        if (sink === assignment) {
-          assignmentSource ??= maskJsSource(source);
-          if (isPlainHtmlAssignment(assignmentSource, sink.regex.lastIndex)) {
-            match = sink.regex.exec(masked);
-            continue;
-          }
-        }
-        if (!seen.has(match.index) && !(sink === sinks[0] && onlyLooksAtHtml(masked, match.index, sink.regex.lastIndex))) {
-          seen.add(match.index);
-          const { line, column } = positionAt(masked, match.index);
+        const start = match.index;
+        const end = sink.regex.lastIndex;
+        if (!seen.has(start) && !sink.isRead?.(start, end) && !sink.isFixed(start, end, noNames)) {
+          seen.add(start);
+          const { line, column } = positionAt(masked, start);
           findings.push({
             line,
             column,
             message: `${sink.name} writes a string into the DOM. Sanitize the value or use a text only API such as textContent.`,
+            ...inTest((isFixedName) => sink.isFixed(start, end, isFixedName) || sink.isTestPageList?.(start, end)),
           });
         }
         match = sink.regex.exec(masked);
@@ -580,13 +922,13 @@ function valueEndsAt(code, index) {
   return !EXPRESSION_CONTINUATION.test(code);
 }
 
-/** The offset after the ")" that closes the "(" at `open`, or -1. */
+/** The offset after the bracket that closes the one at `open`, or -1. */
 function closingBracket(code, open) {
   const limit = Math.min(code.length, open + MAX_REGEXP_CALL_LENGTH);
   let depth = 0;
   for (let index = open; index < limit; index += 1) {
-    if (code[index] === '(') depth += 1;
-    else if (code[index] === ')') {
+    if ('([{'.includes(code[index])) depth += 1;
+    else if (')]}'.includes(code[index])) {
       depth -= 1;
       if (depth === 0) return index + 1;
     }
@@ -661,6 +1003,20 @@ function isRegexExec(code, regexNames, callStart) {
 // so a load that the comment mask takes for a comment still counts.
 const CHILD_PROCESS_SPECIFIER = /(?:["']|\(\s*`)(?:node:)?child_process\b/;
 
+// exec("tool", ["argument"]) is not the exec of child_process, which has no argument list. With
+// @actions/exec and the like no shell reads the arguments. But very many tools run code or start
+// a command from an argument, as in node -p, awk, find -exec, tar and git -c. So only tools that
+// cannot do that count, and only when the options are written in the call and ask for no shell.
+const PLAIN_TOOL_RE = /\s*(["'`])(?:7z[arz]?|unzip|gzip|gunzip|cp|mv|mkdir|touch|chmod|cat|echo)(?:\.exe)?\1\s*,\s*(?=\[)/iy;
+const PLAIN_OPTIONS_RE = /^\s*,?\s*\)|^\s*,\s*\{\s*(?:(?!shell\b)[a-z]\w*\s*:\s*[\w.]+\s*(?:,\s*|(?=\})))*\}\s*,?\s*\)/i;
+
+/** True when the call with the bracket at `open` hands a list of arguments to a tool that starts no command. */
+function hasPlainTool(text, code, open) {
+  const list = endOfMatch(PLAIN_TOOL_RE, text, open + 1);
+  const end = list === -1 ? -1 : closingBracket(code, list);
+  return end !== -1 && PLAIN_OPTIONS_RE.test(text.slice(end, end + LOOK_AROUND));
+}
+
 const childProcessInjection = defineRule({
   id: 'repo/child-process-injection',
   title: 'Shell command is built from an interpolated value',
@@ -699,7 +1055,7 @@ const childProcessInjection = defineRule({
       });
       const hasInterpolatedTemplate = /`[^`]*\$\{/.test(argument);
       const hasConcatenation = /\+\s*[A-Za-z_$(`'"]/.test(argument);
-      if (hasInterpolatedTemplate || hasConcatenation) {
+      if ((hasInterpolatedTemplate || hasConcatenation) && !hasPlainTool(masked, code, openParen)) {
         const { line, column } = positionAt(masked, match.index);
         findings.push({
           line,
@@ -745,19 +1101,18 @@ const missingSecurityPolicy = defineRule({
   },
 });
 
+/** The value behind the "=" of a dotenv line, without its quotes and a comment. */
+function dotenvValue(rawValue) {
+  const value = rawValue.trim();
+  const quoted = value.match(/^(?:"([^"]*)"|'([^']*)')\s*(?:#.*)?$/);
+  if (quoted) return (quoted[1] ?? quoted[2]).trim();
+  // As in a shell, a comment starts after a blank. Any other # is in the value.
+  return value.startsWith('"') || value.startsWith("'") ? value : value.split(/(?:^|\s)#/, 1)[0].trim();
+}
+
 // Identify empty values, common placeholders and environment variable
 // references to avoid false positives when scanning dotenv files.
-function isDotenvPlaceholder(rawValue) {
-  let value = rawValue.trim();
-  const quoted = value.match(/^(?:"([^"]*)"|'([^']*)')\s*(?:#.*)?$/);
-
-  if (quoted) {
-    value = (quoted[1] ?? quoted[2]).trim();
-  } else if (!value.startsWith('"') && !value.startsWith("'")) {
-    // As in a shell, a comment starts after a blank. Any other # is in the value.
-    value = value.split(/(?:^|\s)#/, 1)[0].trim();
-  }
-
+function isDotenvPlaceholder(value) {
   if (value === '') return true;
   if (/^(?:example|sample|placeholder|changeme|change-me|replace-me)$/i.test(value)) return true;
   if (/^your[-_](?:api[-_]key|password|secret|token|access[-_]key|key)(?:[-_]here)?$/i.test(value)) return true;
@@ -771,13 +1126,63 @@ function isDotenvPlaceholder(rawValue) {
   // A known key prefix followed by "..." is an example cut short, as in "sk-..." or "sb_publishable_...".
   if (/^(?:sk-|sb_publishable_)\.\.\.$/.test(value)) return true;
   if (isObviousNonSecret(value)) return true;
+  const [token] = findTokenMatches(value);
+  if (token?.value === value) return madeUpTokenCheck(value)(token);
 
   return false;
 }
 
-// Detect dotenv files containing non-empty, non-placeholder values.
-// Report only the first matching assignment per file without exposing
-// potentially sensitive values in the finding message.
+// Names whose value may be a secret, whatever it looks like. Too many names here only keep a finding.
+const DOTENV_SECRET_NAME_RE = /token|secret|pass|pw|psw|psk|key|cred|auth|bearer|salt|seed|pepper|mnemonic|phrase|wallet|recovery|words|priv|cert|cookie|session|sign|hash|dsn|hook|ntfy|licen[cs]e|login|jwt|crypt|cipher|senha|contrase|clave|chave|kennwort|parol|wachtwoord|haslo|(?:^|_)(?:pin|otp|totp|pat|mdp|sas|sid|ssn|codes?|access|conn|connection)(?:_|$)/i;
+// Words, versions, numbers, paths and addresses, without a login, a query or a sign that they do not have.
+const DOTENV_SETTING_RE = /^(?:[a-z][a-z0-9+.-]{0,20}:\/\/)?[\p{L}\p{N}_.,:/ -]{1,120}$/iu;
+
+/** True for a setting such as LOG_LEVEL=debug or PORT=3000, which tells nobody a secret. */
+function isHarmlessSetting(name, value) {
+  if (DOTENV_SECRET_NAME_RE.test(name)) return false;
+  // The default in ${NAME:-default} is written in the file too.
+  const plain = value.replace(/\$\{[A-Za-z_]\w*(?::?-([^${}]*))?\}/g, (_, fallback) => fallback ?? '');
+  // A US social security number is a secret whatever the name of the setting says.
+  if (/^\d{3}-\d{2}-\d{4}$/.test(plain)) return false;
+  // SEC is short for seconds or for secret. A plain number is a time only when the rest of the name says so.
+  if (/(?:^|_)sec$/i.test(name) && !/^\d+\s*(?:s|sec|secs|seconds?|ms|m|mins?|minutes?|h|hrs?|hours?|d|days?)$/i.test(plain)
+    && !(/^\d+(?:\.\d+)?$/.test(plain) && /time|delay|interval|ttl|expir|wait|retr|cache|duration|period|(?:^|_)age|poll|refresh|window|sleep|limit|backoff|grace|keep_?alive/i.test(name))) return false;
+  if (plain !== '' && (!DOTENV_SETTING_RE.test(plain) || looksRandomEncoded(plain))) return false;
+  // Four words can be a pass phrase. The address of a topic of ntfy.sh is all that its messages need.
+  if (/\S\s+\S+\s+\S+\s+\S/.test(plain) || /\bntfy\b/i.test(plain)) return false;
+  // "eu", "3000", "v1" and "30s" are settings, "5gzgyn6j" and "Winter24" may be anything.
+  return (plain.match(/[\p{L}\p{N}]+/gu) ?? []).every((part) =>
+    /^\p{L}{1,20}$|^\p{N}{1,10}$/u.test(part) || (part.length <= 8 && /^(?:\p{L}+\p{N}+|\p{N}+\p{L}+)$/u.test(part) && (part === part.toLowerCase() || part === part.toUpperCase())));
+}
+
+const DOTENV_LINE_RE = /^\s*(#[#\s]*)?(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/;
+
+/**
+ * The line of a dotenv file to report, or -1. That is the first value that may be a secret.
+ * A file with only placeholders and harmless settings has none, but when a comment holds
+ * such a value, or a line cannot be read, the first setting stands for the file.
+ */
+function dotenvLineToReport(lines) {
+  let firstSetting = -1;
+  let hasDoubt = false;
+  for (let index = 0; index < lines.length; index += 1) {
+    const [, comment, name, rawValue] = DOTENV_LINE_RE.exec(lines[index]) ?? [];
+    if (name === undefined) {
+      hasDoubt ||= /^\s*[^#\s]/.test(lines[index]);
+      continue;
+    }
+    const value = dotenvValue(rawValue);
+    if (isDotenvPlaceholder(value)) continue;
+    const isHarmless = isHarmlessSetting(name, value);
+    if (comment !== undefined) hasDoubt ||= !isHarmless;
+    else if (!isHarmless) return index;
+    else if (firstSetting === -1) firstSetting = index;
+  }
+  return hasDoubt ? firstSetting : -1;
+}
+
+// Detect dotenv files with a value that may be a secret. Report only one
+// line per file without exposing its value in the finding message.
 const committedDotenv = defineRule({
   id: 'repo/committed-dotenv',
   title: 'Repository contains a dotenv file with non-placeholder values',
@@ -806,22 +1211,15 @@ const committedDotenv = defineRule({
 
       const { lines, starts } = splitAnyLines(text);
 
-      for (let index = 0; index < lines.length; index += 1) {
-        const match = lines[index].match(
-          /^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=(.*)$/
-        );
+      const index = dotenvLineToReport(lines);
+      if (index === -1) continue;
 
-        if (!match || isDotenvPlaceholder(match[1])) continue;
-
-        findings.push({
-          file: filePath,
-          ...positionAt(text, starts[index]),
-          message:
-            'Dotenv file contains a non-placeholder value that may expose sensitive configuration. Review the file before committing it.',
-        });
-
-        break;
-      }
+      findings.push({
+        file: filePath,
+        ...positionAt(text, starts[index]),
+        message:
+          'Dotenv file contains a non-placeholder value that may expose sensitive configuration. Review the file before committing it.',
+      });
     }
 
     return findings;

@@ -108,3 +108,10 @@ full paths. Reference: <https://t3.codes/docs/tools>.
 
 These setup instructions come from the vendors' documentation; the server
 itself is tested against the protocol, not inside these clients.
+
+## A small SDK example
+
+The checkout-only example in [examples/agent-sdk](https://github.com/draarivpatel-ui/sentinel-lint/tree/main/examples/agent-sdk)
+connects this server to the Vercel AI SDK. Its offline run needs no account or
+key, uses a fake model and shows the scan, one explanation and the scanner's
+own preview diff. It is an example of the safety pattern, not a general fixer.

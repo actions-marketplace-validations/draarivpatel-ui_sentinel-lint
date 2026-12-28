@@ -8,3 +8,11 @@ updates:
       codeql:
         patterns:
           - "github/codeql-action/*"
+  - package-ecosystem: npm
+    directory: /examples/agent-sdk
+    schedule:
+      interval: monthly
+    groups:
+      agent-sdk:
+        patterns:
+          - "*"

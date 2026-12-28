@@ -1,5 +1,5 @@
 /**
- * Type definitions for sentinel-lint 0.17.0.
+ * Type definitions for sentinel-lint 0.18.0.
  *
  * The package ships no JavaScript build step, so these declarations are the
  * contract for editor and TypeScript consumers. They are hand maintained and
@@ -172,6 +172,8 @@ export interface SentinelConfig {
   trustedNonRootImages: string[];
   trustedArtifactOnlyScratchStages: string[];
   trustedActionsLockEnforcement: boolean;
+  /** Report dangerous calls in tests, fixtures and benchmarks with a lower severity. Default true. */
+  lowerTestFindings: boolean;
   maxFileSize: number;
   maxFiles: number;
 }
@@ -187,6 +189,7 @@ export interface RawConfig {
   trustedNonRootImages?: string[];
   trustedArtifactOnlyScratchStages?: string[];
   trustedActionsLockEnforcement?: boolean;
+  lowerTestFindings?: boolean;
   maxFileSize?: number;
   maxFiles?: number;
 }

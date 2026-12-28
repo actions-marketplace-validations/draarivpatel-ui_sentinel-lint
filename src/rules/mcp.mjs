@@ -54,21 +54,63 @@ export function collectInsecureUrls(text) {
   return urls;
 }
 
-const EXACT_REGISTRY_VERSION = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+// npm reads 07.07.03, v=1.2.3, 1.2.3-01 and 1.2.3beta as one version. It takes a longer text or a bigger number for a tag, which can move.
+const REGISTRY_VERSION = /^[=v]*(\d+)\.(\d+)\.(\d+)(?:-?[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+function isExactRegistryVersion(version) {
+  if (version.length > 256) return false;
+  const match = REGISTRY_VERSION.exec(version);
+  return match !== null && match.slice(1, 4).every((part) => Number.isSafeInteger(Number(part)));
+}
 
 // `${env:VERSION}`, `${input:version}`, `${VERSION:-latest}` and `$env:VERSION`: the colon is part of the variable, not
 // of a URL or an alias.
-const COLON_VARIABLE = /\$\{[^{}]*\}|\$env:\w+/gi;
+// The default of a variable can hold another one, as in `${V:-${D}}`. Read once from left to right, however deep it is.
+// An unclosed `${` runs to the end of the text: a shell or the MCP client leaves it unresolved, so it is not a fixed version.
+function withoutVariables(text) {
+  const out = [];
+  const open = [];
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '$' && text[i + 1] === '{') {
+      open.push(out.length);
+      out.push('${');
+      i += 1;
+    } else if (text[i] === '}' && open.length > 0) {
+      out.length = open.pop();
+      out.push('$VARIABLE');
+    } else {
+      out.push(text[i]);
+    }
+  }
+  if (open.length > 0) {
+    out.length = open[0];
+    out.push('$VARIABLE');
+  }
+  return out.join('').replace(/\$env:\w+/gi, () => '$VARIABLE');
+}
+
+// True when a variable decides which package npx runs, and not only the version of a fixed package.
+function variablePicksPackage(spec) {
+  const trimmed = withoutVariables(String(spec).trim());
+  const registry = canonicalRegistryPackageSpec(trimmed);
+  if (registry !== null) return registry.name.includes('$VARIABLE');
+  // A spec that is not a registry package: the name is the text before the version.
+  let name = trimmed;
+  const at = trimmed.startsWith('@') ? trimmed.indexOf('@', 1) : trimmed.indexOf('@');
+  if (at !== -1) name = trimmed.slice(0, at);
+  return name.includes('$VARIABLE') || /\$(?:\{|env:)/i.test(name);
+}
 
 export function isPinnedPackageSpec(spec) {
-  const trimmed = String(spec).trim().replace(COLON_VARIABLE, () => '$VARIABLE');
+  const trimmed = withoutVariables(String(spec).trim());
   if (trimmed.length === 0) return true;
   if (/^(?:https?:|git\+|file:|\.{1,2}\/|\/)/i.test(trimmed)) return true;
 
   const registry = canonicalRegistryPackageSpec(trimmed);
   if (registry !== null) {
-    if (registry.version === null) return false;
-    return EXACT_REGISTRY_VERSION.test(registry.version.replace(/^=?v?/, ''));
+    // The exact version of a package that a variable names does not say which package comes.
+    if (registry.version === null || registry.name.includes('$VARIABLE')) return false;
+    return isExactRegistryVersion(registry.version);
   }
 
   let version;
@@ -198,7 +240,9 @@ const unpinnedNpx = defineRule({
       findings.push({
         line: pkg.node.line,
         column: pkg.node.column,
-        message: `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no exact version. A new upstream release can execute unreviewed code; pin "${packageNameOf(pkg.value)}@<version>".`,
+        message: variablePicksPackage(pkg.value)
+          ? `MCP server "${serverName(server)}" runs npx with "${pkg.value}", where a variable picks the package. Its value can bring in unreviewed code; write the package name and an exact version.`
+          : `MCP server "${serverName(server)}" runs npx with "${pkg.value}" and no exact version. A new upstream release can execute unreviewed code; pin "${packageNameOf(pkg.value)}@<version>".`,
       });
     }
     return findings;

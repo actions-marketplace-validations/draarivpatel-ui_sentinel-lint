@@ -75,6 +75,11 @@
       "type": "boolean",
       "default": false
     },
+    "lowerTestFindings": {
+      "description": "Report eval, new Function and HTML writes in tests, fixtures and benchmarks as warnings instead of errors. A severity in rules comes before it. False reports them like all other code.",
+      "type": "boolean",
+      "default": true
+    },
     "maxFileSize": {
       "description": "Files larger than this many bytes are skipped.",
       "type": "integer",

@@ -7,6 +7,7 @@
 import { severityRank } from '../rule-api.mjs';
 import { NEEDS_TAG } from '../rules/actions.mjs';
 import { BUILTIN_RULES } from '../rules/index.mjs';
+import { isTestFile } from '../test-files.mjs';
 import { lineStart, plural, singleLine } from '../text.mjs';
 import { pinCommand, scanCommand } from './agent.mjs';
 
@@ -105,15 +106,15 @@ export function firstStep(fix) {
   return sentence.length > MAX_STEP ? `${sentence.slice(0, MAX_STEP - 3)}...` : sentence;
 }
 
-// Tests, examples, documentation and minified copies. Their findings count like
-// all others, they are only not the first to look at.
-const ASIDE_FOLDER = /^(?:(?:unit|integration|e2e)?[-_]?tests?|testing|__(?:tests?|mocks?|snapshots?)__|test[-_]?(?:data|fixtures?|utils?|suite)|fixtures?|mocks?|specs?|examples?|samples?|demos?|docs?|documentation)$/i;
-const ASIDE_FILE = /[._-](?:test|tests|spec|min)\.\w+$|^test_|\.(?:md|mdx|rst|adoc)$/i;
+// Examples, documentation, helpers for tests and minified copies. Like tests, their findings
+// count like all others, they are only not the first to look at.
+const ASIDE_FOLDER = /^(?:testing|test[-_]?utils?|mocks?|examples?|samples?|demos?|docs?|documentation)$/i;
+const ASIDE_FILE = /[._-]min\.\w+$|\.(?:md|mdx|rst|adoc)$/i;
 
 function isAside(file) {
   if (file === null || /^\.github\//i.test(file)) return false;
   const folders = file.split('/');
-  return ASIDE_FILE.test(folders.pop()) || folders.some((name) => ASIDE_FOLDER.test(name));
+  return isTestFile(file) || ASIDE_FILE.test(folders.pop()) || folders.some((name) => ASIDE_FOLDER.test(name));
 }
 
 /** 0 for a place to look at first, 1 when the note says that it is not sure, 2 for a test or an example. */

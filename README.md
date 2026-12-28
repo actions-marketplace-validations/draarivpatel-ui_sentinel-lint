@@ -71,7 +71,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: draarivpatel-ui/sentinel-lint@v0.17.0
+      - uses: draarivpatel-ui/sentinel-lint@v0.18.0
         with:
           fail-on: high
 ```
@@ -84,8 +84,9 @@ To see findings in the Security tab of your repository, follow the
 
 A coding agent can scan its own changes with `--format agent` and `--changed`,
 or drive the read only MCP server in a repository you do not trust; see
-[using sentinel-lint from a coding agent](docs/agents.md) and the shipped
-[agent skill](skills/sentinel-lint/SKILL.md).
+[using sentinel-lint from a coding agent](docs/agents.md), the shipped
+[agent skill](skills/sentinel-lint/SKILL.md) and the checkout-only
+[agent SDK example](https://github.com/draarivpatel-ui/sentinel-lint/tree/main/examples/agent-sdk).
 
 ## What it checks
 
@@ -100,7 +101,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
 | Source hygiene | 16 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS verification, Python `shell=True` |
 | Supply chain | 6 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url`, `trusted-host` or a plain `http://` index |
-| Terraform | 10 | S3 buckets with a public ACL or with public ACL blocking turned off, EBS volumes, RDS databases, DocumentDB, Neptune and Redshift clusters with encryption turned off, public RDS databases and Redshift clusters, security groups that open SSH, RDP or all ports to the internet, KMS keys with rotation turned off |
+| Terraform | 11 | S3 buckets with a public ACL or with public ACL blocking turned off, EBS volumes, RDS databases, DocumentDB, Neptune and Redshift clusters with encryption turned off, public RDS databases and Redshift clusters, security groups that open SSH, RDP or all ports to the internet, KMS keys with rotation turned off |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>

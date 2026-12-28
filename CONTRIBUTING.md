@@ -1,6 +1,6 @@
 # Contributing to sentinel-lint
 
-Thanks for helping. This project is deliberately small: a rule engine, three
+Thanks for helping. This project is deliberately small: a rule engine, four
 reporters, a CLI and a pack of rules. Everything below exists to keep it that
 way.
 
@@ -62,7 +62,7 @@ imports `src/cli.mjs`, which imports the same modules the tests import.
 ## The rule contract
 
 ```js
-import { defineRule } from '../src/rule-api.mjs';
+import { defineRule } from '../rule-api.mjs';
 
 export const exampleRule = defineRule({
   id: 'demo/example-rule',          // category/rule-name, lowercase and hyphens

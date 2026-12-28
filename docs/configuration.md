@@ -19,6 +19,7 @@ commas are accepted.
   "trustedNonRootImages": ["images.example.com/team/"],
   "trustedArtifactOnlyScratchStages": ["artifacts"],
   "trustedActionsLockEnforcement": false,
+  "lowerTestFindings": true,
   "maxFileSize": 1048576,
   "maxFiles": 100000
 }
@@ -51,6 +52,49 @@ requires file-transfer-only content with a cross-stage copy proven through a
 numeric stage index. Named stage references are not proof because a Docker
 named build context can override them. Setting a rule
 itself to `off` remains the broad opt out.
+
+## Findings in tests
+
+A compiler test calls `eval` on purpose. So `repo/dangerous-eval` and
+`repo/dangerous-html-sink` report a call as a warning, not as an error, when it is in a
+test, a fixture or a benchmark and that file writes the whole value itself. Such a finding is still in every report, is counted, and
+has a note that says why. No other rule looks at this, and tokens stay critical
+everywhere.
+
+A file counts as one of them by its path below the scan root, in small or capital letters:
+
+| What | Names |
+| ---- | ----- |
+| Folder, at any depth | `test`, `tests`, `unit-tests`, `integration-tests`, `e2e-tests`, `e2e`, `spec`, `specs`, `testdata`, `testcases`, `testsuite`, `fixture`, `fixtures`, `bench`, `benches`, `benchmark`, `benchmarks`, and `__tests__`, `__specs__`, `__fixtures__`, `__mocks__`, `__snapshots__`, `__benchmarks__` |
+| File | `test_*`, and names that end in `.test`, `.tests`, `.spec`, `.specs`, `.bench` or `.benchmark` before the extension, also with `-` or `_` in place of the first dot |
+
+A `-` or `_` may stand between the words, as in `test-data`, and the last letter `s` may be
+missing. Examples, documentation and everything below `.github` do not count.
+
+A value is written in the file when it is only text and numbers, as in
+`eval("1 + 1")`, or a `const` or `let` that never gets anything else in this file, as in
+`const code = "1 + 1"; eval(code)`. Such pieces may be joined with `+`, in a template or in
+a condition. In a plain `<script>` block on an HTML test page, a call such as
+`document.write(["a", "b"].join(""))` also gets a warning when every item and the
+separator are quoted strings in the call. It stays an error when a `<` or `>` stands before
+it in the same block, or when the page holds `<svg>`, `<math>`, `<frameset>` or a broken
+comment such as `<!-->`. Values from the network, a file, an artifact
+or a message stay errors. So do parameters, imports, `var`, stored lists, objects,
+properties and unknown call results. An assignment that can carry an earlier variable
+value also stays an error, including `+=`, `||=`, `??=`, chained assignments and
+assignments in brackets. In `.html`, `.htm`, `.vue` and `.svelte` files only text in
+the call itself counts.
+
+`--fail-on` compares the severity in the report. On the command line the default is
+`warning`, so such a finding fails a build like before. With `--fail-on error` it does not.
+**In the GitHub Action the default is `fail-on: high`, which means `error`, so there these
+findings no longer fail the build.** Set `fail-on: medium` or `"lowerTestFindings": false`
+to change that.
+
+A name proves nothing about a file. To report tests like all other code, set
+`"lowerTestFindings": false`. For one rule, give it a severity in `rules`, as in
+`"repo/dangerous-eval": "error"`, which then goes for all of its findings. A baseline
+that has a finding with the higher severity also knows it with the lower one.
 
 ## Failing a build
 

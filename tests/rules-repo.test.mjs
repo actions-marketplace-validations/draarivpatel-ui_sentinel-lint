@@ -27,7 +27,7 @@ test('repo/hardcoded-token flags Neon keys and generated database passwords', as
   const key = `napi_${'a1b2c3d4'.repeat(8)}`;
   const password = `npg_${'aB3dE6gH9kLm'}`;
   const result = await scanTree(t, {
-    '.env': `NEON_API_KEY=${key}\nDATABASE_URL=postgresql://owner:${password}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app?sslmode=require\nDATABASE_URL=postgresql://owner:npg_${'aBcDeFgHiJkL'}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app\n`,
+    '.env': `NEON_API_KEY=${key}\nDATABASE_URL=postgresql://owner:${password}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app?sslmode=require\nDATABASE_URL=postgresql://owner:npg_${'aQcWeRgTiYkP'}@ep-quiet-sun-a1b2c3d4.eu-central-1.aws.neon.tech/app\n`,
   });
   const findings = byRule(result, 'repo/hardcoded-token');
   assert.deepEqual(
@@ -621,20 +621,10 @@ test('repo/committed-dotenv does not expose values in finding messages', async (
   assert.ok(!findings[0].message.includes('synthetic-secret-123'));
 });
 
-test('repo/committed-dotenv reports ordinary configuration as warning', async (t) => {
-  const result = await scanTree(t, {
-    '.env': [
-      'PORT=3000',
-      'NODE_ENV=production',
-      'PUBLIC_URL=https://example.com',
-    ].join('\n'),
-  });
-
-  const findings = byRule(result, 'repo/committed-dotenv');
-
-  assert.equal(findings.length, 1);
-  assert.equal(findings[0].severity, 'warning');
-  assert.equal(findings[0].line, 1);
+test('repo/committed-dotenv reports the first value that may be a secret, not a setting above it', async (t) => {
+  const settings = ['PORT=3000', 'NODE_ENV=production', 'PUBLIC_URL=https://example.com'];
+  const result = await scanTree(t, { '.env': settings.join('\n'), 'b.env': [...settings, 'SESSION_KEY=synthetic'].join('\n') });
+  assert.deepEqual(byRule(result, 'repo/committed-dotenv').map(({ file, severity, line }) => [file, severity, line]), [['b.env', 'warning', 4]]);
 });
 
 test('repo/committed-dotenv ignores placeholders followed by inline comments', async (t) => {

@@ -694,13 +694,7 @@ async function commandPin(options, io) {
 }
 
 async function commandRules(options, io) {
-  const target = path.resolve(io.cwd, options.target ?? '.');
-  const configResult = await loadConfig({
-    root: target,
-    cwd: io.cwd,
-    ...(options.config === null ? {} : { configPath: options.config }),
-  });
-  writeWarnings(io, configResult.warnings);
+  const { configResult } = await openTarget(options, io);
 
   const rules = await loadRulesForScan(configResult, options.plugins);
   const { rules: active, diagnostics } = resolveRules(rules, configResult.config);
@@ -792,6 +786,7 @@ const STARTER_CONFIG = {
   trustedNonRootImages: [],
   trustedArtifactOnlyScratchStages: [],
   trustedActionsLockEnforcement: false,
+  lowerTestFindings: true,
 };
 
 async function commandInit(options, io) {

@@ -149,7 +149,7 @@ const AWS_DOCUMENTED_EXAMPLES = new Set(['AKIAIOSFODNN7EXAMPLE', 'wJalrXUtnFEMI/
  * lower case, upper case and digits, or at least 12 characters of parts that
  * switch between letters and digits, as in hex, a UUID or an access key.
  */
-function looksRandomEncoded(value) {
+export function looksRandomEncoded(value) {
   let mixed = 0;
   let switches = 0;
   for (const [part] of value.matchAll(/[A-Za-z0-9]+/g)) {

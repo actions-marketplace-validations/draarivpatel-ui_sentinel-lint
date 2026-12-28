@@ -25,6 +25,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   trustedNonRootImages: Object.freeze([]),
   trustedArtifactOnlyScratchStages: Object.freeze([]),
   trustedActionsLockEnforcement: false,
+  lowerTestFindings: true,
   maxFileSize: 1024 * 1024,
   maxFiles: 100_000,
 });
@@ -40,6 +41,7 @@ const KNOWN_KEYS = new Set([
   'trustedNonRootImages',
   'trustedArtifactOnlyScratchStages',
   'trustedActionsLockEnforcement',
+  'lowerTestFindings',
   'maxFileSize',
   'maxFiles',
 ]);
@@ -126,11 +128,9 @@ function validateTrustedArtifactOnlyScratchStages(value) {
   return trusted;
 }
 
-function validateTrustedActionsLockEnforcement(value) {
-  if (value === undefined) return false;
-  if (typeof value !== 'boolean') {
-    throw new ConfigError('"trustedActionsLockEnforcement" must be a boolean');
-  }
+function validateBoolean(value, key, fallback) {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'boolean') throw new ConfigError(`"${key}" must be a boolean`);
   return value;
 }
 
@@ -229,7 +229,8 @@ export function validateConfig(raw) {
     trustedActions: validateTrustedActions(raw.trustedActions),
     trustedNonRootImages: validateTrustedNonRootImages(raw.trustedNonRootImages),
     trustedArtifactOnlyScratchStages: validateTrustedArtifactOnlyScratchStages(raw.trustedArtifactOnlyScratchStages),
-    trustedActionsLockEnforcement: validateTrustedActionsLockEnforcement(raw.trustedActionsLockEnforcement),
+    trustedActionsLockEnforcement: validateBoolean(raw.trustedActionsLockEnforcement, 'trustedActionsLockEnforcement', DEFAULT_CONFIG.trustedActionsLockEnforcement),
+    lowerTestFindings: validateBoolean(raw.lowerTestFindings, 'lowerTestFindings', DEFAULT_CONFIG.lowerTestFindings),
     maxFileSize: validatePositiveInteger(raw.maxFileSize, 'maxFileSize', DEFAULT_CONFIG.maxFileSize),
     maxFiles: validatePositiveInteger(raw.maxFiles, 'maxFiles', DEFAULT_CONFIG.maxFiles),
   };
