@@ -31,7 +31,7 @@ Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
 also finds committed credentials, such as cloud keys and database passwords. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **88 security rules**, scans offline and has no runtime dependencies.
+It ships **92 security rules**, scans offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -99,13 +99,13 @@ or drive the read only MCP server in a repository you do not trust; see
 | CircleCI | 1 | Orbs on `volatile`, major-only or missing versions |
 | GitLab CI | 1 | Job images with no tag or on `latest` |
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
-| Source hygiene | 17 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS or JWT verification, Python `shell=True` |
+| Source hygiene | 18 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS or JWT verification, Python `shell=True` |
 | Supply chain | 6 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url`, `trusted-host` or a plain `http://` index |
-| Terraform | 12 | S3 buckets with a public ACL or with public ACL blocking turned off, EBS volumes, RDS databases, DocumentDB, Neptune and Redshift clusters with encryption turned off, public RDS databases and Redshift clusters, security groups that open SSH, RDP or all ports to the internet, KMS keys with rotation turned off |
+| Terraform | 15 | S3 buckets with a public ACL, with public ACL blocking turned off or with versioning turned off, DynamoDB tables with point-in-time recovery turned off, EBS volumes, RDS databases, DocumentDB, Neptune and Redshift clusters with encryption turned off, public RDS databases, Redshift clusters and DMS replication instances, security groups that open SSH, RDP or all ports to the internet, KMS keys with rotation turned off |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 88 rules</b></summary>
+<summary><b>See all 92 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
@@ -171,6 +171,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`repo/tls-reject-unauthorized-false`](docs/rules.md#repotls-reject-unauthorized-false) | error | `NODE_TLS_REJECT_UNAUTHORIZED = 0` or `rejectUnauthorized: false` |
 | [`repo/python-subprocess-shell-true`](docs/rules.md#repopython-subprocess-shell-true) | error | Python `subprocess` call with `shell=True` |
 | [`repo/python-marshal-loads`](docs/rules.md#repopython-marshal-loads) | error | Python `marshal.load` or `marshal.loads` deserialization |
+| [`repo/python-os-system`](docs/rules.md#repopython-os-system) | error | Python `os.system` shell execution |
 | [`repo/python-shelve-open`](docs/rules.md#repopython-shelve-open) | warning | Python `shelve.open` call, which reads values with `pickle` |
 | [`repo/python-xml-etree-unsafe`](docs/rules.md#repopython-xml-etree-unsafe) | warning | Python standard library call that reads XML and expands entities |
 | [`repo/python-tempfile-mktemp`](docs/rules.md#repopython-tempfile-mktemp) | warning | Python `tempfile.mktemp` call, which does not create the file |
@@ -192,11 +193,14 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`terraform/neptune-unencrypted-cluster`](docs/rules.md#terraformneptune-unencrypted-cluster) | warning | Neptune cluster explicitly disables storage encryption |
 | [`terraform/rds-publicly-accessible`](docs/rules.md#terraformrds-publicly-accessible) | error | RDS instance gets a public address |
 | [`terraform/redshift-publicly-accessible`](docs/rules.md#terraformredshift-publicly-accessible) | error | Redshift cluster gets a public address |
+| [`terraform/dms-publicly-accessible`](docs/rules.md#terraformdms-publicly-accessible) | error | DMS replication instance exposes migration endpoints beyond private subnets |
 | [`terraform/redshift-unencrypted-cluster`](docs/rules.md#terraformredshift-unencrypted-cluster) | warning | Redshift cluster explicitly disables encryption at rest |
 | [`terraform/rds-global-cluster-unencrypted`](docs/rules.md#terraformrds-global-cluster-unencrypted) | warning | RDS global cluster explicitly disables storage encryption |
 | [`terraform/kms-key-rotation-disabled`](docs/rules.md#terraformkms-key-rotation-disabled) | warning | KMS key explicitly disables automatic key rotation |
 | [`terraform/cloudtrail-log-validation-disabled`](docs/rules.md#terraformcloudtrail-log-validation-disabled) | warning | CloudTrail explicitly disables log file validation |
 | [`terraform/open-security-group-ingress`](docs/rules.md#terraformopen-security-group-ingress) | critical | Security group ingress opens SSH, RDP or all ports to the internet |
+| [`terraform/dynamodb-pitr-disabled`](docs/rules.md#terraformdynamodb-pitr-disabled) | warning | DynamoDB table explicitly disables point-in-time recovery |
+| [`terraform/s3-bucket-versioning-disabled`](docs/rules.md#terraforms3-bucket-versioning-disabled) | warning | S3 bucket versioning is explicitly disabled |
 
 </details>
 

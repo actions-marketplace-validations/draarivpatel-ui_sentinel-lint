@@ -1416,6 +1416,138 @@ test('repo/python-marshal-loads ignores clean inputs and near misses', async (t)
   assert.equal(byRule(result, MARSHAL_RULE).length, 0);
 });
 
+const OS_SYSTEM_RULE = 'repo/python-os-system';
+
+test('repo/python-os-system flags imported module and direct calls', async (t) => {
+  const result = await scanTree(t, {
+    'module.py': 'import os\nos.system(f"echo {user_input}")\nif True:\n  os.system(cmd)\n',
+    'alias.py': 'import json, os as operating\noperating.system(cmd)\n',
+    'direct.py': 'from os import (\n  system as execute,\n)\nexecute(cmd)\n',
+    'star.py': 'from os import *\nsystem(cmd)\n',
+    'direct-name.py': 'from os import system\nsystem(cmd)\n',
+    'dotted.py': 'import os.path\nos.system(cmd)\n',
+    'dotted-list.py': 'import os.path, sys\nos.system(cmd)\n',
+  });
+  const findings = byRule(result, OS_SYSTEM_RULE);
+  assert.equal(findings.length, 8);
+  assert.deepEqual(findings.filter(({ file }) => file.startsWith('dotted')).map(({ file, line }) => [file, line]).sort(),
+    [['dotted-list.py', 2], ['dotted.py', 2]]);
+  assert.deepEqual(findings.filter((finding) => finding.file === 'module.py')
+    .map(({ line, column }) => [line, column]), [[2, 1], [4, 3]]);
+  assert.match(findings[0].message, /command injection/);
+});
+
+test('repo/python-os-system ignores clean inputs and near misses', async (t) => {
+  const result = await scanTree(t, {
+    'clean.py': [
+      'import os', 'import subprocess', 'subprocess.run(["echo", user_input])',
+      'os.getcwd()', 'obj.system(cmd)', 'wrapper.os.system(cmd)',
+      '# os.system(cmd)', 'example = "os.system(cmd)"', 'doc = """os.system(cmd)"""',
+      'fn = os.system', 'def system(cmd): pass', 'system(cmd)',
+    ].join('\n'),
+    'unimported.py': 'os.system(cmd)\n',
+    'text.py': '# import os\nexample = "import os"\nos.system(cmd)\n',
+    'other.py': 'from helpers import system\nsystem(cmd)\n',
+    'relative.py': 'from .os import system\nsystem(cmd)\n',
+    'alias.py': 'import os as operating\nos.system(cmd)\n',
+    'dotted-alias.py': 'import os.path as p\nos.system(cmd)\n',
+    'other-root.py': 'import other.os\nos.system(cmd)\n',
+    'other.txt': 'import os\nos.system(cmd)\n',
+  });
+  assert.equal(byRule(result, OS_SYSTEM_RULE).length, 0);
+});
+
+test('repo/python-os-system ignores only fixed string arguments', async (t) => {
+  const result = await scanTree(t, {
+    'fixed.py': [
+      'import os',
+      'os.system("clear")',
+      "os.system('cls')",
+      'os.system("""clear""")',
+      'os.system(r"clear")',
+      'os.system(b"clear")',
+      'os.system("ls",)',
+      String.raw`os.system("say \"hi\"")`,
+      String.raw`os.system('say \'hi\'')`,
+      'os.system(',
+      '    "python -m pip install "  # the command goes on',
+      "    '--upgrade pip'",
+      ')',
+      'os.system(("a " "b"))',
+      'os.system("a " + "b")',
+      'os.system(f"clear")',
+      'os.system("clear" \\\n)',
+    ].join('\n'),
+    'split.py': [
+      'import os',
+      'os.system("rm "',
+      '          f"{name}")',
+      'os.system("rm " + ("-r " + name))',
+      'os.system("a"if x else"b")',
+      'os.system(F"""rm {name}""")',
+      'os.system(rf"rm {names["a"]}")',
+      'os.system("rm %s"%f)',
+      'os.system()',
+    ].join('\n'),
+    'dynamic.py': [
+      'import os',
+      'os.system(cmd)',
+      'os.system(f"rm {name}")',
+      'os.system("rm " + name)',
+      'os.system("rm %s" % name)',
+      'os.system("rm {}".format(name))',
+      'os.system("a" if x else y)',
+      String.raw`os.system("rm \" " + name)`,
+    ].join('\n'),
+  });
+  const findings = byRule(result, OS_SYSTEM_RULE);
+  assert.deepEqual(findings.filter(({ file }) => file === 'split.py').map(({ line }) => line), [2, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(findings.filter(({ file }) => file !== 'split.py').map(({ file, line }) => [file, line]), [
+    ['dynamic.py', 2],
+    ['dynamic.py', 3],
+    ['dynamic.py', 4],
+    ['dynamic.py', 5],
+    ['dynamic.py', 6],
+    ['dynamic.py', 7],
+    ['dynamic.py', 8],
+  ]);
+});
+
+test('repo/python-os-system counts the fixed command exception only for a closed call', async (t) => {
+  const result = await scanTree(t, {
+    'unclosed.py': 'import os\nos.system("clear"\n',
+    'unclosed-joined.py': 'import os\nos.system("a" + "b"\n',
+    'closed.py': 'import os\nos.system("clear")\nos.system("a" + "b")\n',
+  });
+  const findings = byRule(result, OS_SYSTEM_RULE);
+  assert.deepEqual(findings.map(({ file, line }) => [file, line]).sort(), [
+    ['unclosed-joined.py', 2],
+    ['unclosed.py', 2],
+  ]);
+});
+
+test('repo/python-os-system reads doubled braces in an f-string as one escaped brace', async (t) => {
+  const result = await scanTree(t, {
+    'quiet.py': 'import os\nos.system(f"{{}}")\nos.system(F"{{ }}")\n',
+    'flagged.py': 'import os\nos.system(f"{{{name}}}")\nos.system(f"{name}")\n',
+  });
+  const findings = byRule(result, OS_SYSTEM_RULE);
+  assert.deepEqual(findings.map(({ file, line }) => [file, line]).sort(), [
+    ['flagged.py', 2],
+    ['flagged.py', 3],
+  ]);
+});
+
+test('repo/python-os-system caps findings and handles unfinished calls', async (t) => {
+  const result = await scanTree(t, {
+    'many.py': 'import os\n' + 'os.system(cmd)\n'.repeat(1100),
+    'broken.py': 'import os\nos.system(\n',
+  });
+  const findings = byRule(result, OS_SYSTEM_RULE);
+  assert.equal(findings.filter((finding) => finding.file === 'many.py').length, 50);
+  assert.equal(findings.filter((finding) => finding.file === 'broken.py').length, 1);
+});
+
 const SHELVE_RULE = 'repo/python-shelve-open';
 
 test('repo/python-shelve-open flags imported module and direct calls', async (t) => {

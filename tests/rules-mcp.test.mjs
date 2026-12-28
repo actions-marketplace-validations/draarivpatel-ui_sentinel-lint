@@ -406,6 +406,16 @@ test('mcp/invalid-config accepts JSONC manifests', async (t) => {
   assert.equal(byRule(result, 'mcp/invalid-config').length, 0);
 });
 
+test('mcp/invalid-config says a manifest nested too deep was not checked', async (t) => {
+  // Valid JSON, but deeper than the reader's nesting limit of 512.
+  const deep = `${'['.repeat(600)}0${']'.repeat(600)}`;
+  const result = await scanTree(t, { 'mcp.json': deep });
+  const findings = byRule(result, 'mcp/invalid-config');
+  assert.equal(findings.length, 1);
+  assert.match(findings[0].message, /nested too deep/);
+  assert.doesNotMatch(findings[0].message, /not valid JSON/);
+});
+
 test('mcp/insecure-remote-url allows a TLS endpoint in arguments', async (t) => {
   const result = await scanTree(
     t,

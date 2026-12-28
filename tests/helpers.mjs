@@ -22,6 +22,19 @@ export function cpuNow() {
 }
 
 /**
+ * Start a timer for code that runs in one piece. Its CPU time also counts the
+ * helper threads of Node, which can use more than a second per second on a busy
+ * Windows runner, and its wall-clock time grows with the load. Slow code grows
+ * both, so the smaller of the two is the one to limit.
+ * @returns {() => number} Milliseconds since the start.
+ */
+export function startTimer() {
+  const wall = performance.now();
+  const cpu = cpuNow();
+  return () => Math.min(performance.now() - wall, cpuNow() - cpu);
+}
+
+/**
  * Create a temporary directory that is removed when the test finishes.
  * @param {object} t node:test context
  * @param {string} [prefix]

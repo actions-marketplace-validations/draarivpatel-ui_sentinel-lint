@@ -518,6 +518,14 @@ const invalidConfig = defineRule({
     if (parsed.ok) return [];
     if (parsed.error.limit === true) {
       ctx.diagnostic?.('json-depth-limit', `${ctx.path}: ${parsed.error.message}; the MCP rules did not check this file`);
+      // The reader stopped at its nesting limit, which is not a syntax error.
+      return [
+        {
+          line: parsed.error.line ?? 1,
+          column: parsed.error.column ?? 1,
+          message: `MCP configuration is nested too deep to check: ${parsed.error.message}.`,
+        },
+      ];
     }
     return [
       {

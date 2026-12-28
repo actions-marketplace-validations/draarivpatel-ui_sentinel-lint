@@ -1850,11 +1850,14 @@ function importedCalls(masked, moduleName, functions) {
     if (module !== undefined && module !== moduleName) continue;
     const entries = (bracket ?? names ?? modules ?? '').replace(/\\\r?\n/g, ' ').split(',');
     for (const entry of entries) {
-      const imported = PYTHON_IMPORT_NAME_RE.exec(entry.trim());
+      const imported = (module === undefined ? PYTHON_MODULE_NAME_RE : PYTHON_IMPORT_NAME_RE).exec(entry.trim());
       if (!imported) continue;
       const [, original, alias] = imported;
       if (module === undefined) {
         if (original === moduleName) moduleNames.add(alias ?? original);
+        else if (alias === undefined && original.split('.', 1)[0].trim() === moduleName) {
+          moduleNames.add(moduleName);
+        }
       } else {
         moduleNames.add(moduleName);
         if (original === '*') {
@@ -1870,6 +1873,22 @@ function importedCalls(masked, moduleName, functions) {
       attribute === undefined ? functionNames.has(name) : moduleNames.has(name)
     )
     .map(({ index }) => index);
+}
+
+const MASKED_PYTHON_STRING_RE = /([rRuUbBfF]{0,2})("""|'''|"|')\s*\2/g;
+
+/** Whether an argument holds nothing but string literals, so that no other value can reach it. */
+function isFixedPythonString(masked, original) {
+  let strings = 0;
+  let fields = false;
+  const rest = masked.replace(MASKED_PYTHON_STRING_RE, (literal, prefix, _quote, offset) => {
+    strings += 1;
+    // Only the original text shows whether an f-string has a field. Doubled
+    // braces are one escaped brace, not a field, as in f"{{}}".
+    if (/f/i.test(prefix) && original.slice(offset, offset + literal.length).replace(/\{\{|\}\}/g, '').includes('{')) fields = true;
+    return '';
+  });
+  return strings > 0 && !fields && /^[\s\\+(),]*$/.test(rest);
 }
 
 const pythonMarshalLoads = defineRule({
@@ -1896,6 +1915,45 @@ const pythonMarshalLoads = defineRule({
         line,
         column,
         message: 'marshal.load or marshal.loads deserializes data unsafely when input is untrusted. Use a data-only format such as JSON for untrusted input.',
+      });
+    }
+    return findings;
+  },
+});
+
+const pythonOsSystem = defineRule({
+  id: 'repo/python-os-system',
+  title: 'Python os.system shell execution',
+  category: 'repo',
+  severity: 'error',
+  cwe: 'CWE-78',
+  docsUrl: DOCS + 'repopython-os-system',
+  rationale:
+    'os.system executes a command string through a system shell, risking command injection when the string includes untrusted input.',
+  fix: 'Use subprocess.run with a list of arguments and shell=False (the default).',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    if (!hasWords(ctx.text, 'os')) return [];
+    const findings = [];
+    const masked = maskPythonSource(ctx.text);
+    for (const start of importedCalls(masked, 'os', ['system'])) {
+      const openParen = masked.indexOf('(', start);
+      if (openParen !== -1) {
+        const argument = readCallArgument(masked, openParen);
+        const original = ctx.text.slice(openParen + 1, openParen + 1 + argument.length);
+        // The exception counts only when the call was closed. An unclosed call
+        // reads to the end of the file, which can look like fixed text.
+        if (masked[openParen + 1 + argument.length] === ')' && isFixedPythonString(argument, original)) continue;
+      }
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, start);
+      findings.push({
+        line,
+        column,
+        message: 'os.system invokes a system shell and risks command injection. Use subprocess.run with an argument list instead.',
       });
     }
     return findings;
@@ -2292,6 +2350,7 @@ export const repoRules = Object.freeze([
   pythonSubprocessShellTrue,
   pythonTempfileMktemp,
   pythonMarshalLoads,
+  pythonOsSystem,
   pythonShelveOpen,
   pythonXmlEtreeUnsafe,
   pythonSslUnverifiedContext,

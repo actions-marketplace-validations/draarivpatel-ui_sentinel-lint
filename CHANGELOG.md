@@ -6,14 +6,20 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
+- Added `terraform/dynamodb-pitr-disabled` (CWE-770), which reports an `aws_dynamodb_table` with `point_in_time_recovery { enabled = false }`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#271](https://github.com/draarivpatel-ui/sentinel-lint/pull/271).
+- Added `terraform/s3-bucket-versioning-disabled` (CWE-770), which reports an `aws_s3_bucket` with `versioning { enabled = false }` or an `aws_s3_bucket_versioning` with `status = "Disabled"`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#270](https://github.com/draarivpatel-ui/sentinel-lint/pull/270).
 - Added `repo/python-jwt-decode-verify-false` (CWE-347), which reports PyJWT `jwt.decode` calls with `verify=False` or `options={"verify_signature": False}`.
+- Added `terraform/cloudtrail-log-validation-disabled`, which reports a CloudTrail trail that turns log file validation off. Contributed by [@Devesh-Yadav10](https://github.com/Devesh-Yadav10) in [#266](https://github.com/draarivpatel-ui/sentinel-lint/pull/266).
 - Added a checkout-only `examples/agent-sdk` program that shows how an agent SDK can drive the read only MCP server. Its offline run uses a fake model on a temporary repository, needs no key, prints the scanner's own fix preview and writes nothing.
+- Added `terraform/dms-publicly-accessible` (CWE-284), which reports a DMS replication instance that sets `publicly_accessible = true`. Contributed by [@sam2900](https://github.com/sam2900) in [#268](https://github.com/draarivpatel-ui/sentinel-lint/pull/268).
+- Added `repo/python-os-system` (CWE-78), which reports `os.system` calls whose command is not only fixed text. Contributed by [@Devesh-Yadav10](https://github.com/Devesh-Yadav10) in [#264](https://github.com/draarivpatel-ui/sentinel-lint/pull/264), with testing by [@thecodeworm](https://github.com/thecodeworm).
 
 ### Fixed
 
 - `mcp/unpinned-npx-package` says that a variable picks the package only when the variable stands in the package name. When the variable stands in the version, as in `some-server@${V:-a/b}` or `@scope/server@${V:-a@b}`, the message is the ordinary no-exact-version one again, like `some-server@${VERSION}` already got, instead of blaming the package name.
 - `mcp/unpinned-npx-package` no longer treats a spec whose variable is left unclosed, as in `some-server@${V:-${D}`, as a pinned version. A shell or the MCP client leaves such a variable unresolved, so the rule reports it; nested defaults, closed or not, are still read once however deep, and 200,000 nested characters take milliseconds.
 - `repo/committed-dotenv` reports a value with the shape of a US social security number, as in `ID=123-45-6789`, whatever the name of the setting says; before 0.18.0 such a line was a warning. Names that say TOTP or end in `_SEC` keep their warning, and durations such as `TIMEOUT_SEC=30` and `INTERVAL_SEC=5` stay quiet.
+- `mcp/invalid-config` says that a manifest nested deeper than the reader's limit was not checked, as in 600 open brackets, instead of reporting it as not valid JSON. Reaching the nesting limit is not a syntax error, so the message now says what is really the case.
 
 ## [0.18.0] - 2026-12-28
 

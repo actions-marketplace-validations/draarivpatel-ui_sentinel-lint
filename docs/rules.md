@@ -1648,7 +1648,9 @@ and scanners read the file the same way.
 
 Reports a manifest that is not valid JSON after comments and trailing commas
 are accepted. The failure mode this prevents is subtle: a client and a scanner
-can disagree about a file, and the scanner silently reports nothing.
+can disagree about a file, and the scanner silently reports nothing. A manifest
+nested deeper than the reader's limit is reported as nested too deep to check
+rather than as invalid JSON, because reaching the limit is not a syntax error.
 
 ## chain/ci-to-agent-escalation
 
@@ -2090,6 +2092,34 @@ unrelated objects' `load` methods are ignored.
 This is a static source check: imports apply across the file, without Python
 scope or reassignment tracking. Dynamic imports and indirect calls are not
 resolved, and the rule does not determine whether the input is trusted.
+
+## repo/python-os-system
+
+Severity: `error` | CWE: CWE-78 | Applies to: `**/*.py`
+
+Flags `os.system(...)` in Python files with an `os` import. It passes a
+command string to a system shell and risks command injection when the string
+includes untrusted input. Use an argument list with `subprocess.run` and
+`shell=False` (the default).
+
+```python
+import os
+os.system(f"echo {user_input}")
+```
+
+Recognizes module aliases, direct `from os import system` imports (including
+aliases and parenthesized imports), and star imports. Comments and string
+contents are masked; unrelated objects' `system` methods are ignored.
+Calls whose argument holds nothing but fixed string literals are ignored when
+the call is closed, also when a long command is split into several literals. An
+unclosed call is reported even when the text after it looks fixed. Variables,
+f-strings with a field (doubled braces are one escaped brace, not a field),
+formatting and conditionals are still flagged.
+
+This is a static source check: imports apply across the file, without Python
+scope or reassignment tracking. Dynamic imports and indirect calls are not
+resolved; apart from fixed string literals, the rule does not determine
+whether the command is trusted.
 
 ## repo/python-shelve-open
 
@@ -2620,6 +2650,29 @@ are checked, and variables are not resolved. Findings are capped at 100 per file
 Versions of the AWS provider before 6 make a cluster public when the setting is
 missing. This rule does not report that, so write the setting down there.
 
+## terraform/dms-publicly-accessible
+
+Severity: `error` | CWE: CWE-284 | Applies to: `**/*.tf`
+
+Flags `aws_dms_replication_instance` resources that explicitly set
+`publicly_accessible = true`. A public IP address exposes migration endpoints
+beyond private subnets.
+
+```hcl
+# finding
+resource "aws_dms_replication_instance" "example" {
+  publicly_accessible = true
+}
+
+# safe
+resource "aws_dms_replication_instance" "example" {
+  publicly_accessible = false
+}
+```
+
+Set `publicly_accessible` to `false`. Only literal values are checked, also the
+text `"true"`, with at most 100 findings in a file.
+
 ## terraform/redshift-unencrypted-cluster
 
 Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
@@ -2772,6 +2825,81 @@ the results of functions are not resolved. In `ingress = [...]` each plain
 object is read, and one that has to be worked out first, such as in a `for`, a
 conditional or a function, is not. Comments, strings and
 heredocs are skipped, and findings are capped at 100 per file.
+
+## terraform/s3-bucket-versioning-disabled
+
+Severity: `warning` | CWE: CWE-770 | Applies to: `**/*.tf`
+
+Flags an `aws_s3_bucket` resource with `versioning { enabled = false }` and an
+`aws_s3_bucket_versioning` resource with `versioning_configuration { status = "Disabled" }`.
+S3 then keeps no new versions, so a later overwrite or delete can be final.
+Versions made while versioning was on stay.
+
+```hcl
+# finding
+resource "aws_s3_bucket" "data" {
+  bucket = "my-data-bucket"
+
+  versioning {
+    enabled = false
+  }
+}
+
+# clean
+resource "aws_s3_bucket" "data" {
+  bucket = "my-data-bucket"
+
+  versioning {
+    enabled = true
+  }
+}
+```
+
+Use an `aws_s3_bucket_versioning` resource with `status = "Enabled"`, or set
+`enabled = true` where the bucket still has the older `versioning` block, but not
+both for one bucket. The string `"false"` counts too, because
+Terraform reads it as `false`. Comments, strings and heredoc bodies are skipped.
+`data` and `module` blocks are not reported, and neither are other nested blocks
+or resources that use the same names, such as `ttl { enabled = false }` or
+`status = "Suspended"`. A left out `versioning` block, variables, `dynamic` blocks
+and expressions are not resolved, unless a plain value settles the expression, as in
+`false && var.on`. Findings are capped at 100 per file.
+
+## terraform/dynamodb-pitr-disabled
+
+Severity: `warning` | CWE: CWE-770 | Applies to: `**/*.tf`
+
+Flags an `aws_dynamodb_table` resource with `point_in_time_recovery { enabled = false }`.
+The table then gets no continuous backup, so after an accidental write or delete
+only a separate backup can bring the data back.
+
+```hcl
+# finding
+resource "aws_dynamodb_table" "sessions" {
+  name = "sessions"
+
+  point_in_time_recovery {
+    enabled = false
+  }
+}
+
+# clean
+resource "aws_dynamodb_table" "sessions" {
+  name = "sessions"
+
+  point_in_time_recovery {
+    enabled = true
+  }
+}
+```
+
+Set `enabled = true` in the `point_in_time_recovery` block. The string `"false"`
+counts too, because Terraform reads it as `false`. Comments, strings and heredoc
+bodies are skipped. Other nested blocks, such as `ttl { enabled = false }`,
+`data` and `module` blocks, and other resource types do not match. A left out
+`point_in_time_recovery` block, variables and expressions are not resolved, unless
+a plain value settles the expression, as in `false && var.on`. Findings are capped
+at 100 per file.
 
 ## Adding a rule
 
