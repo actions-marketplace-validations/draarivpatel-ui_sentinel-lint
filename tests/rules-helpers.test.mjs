@@ -20,6 +20,7 @@ import {
   parseUses,
 } from '../src/rules/actions.mjs';
 import { maskHtmlComments, maskJsSource, readCallArgument } from '../src/rules/repo.mjs';
+import { cpuNow } from './helpers.mjs';
 
 function fileOf(name, text = '') {
   return { name, text };
@@ -207,18 +208,18 @@ test('findTokenMatches keeps a private key header when a key can follow it', () 
 test('positionAt does not compare the text again for each place of a second file with the same text', () => {
   const [first, second] = ['x', 'x'].map((char) => Buffer.alloc(1_000_000, char).toString());
   positionAt(first, 1);
-  const start = performance.now();
+  const start = cpuNow();
   for (let index = 0; index < 200_000; index += 1) positionAt(second, index);
-  assert.ok(performance.now() - start < 2000);
+  assert.ok(cpuNow() - start < 2000);
 });
 
 test('findTokenMatches stays linear on a text with many private key headers', () => {
   const header = `const a = "${PEM_HEADER}";\n`;
-  const start = performance.now();
+  const start = cpuNow();
   assert.deepEqual(findTokenMatches(header.repeat(60000)), []);
   const withBody = `${header.repeat(60000)}const k = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7";\n`;
   assert.equal(findTokenMatches(withBody).length, 60000);
-  assert.ok(performance.now() - start < 5000);
+  assert.ok(cpuNow() - start < 5000);
 });
 
 test('findTokenMatches returns nothing for ordinary text', () => {

@@ -7,7 +7,7 @@ import { EXIT_CODES, UsageError, parseArgv, run } from '../src/cli.mjs';
 import { scan } from '../src/engine.mjs';
 import { applyFixes, formatFixDiff, formatFixSummary, planFixes } from '../src/fix.mjs';
 import { readYaml, resolveNode } from '../src/rules/yaml-reader.mjs';
-import { byRule, captureStream, makeTempDir, makeTree } from './helpers.mjs';
+import { byRule, captureStream, cpuNow, makeTempDir, makeTree } from './helpers.mjs';
 
 const RULE = 'actions/script-injection';
 const FILE = '.github/workflows/ci.yml';
@@ -669,9 +669,9 @@ test('large inputs are planned quickly', async (t) => {
   for (const [text, expected] of inputs) {
     const root = await makeTree(t, repo(text));
     const result = await scan({ root });
-    const started = Date.now();
+    const started = cpuNow();
     const { fixed } = planFixes(result);
-    assert.ok(Date.now() - started < 10000, `took ${Date.now() - started} ms`);
+    assert.ok(cpuNow() - started < 10000, `took ${Math.round(cpuNow() - started)} ms`);
     assert.equal(fixed.length, expected);
   }
 });
@@ -962,9 +962,9 @@ test('large scripts with written files and many variables are planned quickly', 
   for (const text of inputs) {
     const root = await makeTree(t, repo(text));
     const result = await scan({ root });
-    const started = Date.now();
+    const started = cpuNow();
     planFixes(result);
-    assert.ok(Date.now() - started < 10000, `took ${Date.now() - started} ms`);
+    assert.ok(cpuNow() - started < 10000, `took ${Math.round(cpuNow() - started)} ms`);
   }
 });
 

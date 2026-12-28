@@ -11,6 +11,17 @@ import { scan } from '../src/engine.mjs';
 import { loadBuiltinRules } from '../src/rules/index.mjs';
 
 /**
+ * CPU time of this process in milliseconds, user plus system.
+ * Unlike wall-clock time this does not grow when the machine is busy,
+ * so a limit on it still guards against slow code on a loaded runner.
+ * @returns {number} CPU time in milliseconds.
+ */
+export function cpuNow() {
+  const { user, system } = process.cpuUsage();
+  return (user + system) / 1000;
+}
+
+/**
  * Create a temporary directory that is removed when the test finishes.
  * @param {object} t node:test context
  * @param {string} [prefix]

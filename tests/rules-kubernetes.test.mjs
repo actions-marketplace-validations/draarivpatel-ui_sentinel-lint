@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { byRule, scanTree } from './helpers.mjs';
+import { byRule, cpuNow, scanTree } from './helpers.mjs';
 
 const RULE = 'k8s/privileged-container';
 
@@ -251,9 +251,9 @@ test('k8s/host-network-enabled looks through anchors and boolean tags', async (t
 test('k8s/host-network-enabled stays fast on an unclosed quote full of backslashes', async (t) => {
   const slashes = '\\'.repeat(5000);
   const text = `kind: Pod\nspec: { a: "${slashes}\n---\nkind: Pod\nspec: { a: '${slashes}', hostPID: true }\n`;
-  const started = Date.now();
+  const started = cpuNow();
   const found = await hostPositions(t, text);
-  assert.ok(Date.now() - started < 5000);
+  assert.ok(cpuNow() - started < 5000);
   assert.deepEqual(found, [[5, 5016]]);
 });
 
@@ -1279,10 +1279,10 @@ test('k8s/apparmor-profile-unconfined reads many annotations in many pods to the
   const names = Array.from({ length: 3000 }, (_, i) => `container.apparmor.security.beta.kubernetes.io/c${i}`);
   const base = `x-base: &base\n${names.map((name) => `  ${name}: runtime/default\n`).join('')}kind: List\nitems:\n`;
   const pod = (annotations) => `- {kind: Pod, metadata: {annotations: ${annotations}}, spec: {containers: [{name: app}]}}\n`;
-  const start = performance.now();
+  const start = cpuNow();
   const result = await scanTree(t, { 'k8s/app.yaml': base + pod('{<<: *base}').repeat(1000) + pod(`{"${names[0]}": unconfined}`) });
   assert.equal(result.findings.filter((f) => f.ruleId === 'k8s/apparmor-profile-unconfined').length, 1);
-  assert.ok(performance.now() - start < 5000);
+  assert.ok(cpuNow() - start < 5000);
 });
 
 const WRITABLE_ROOT_RULE = 'k8s/writable-root-filesystem';

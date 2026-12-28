@@ -7,7 +7,7 @@ import { defineRule } from '../src/rule-api.mjs';
 import { formatReport } from '../src/reporters/index.mjs';
 import { fingerprintFor } from '../src/reporters/sarif.mjs';
 import { scan } from '../src/engine.mjs';
-import { byRule, captureStream, makeTree, scanTree } from './helpers.mjs';
+import { byRule, captureStream, cpuNow, makeTree, scanTree } from './helpers.mjs';
 
 const SCRIPT = 'actions/script-injection';
 const FLOW = '.github/workflows/';
@@ -272,10 +272,10 @@ test('the lower severity of a rule is checked when the rule is defined', () => {
 test('a default that thousands of inputs share does not take long', async (t) => {
   const long = '${{ github.sha }} '.repeat(20_000);
   const inputs = Array.from({ length: 20_000 }, (_, index) => `  n${index}: *shared\n`).join('');
-  const started = process.hrtime.bigint();
+  const started = cpuNow();
   const result = await scanTree(t, { [ACTION]: `inputs:\n  first: &shared\n    default: "${long}"\n${inputs}runs:\n  using: composite\n  steps:\n    - shell: bash\n      run: echo "\${{ inputs.first }}"\n` });
   assert.equal(result.complete, false);
-  assert.ok(Number(process.hrtime.bigint() - started) / 1e9 < 20);
+  assert.ok(cpuNow() - started < 20_000);
 });
 
 test('thousands of calls are followed in a short time', async (t) => {
@@ -286,9 +286,9 @@ test('thousands of calls are followed in a short time', async (t) => {
     tree[`${FLOW}w${index}.yml`] = callable(echo('${{ inputs.text }}${{ toJSON(inputs) }}')) + next;
   }
   tree[`${FLOW}start.yml`] = callJob('./.github/workflows/w0.yml', TITLE);
-  const started = process.hrtime.bigint();
+  const started = cpuNow();
   const found = byRule(await scanTree(t, tree), SCRIPT);
   assert.equal(found.length, count * 2);
   assert.ok(found.every((finding) => finding.severity === 'critical'));
-  assert.ok(Number(process.hrtime.bigint() - started) / 1e9 < 20);
+  assert.ok(cpuNow() - started < 20_000);
 });

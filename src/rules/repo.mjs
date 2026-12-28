@@ -2167,6 +2167,120 @@ const pythonVerifyFalse = defineRule({
   },
 });
 
+const JWT_VERIFY_FALSE_ARG_RE =
+  /^(?:\s|\\\r?\n)*verify(?:\s|\\\r?\n)*=(?:\s|\\\r?\n)*False(?:\s|\\\r?\n)*$/;
+const JWT_OPTIONS_ASSIGN_RE = /^(?:\s|\\\r?\n)*options(?:\s|\\\r?\n)*=(?:\s|\\\r?\n)*\{/;
+const JWT_MASKED_DICT_ENTRY_FALSE_RE =
+  /^(?:\s|\\\r?\n)*(?:[rRuU])?(?<quote>'''|"""|'|")(?<blank>\s*)\k<quote>(?:\s|\\\r?\n)*:(?:\s|\\\r?\n)*False(?:\s|\\\r?\n)*$/;
+
+/** Whether a masked top-level options={...} argument sets "verify_signature": False. */
+function optionsDisablesJwtSignature(maskedArg, text, argStartInFile) {
+  const assign = JWT_OPTIONS_ASSIGN_RE.exec(maskedArg);
+  if (!assign) return false;
+  const openBrace = assign[0].length - 1;
+  let depth = 0;
+  let closeBrace = -1;
+  for (let index = openBrace; index < maskedArg.length; index += 1) {
+    const char = maskedArg[index];
+    if (char === '{' || char === '(' || char === '[') depth += 1;
+    else if (char === '}' || char === ')' || char === ']') {
+      depth -= 1;
+      if (depth === 0) {
+        if (char !== '}') return false;
+        closeBrace = index;
+        break;
+      }
+    }
+  }
+  if (closeBrace === -1) return false;
+  if (!/^(?:\s|\\\r?\n)*$/.test(maskedArg.slice(closeBrace + 1))) return false;
+
+  const dictBody = maskedArg.slice(openBrace + 1, closeBrace);
+  const dictBodyStart = argStartInFile + openBrace + 1;
+  for (const { offset, part } of maskedArguments(dictBody)) {
+    const entry = JWT_MASKED_DICT_ENTRY_FALSE_RE.exec(part);
+    if (!entry) continue;
+    const { quote, blank } = entry.groups;
+    const quotePos = part.indexOf(quote);
+    const keyStart = dictBodyStart + offset + quotePos + quote.length;
+    if (text.slice(keyStart, keyStart + blank.length) === 'verify_signature') return true;
+  }
+  return false;
+}
+
+/**
+ * Where imported jwt.decode is called with verify=False or
+ * options={"verify_signature": False}. Calls and argument boundaries are read
+ * from masked source so comments, strings and nested calls stay quiet; the
+ * dictionary key name inside options={...} is read back from original text.
+ */
+function jwtDecodeVerifyFalseCalls(masked, text, onLimit) {
+  const hits = [];
+  let scanned = 0;
+  for (const start of importedCalls(masked, 'jwt', ['decode'])) {
+    if (scanned > MAX_ARGUMENT_CHARACTERS) {
+      onLimit();
+      break;
+    }
+    const openParen = masked.indexOf('(', start);
+    if (openParen === -1) continue;
+    const maskedArgs = readCallArgument(masked, openParen, (length) => {
+      scanned += length;
+    });
+    const argsStart = openParen + 1;
+    let problem = null;
+    for (const { offset, part } of maskedArguments(maskedArgs)) {
+      if (optionsDisablesJwtSignature(part, text, argsStart + offset)) {
+        problem =
+          'options={"verify_signature": False}, which skips the signature check, so anyone can forge the claims';
+        break;
+      }
+      if (JWT_VERIFY_FALSE_ARG_RE.test(part)) {
+        problem = 'verify=False, which skips the signature check in PyJWT 1.x and is ignored by PyJWT 2';
+      }
+    }
+    if (problem) hits.push({ index: start, problem });
+  }
+  return hits;
+}
+
+const pythonJwtDecodeVerifyFalse = defineRule({
+  id: 'repo/python-jwt-decode-verify-false',
+  title: 'Python PyJWT decode told to skip the signature check',
+  category: 'repo',
+  severity: 'error',
+  cwe: 'CWE-347',
+  docsUrl: DOCS + 'repopython-jwt-decode-verify-false',
+  rationale:
+    'With options={"verify_signature": False}, and in PyJWT 1.x also with verify=False, jwt.decode does not check the signature, so an attacker can forge any claim. PyJWT 2 ignores verify=False.',
+  fix: 'Remove verify=False and verify_signature: False from jwt.decode, and pass the verification key with an explicit algorithms list such as algorithms=["HS256"].',
+  appliesTo: ['**/*.py'],
+  check(ctx) {
+    if (!hasWords(ctx.text, 'jwt', 'False')) return [];
+    const masked = maskPythonSource(ctx.text);
+    const calls = jwtDecodeVerifyFalseCalls(masked, ctx.text, () => {
+      ctx.diagnostic?.(
+        'call-scan-work-limit',
+        `${ctx.path}: too many nested jwt.decode calls; later calls were not checked`,
+      );
+    });
+    const findings = [];
+    for (const { index, problem } of calls) {
+      if (findings.length >= MAX_TOKENS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);
+        break;
+      }
+      const { line, column } = positionAt(ctx.text, index);
+      findings.push({
+        line,
+        column,
+        message: `jwt.decode is called with ${problem}. Pass a verification key and an explicit algorithms list instead.`,
+      });
+    }
+    return findings;
+  },
+});
+
 export const repoRules = Object.freeze([
   hardcodedToken,
   dangerousEval,
@@ -2184,4 +2298,5 @@ export const repoRules = Object.freeze([
   pythonFlaskDebugTrue,
   pythonHashlibWeakHash,
   pythonVerifyFalse,
+  pythonJwtDecodeVerifyFalse,
 ]);

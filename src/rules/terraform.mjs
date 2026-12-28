@@ -8,6 +8,7 @@ const ACCESS_BLOCK = 'aws_s3_bucket_public_access_block';
 
 const PUBLIC_ACL_NAMES = new Set(['acl', 'block_public_acls']);
 const EBS_NAMES = new Set(['encrypted']);
+const CLOUDTRAIL_VALIDATION_NAMES = new Set(['enable_log_file_validation']);
 const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
 const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
 const RDS_PUBLICLY_ACCESSIBLE_NAMES = new Set(['publicly_accessible']);
@@ -22,6 +23,7 @@ const KMS_ROTATION_NAMES = new Set([
 const SETTING_NAMES = new Set([
   ...PUBLIC_ACL_NAMES,
   ...EBS_NAMES,
+  ...CLOUDTRAIL_VALIDATION_NAMES,
   ...RDS_ENCRYPTION_NAMES,
   ...RDS_PUBLICLY_ACCESSIBLE_NAMES,
   ...KMS_ROTATION_NAMES,
@@ -704,6 +706,35 @@ const kmsKeyRotationDisabled = defineRule({
   },
 });
 
+const cloudtrailLogValidationDisabled = defineRule({
+  id: 'terraform/cloudtrail-log-validation-disabled',
+  title: 'CloudTrail log file validation is disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-778',
+  docsUrl: DOCS + 'terraformcloudtrail-log-validation-disabled',
+  rationale: 'Disabling CloudTrail log file validation prevents cryptographic verification that delivered logs have not been modified or deleted.',
+  fix: 'Set enable_log_file_validation = true on the aws_cloudtrail resource.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, CLOUDTRAIL_VALIDATION_NAMES)) {
+      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_cloudtrail') {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'CloudTrail explicitly disables log file validation. Set enable_log_file_validation to true.',
+      });
+    }
+    return findings;
+  },
+});
+
 const SECURITY_GROUP_NAMES = new Set([
   'type',
   'ingress',
@@ -881,6 +912,7 @@ export const terraformRules = Object.freeze([
   unencryptedRdsInstance,
   rdsPubliclyAccessible,
   kmsKeyRotationDisabled,
+  cloudtrailLogValidationDisabled,
   openSecurityGroupIngress,
   redshiftPubliclyAccessible,
   unencryptedDocdbCluster,

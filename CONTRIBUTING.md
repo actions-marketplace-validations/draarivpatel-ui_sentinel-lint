@@ -52,7 +52,7 @@ finish. The exact files are named in each ready-to-claim specification.
 git clone <your fork>
 cd sentinel-lint
 npm ci            # install development-only test dependencies
-npm test          # 2100 tests
+npm test          # the whole suite
 npm run self-scan # self scan must stay clean
 ```
 
@@ -178,7 +178,7 @@ node scripts/benchmark.mjs 10000 ../sentinel-lint-main
 Open the pull request against `main` and fill in the template. A change is
 ready when:
 
-- `npm test` passes with no skipped tests
+- `npm test` passes with no new skipped tests (tests that do not apply to your platform skip by design)
 - `npm run self-scan` reports no findings
 - new behavior has tests, and docs are updated in the same commit
 - the pull request explains the failure mode, not only the code change

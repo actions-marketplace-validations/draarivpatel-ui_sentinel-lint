@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { byRule, scanTree } from './helpers.mjs';
+import { byRule, cpuNow, scanTree } from './helpers.mjs';
 import {
   collectDockerInstructions,
   isComposeFile,
@@ -1438,11 +1438,11 @@ test('compose rules read a very long merge list to its end, also when many mappi
     ],
   };
   for (const [form, lines] of Object.entries(forms)) {
-    const start = performance.now();
+    const start = cpuNow();
     const result = await composeScan(t, lines.join('\n'));
     assert.deepEqual(result.diagnostics, [], form);
     for (const rule of MERGED_SERVICE_RULES) assert.equal(byRule(result, rule).length, 1, `${form} ${rule}`);
-    assert.ok(performance.now() - start < 5000, form);
+    assert.ok(cpuNow() - start < 5000, form);
   }
 });
 
@@ -1459,11 +1459,11 @@ test('compose rules stay fast when many services keys use the same mapping', asy
   const base = ['x-base: &base', ...UNSAFE_APP, ...Array.from({ length: count }, (_, index) => `  s${index}: {}`)];
   // Only services in the same document can refer to the base mapping.
   for (const [line, expected] of [['services: {<<: *base}', 1], ['services: *base', 1], ['---\nservices: *base', 0]]) {
-    const start = performance.now();
+    const start = cpuNow();
     const result = await composeScan(t, [...base, ...Array.from({ length: count }, () => line)].join('\n'));
     assert.deepEqual(result.diagnostics, [], line);
     for (const rule of MERGED_SERVICE_RULES) assert.equal(byRule(result, rule).length, expected, `${line} ${rule}`);
-    assert.ok(performance.now() - start < 5000, line);
+    assert.ok(cpuNow() - start < 5000, line);
   }
 });
 
@@ -1486,11 +1486,11 @@ test('compose rules stay fast when many mappings merge the same long list', asyn
     `    <<: [${'{<<: *list},'.repeat(20_000)}*other]`,
   ];
   for (const [last, count] of [['*base', 1], ['*other', 0]]) {
-    const start = performance.now();
+    const start = cpuNow();
     const result = await composeScan(t, lines(last).join('\n'));
     assert.deepEqual(result.diagnostics, [], last);
     assert.equal(byRule(result, 'container/compose-user-root').length, count, last);
-    assert.ok(performance.now() - start < 5000, last);
+    assert.ok(cpuNow() - start < 5000, last);
   }
 });
 
@@ -1504,11 +1504,11 @@ test('compose rules stay fast when many services use a mapping with a repeated k
   ];
   for (const [rule, line, expected] of keys) {
     const services = Array.from({ length: count }, (_, index) => `  s${index}: *base`);
-    const start = performance.now();
+    const start = cpuNow();
     const result = await composeScan(t, ['x-base: &base', ...Array.from({ length: count }, () => `  ${line}`), 'services:', ...services].join('\n'));
     assert.equal(byRule(result, rule).length, expected, rule);
     assert.ok(!result.diagnostics.some((entry) => entry.code === 'rule-error'), rule);
-    assert.ok(performance.now() - start < 5000, rule);
+    assert.ok(cpuNow() - start < 5000, rule);
   }
 });
 
@@ -1648,9 +1648,9 @@ test('container/curl-pipe-shell stays fast on many quoted downloads and variable
     `RUN x=$(curl a);${' '.repeat(400000)}y=1; eval "$x"`,
   ];
   for (const text of texts) {
-    const start = performance.now();
+    const start = cpuNow();
     await dockerScan(t, `FROM debian:12.5\n${text}\nUSER app`);
-    assert.ok(performance.now() - start < 5000, text.slice(0, 60));
+    assert.ok(cpuNow() - start < 5000, text.slice(0, 60));
   }
 });
 

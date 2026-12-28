@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { byRule, scanTree } from './helpers.mjs';
+import { byRule, cpuNow, scanTree } from './helpers.mjs';
 
 const RULE = 'container/secret-in-layer';
 
@@ -264,12 +264,12 @@ test('container/secret-in-layer stays fast on hostile input', async (t) => {
     ['FROM a', 'ARG A_TOKEN', `RUN ${many(20_000, (index) => `--mount=target=/m${index}`).join(' ')} ${writes(20_000)}`],
     ['FROM a AS b', 'ARG A_TOKEN', `WORKDIR ${deep}`, `RUN ${writes(2000)}`, 'FROM a', ...many(1000, () => 'COPY --from=b /a/b /')],
   );
-  const started = Date.now();
+  const started = cpuNow();
   for (const lines of files) {
     const result = await scanTree(t, { Dockerfile: lines.join('\n') });
     assert.equal(result.stats.ruleErrors, 0);
   }
-  assert.ok(Date.now() - started < 20_000);
+  assert.ok(cpuNow() - started < 20_000);
 });
 
 test('container/secret-in-layer reports an argument once, however many secrets a line stores', async (t) => {

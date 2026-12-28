@@ -2199,6 +2199,37 @@ Not covered: calls on a session or client object, `session.verify = False`,
 other `httpx` functions, and a value that comes from a variable or from
 `**kwargs`.
 
+## repo/python-jwt-decode-verify-false
+
+- Severity: error
+- CWE: CWE-347
+- Files: `**/*.py`
+
+Flags PyJWT `jwt.decode(...)` calls that pass `verify=False` or
+`options={"verify_signature": False}` (single or double quotes). Without the
+signature check anyone can forge the claims of a token.
+
+PyJWT 2 ignores `verify=False` and still checks the signature. PyJWT 1.x skips
+the check. The rule does not know which version is installed, so it reports the
+argument in both cases; with PyJWT 2 you can simply remove it.
+
+```python
+import jwt
+
+jwt.decode(token, options={"verify_signature": False})  # finding
+jwt.decode(token, verify=False)  # finding (skips the check in PyJWT 1.x)
+jwt.decode(token, secret, algorithms=["HS256"])  # clean
+```
+
+Imported names such as `import jwt as j`, `from jwt import decode` and
+`from jwt import decode as dec` are followed. Comments, string literals and
+nested calls such as `jwt.decode(load(x, verify=False), key)` are ignored.
+
+Not covered: `options=dict(verify_signature=False)`, options passed by position
+or in parentheses, a key that is joined, escaped or an f-string, calls inside an
+f-string, values passed through a variable such as `options=opts` or
+`verify=flag`, `**kwargs`, `jwt.decode_complete` and `jwt.PyJWT().decode`.
+
 ## supply-chain/lifecycle-script
 
 Severity: `error` | CWE: CWE-829 | OWASP: A08:2021-Software and Data Integrity Failures | Applies to: `**/package.json`
@@ -2676,6 +2707,25 @@ reported. Keys that cannot rotate are skipped: asymmetric keys
 (`customer_master_key_spec` other than `"SYMMETRIC_DEFAULT"`), keys with
 non-`ENCRYPT_DECRYPT` `key_usage`, keys with `custom_key_store_id` set, or keys
 where these attributes are configured by a variable or non-literal value.
+
+## terraform/cloudtrail-log-validation-disabled
+
+Severity: `warning` | CWE: CWE-778 | Applies to: `**/*.tf`
+
+Flags `aws_cloudtrail` resources that explicitly set
+`enable_log_file_validation = false`. Log file validation provides cryptographic
+digests for verifying delivered audit logs against modification or deletion.
+
+```hcl
+resource "aws_cloudtrail" "audit" {
+  enable_log_file_validation = false
+}
+```
+
+Set `enable_log_file_validation = true`. The quoted string `"false"` also
+counts. Only literal values on resource blocks are checked; omitted settings,
+variables, comments, data sources and modules are not reported. Findings are
+capped at 100 per file.
 
 ## terraform/open-security-group-ingress
 
