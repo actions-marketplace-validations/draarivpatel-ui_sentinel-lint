@@ -9,7 +9,7 @@ import { NEEDS_TAG } from '../rules/actions.mjs';
 import { BUILTIN_RULES } from '../rules/index.mjs';
 import { isTestFile } from '../test-files.mjs';
 import { lineStart, plural, singleLine } from '../text.mjs';
-import { pinCommand, scanCommand } from './agent.mjs';
+import { pinCommand, programName, scanCommand } from './agent.mjs';
 
 const UNPINNED_ACTION = 'actions/unpinned-action';
 export const BASELINE_NAME = 'sentinel-baseline.json';
@@ -199,7 +199,7 @@ export function nextStep(result, { scan, fixable = 0, recorded = null, isPartial
     }
   }
   const rule = countRules(openFindings(result)).find(({ ruleId }) => BUILTIN_RULES.some((known) => known.id === ruleId));
-  return rule === undefined ? null : { text: 'read what the first rule means and how to fix it', command: `sentinel-lint explain ${rule.ruleId}` };
+  return rule === undefined ? null : { text: 'read what the first rule means and how to fix it', command: `${programName(scan)} explain ${rule.ruleId}` };
 }
 
 // How much of each list is shown: places, rules and actions, and whether the

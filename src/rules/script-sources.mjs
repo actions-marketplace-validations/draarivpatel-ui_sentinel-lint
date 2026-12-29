@@ -26,6 +26,19 @@ const FIXED_VARIABLES = new Set([
   'RUNNER_ARCH', 'RUNNER_DEBUG', 'RUNNER_ENVIRONMENT', 'RUNNER_NAME', 'RUNNER_OS', 'RUNNER_TEMP', 'RUNNER_TOOL_CACHE',
   'HOME', 'HOSTNAME', 'LANG', 'LOGNAME', 'OLDPWD', 'PATH', 'PWD', 'SHELL', 'TEMP', 'TERM', 'TMP', 'TMPDIR', 'USER',
 ]);
+// Names the runner sets again for every step, plus NODE_OPTIONS, which it refuses.
+// FIXED_VARIABLES intentionally leaves out attacker influenced defaults such as
+// GITHUB_HEAD_REF; they still belong here because the write does not survive.
+const RUNNER_RESET_VARIABLES = new Set([
+  ...[...FIXED_VARIABLES].filter((name) => name === 'CI' || name.startsWith('GITHUB_') || name.startsWith('RUNNER_')),
+  'GITHUB_EVENT_PATH', 'GITHUB_HEAD_REF', 'NODE_OPTIONS',
+]);
+
+export function isRunnerResetVariable(name) {
+  const upper = name.toUpperCase();
+  return upper.startsWith('RUNNER_') || RUNNER_RESET_VARIABLES.has(upper);
+}
+
 const SHELL_VARIABLES = new Set(['BASHPID', 'BASH_LINENO', 'BASH_SOURCE', 'BASH_VERSION', 'BASH_VERSINFO', 'EPOCHREALTIME', 'EPOCHSECONDS', 'EUID', 'FUNCNAME', 'HOSTTYPE', 'IFS', 'LINENO', 'MACHTYPE', 'OSTYPE', 'PIPESTATUS', 'PPID', 'RANDOM', 'SECONDS', 'SHLVL', 'UID']);
 const POWERSHELL_VARIABLES = new Set(['args', 'error', 'false', 'home', 'iscoreclr', 'islinux', 'ismacos', 'iswindows', 'lastexitcode', 'null', 'pid', 'pscommandpath', 'pshome', 'psscriptroot', 'psversiontable', 'pwd', 'true']);
 const CMD_VARIABLES = new Set(['CD', 'CMDCMDLINE', 'COMSPEC', 'DATE', 'ERRORLEVEL', 'OS', 'PROCESSOR_ARCHITECTURE', 'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'SYSTEMDRIVE', 'SYSTEMROOT', 'TIME', 'USERPROFILE', 'WINDIR']);
@@ -432,7 +445,7 @@ export function unknownSource({ node, script, scope, reader }, isKnown) {
     const declared = scope.get(name.toLowerCase());
     const isDeclared = declared !== undefined && (ignoresCase || declared.spellings.includes(name));
     const isSure = declared === undefined
-      // An earlier step can have set PATH or HOME. The runner refuses that for its own names.
+      // An earlier step can have set PATH or HOME. Runner default names are set again for each step.
       ? isFixed(name) && (scope.runnerRewritten !== true || /^(?:GITHUB|RUNNER)_/i.test(name))
       : isDeclared && isKnown(declared) && !scope.isReplaceable(name.toLowerCase());
     if (isSure && at < changedFrom) continue;

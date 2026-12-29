@@ -517,6 +517,40 @@ test('npx option values are not package names', async (t) => {
   }
 });
 
+test('mcp/unpinned-npx-package does not repeat the value of an npx option', async (t) => {
+  const madeUp = 'npm_' + 'a'.repeat(36);
+  const result = await scanTree(t, manifest(`      "command": "npx",
+      "args": ["--token", "${madeUp}", "some-server"]`));
+  const hits = byRule(result, 'mcp/unpinned-npx-package');
+  assert.equal(hits.length, 1);
+  assert.match(hits[0].message, /some-server/);
+  assert.equal(hits[0].message.includes(madeUp), false);
+});
+
+test('mcp/unpinned-npx-package reads npm exec options before the package', async (t) => {
+  const result = await scanTree(t, manifest(`      "command": "npx",
+      "args": [
+        "--workspace", "tools",
+        "--cache", "/tmp/npm-cache",
+        "--yes",
+        "some-server"
+      ]`));
+  const hits = byRule(result, 'mcp/unpinned-npx-package');
+  assert.equal(hits.length, 1);
+  assert.match(hits[0].message, /some-server@<version>/);
+  assert.equal(hits[0].message.includes('/tmp/npm-cache'), false);
+});
+
+test('mcp/unpinned-npx-package finds the package behind an npm option without a value', async (t) => {
+  for (const option of ['--quiet', '--silent', '--verbose', '--foreground-scripts', '--json', '--no-audit', '--ignore-existing', '-q', '-y']) {
+    const result = await scanTree(t, manifest(`      "command": "npx",
+      "args": ["${option}", "some-server", "/data"]`));
+    const hits = byRule(result, 'mcp/unpinned-npx-package');
+    assert.equal(hits.length, 1, option);
+    assert.match(hits[0].message, /some-server@<version>/, option);
+  }
+});
+
 test('mcp/unpinned-npx-package gives hosted git shorthand commit advice', async (t) => {
   const specs = ['owner/repo', 'github:owner/repo', 'owner/repo#main', 'github:owner/repo#v1.2.3', 'owner/repo#main::path:packages/server', 'gitlab:group/sub/repo'];
   const actual = [];

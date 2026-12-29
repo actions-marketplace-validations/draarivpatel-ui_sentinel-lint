@@ -1,5 +1,5 @@
 /**
- * Type definitions for sentinel-lint 0.19.0.
+ * Type definitions for sentinel-lint 0.20.0.
  *
  * The package ships no JavaScript build step, so these declarations are the
  * contract for editor and TypeScript consumers. They are hand maintained and
@@ -516,6 +516,8 @@ export declare function formatJson(result: ScanResult, options?: JsonOptions): s
 export declare function formatSarif(result: ScanResult, options?: SarifOptions): string;
 
 export interface RecheckSpec {
+  /** The scanner was started with npx, so the commands start with it too. */
+  npx?: boolean;
   target?: string;
   changed?: string;
   failOn?: string;

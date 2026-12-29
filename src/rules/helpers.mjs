@@ -393,13 +393,13 @@ function isKeyStream(length, keyLike) {
 }
 
 /**
- * Whether a text has an END marker or a run as long as a key body, and the
- * start offset of its last key-like text, or -1. A stream is the key runs
+ * Whether a text has an END marker, whether it has a run as long as a key body,
+ * and the start offset of its last key-like text, or -1. A stream is the key runs
  * joined across join gaps, and counts when it is at least 16 characters long
  * and holds a digit or a plus sign.
  */
 function keyTailOf(text) {
-  let hasKeyPart = text.includes('-----END');
+  let hasKeyBody = false;
   let lastKey = -1;
   let start = -1;
   let end = -1;
@@ -418,23 +418,31 @@ function keyTailOf(text) {
     length += run.length;
     const runIsKeyLike = /[0-9]/.test(run) || (run.length > 1 && run.includes('+'));
     keyLike ||= runIsKeyLike;
-    hasKeyPart ||= runIsKeyLike && run.length >= KEY_BODY_LENGTH;
+    hasKeyBody ||= runIsKeyLike && run.length >= KEY_BODY_LENGTH;
     end = runStart + run.length;
   }
   if (start !== -1 && isKeyStream(length, keyLike)) lastKey = start;
-  return { hasKeyPart, lastKey };
+  return { hasEnd: text.includes('-----END'), hasKeyBody, lastKey };
 }
+
+/** The code around a string that a text is only compared with, as in `value.startsWith('...')` or `strings.HasPrefix(value, "...")`. */
+const PREFIX_TEST_START = /(?:startswith|starts_with|HasPrefix)\(\s*(?:[$\w.]+\s*,\s*)?["'`]$/i;
+const PREFIX_TEST_END = /^["'`]\s*\)/;
 
 /**
  * A private key header that no key can follow. A closing quote, backtick,
  * regular expression slash or ellipsis comes right after it, no key-like text
- * comes after it, and the text has no END marker and no run as long as a key
- * body anywhere. Anything else, such as a key joined from strings, stays a
- * finding.
+ * comes after it, and the text has no run as long as a key body anywhere. When
+ * the text also has an END marker, a key can be cut into pieces too short to
+ * see. Then no key-like text may stand above the header either, and the header
+ * has to be the prefix that a call such as `startswith("...")` looks for.
+ * Anything else, such as a key joined from strings, stays a finding.
  */
-function isBareKeyHeader(text, end, tail) {
+function isBareKeyHeader(text, start, end, tail) {
   const closed = HEADER_CLOSERS.has(text.charAt(end)) || text.startsWith('...', end);
-  return closed && !tail.hasKeyPart && tail.lastKey < end;
+  if (!closed || tail.hasKeyBody) return false;
+  if (!tail.hasEnd) return tail.lastKey < end;
+  return tail.lastKey === -1 && PREFIX_TEST_START.test(text.slice(Math.max(0, start - 120), start)) && PREFIX_TEST_END.test(text.slice(end, end + 20));
 }
 
 /**
@@ -451,7 +459,7 @@ export function findTokenMatches(text) {
     let match = regex.exec(text);
     while (match !== null) {
       const end = match.index + match[0].length;
-      if (kind !== PRIVATE_KEY_KIND || !isBareKeyHeader(text, end, (tail ??= keyTailOf(text)))) {
+      if (kind !== PRIVATE_KEY_KIND || !isBareKeyHeader(text, match.index, end, (tail ??= keyTailOf(text)))) {
         matches.push({ kind, index: match.index, value: match[0] });
       }
       if (match[0].length === 0) regex.lastIndex += 1;

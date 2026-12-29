@@ -288,7 +288,7 @@ class Reader {
     }
     if (/[\n;})]/.test(this.peek()) || this.peek() === '') return { type: 'chain', pipelines: [] };
     const value = this.chain();
-    return keyword === 'return' ? value : { type: 'silent', value };
+    return keyword === 'return' ? value : { type: 'silent', keyword, value };
   }
 
   clauses() {
@@ -845,6 +845,9 @@ class Walk {
     this.touched = new Set();
     this.splatted = new Set();
     this.nesting = 0;
+    this.skipDepth = 0;
+    this.endStack = [];
+    this.functionDepth = 0;
   }
 
   charge(amount = 1) {
@@ -893,9 +896,12 @@ class Walk {
     return {
       ...found.value,
       head: '',
-      uses: found.value.uses.map(({ sourceEnv }) => (target.source === true
-        ? { sourceEnv, variableName: sourceEnv, start: node.start, end: node.end, copied: false, copyName: null, copyStart: null, copyEnd: null }
-        : { sourceEnv, variableName: target.name, start: node.start, end: node.end, copied: true, copyName: target.name, copyStart: target.start, copyEnd: target.end })),
+      uses: found.value.uses.map((use) => {
+        const { sourceEnv } = use;
+        return target.source === true
+          ? { ...use, variableName: sourceEnv, start: node.start, end: node.end, copied: false, copyName: null, copyStart: null, copyEnd: null }
+          : { ...use, variableName: target.name, start: node.start, end: node.end, copied: true, copyName: target.name, copyStart: target.start, copyEnd: target.end };
+      }),
     };
   }
 
@@ -962,10 +968,20 @@ class Walk {
     this.remember(key, value, this.effects.get(this.inside));
   }
 
+  /** Run `run` with the knowledge that it can be skipped. */
+  uncertain(run) {
+    this.skipDepth += 1;
+    try {
+      return run();
+    } finally {
+      this.skipDepth -= 1;
+    }
+  }
+
   /** Run code that may be skipped, and join what it leaves behind. */
   branch(scope, run) {
     const inner = new Scope(scope);
-    const result = run(inner);
+    const result = this.uncertain(() => run(inner));
     this.merge(scope, inner);
     return result;
   }
@@ -982,13 +998,21 @@ class Walk {
   }
 
   body(statements, scope) {
-    const results = [];
-    for (const statement of statements) {
-      if (!this.charge()) break;
-      const value = this.statement(statement, scope);
-      if (value.uses.length > 0 || statements.length === 1) results.push(value);
+    const frame = { ended: false, functionDepth: this.functionDepth };
+    this.endStack.push(frame);
+    try {
+      const results = [];
+      for (const statement of statements) {
+        if (!this.charge()) break;
+        const value = this.statement(statement, scope);
+        if (value.uses.length > 0 || statements.length === 1) results.push(value);
+      }
+      return results.length === 1 ? results[0] : join(results);
+    } finally {
+      this.endStack.pop();
+      const parent = this.endStack.at(-1);
+      if (frame.ended && parent?.functionDepth === frame.functionDepth) parent.ended = true;
     }
-    return results.length === 1 ? results[0] : join(results);
   }
 
   /** Run a block with its own `$_`, `$input` and arguments. */
@@ -1011,9 +1035,18 @@ class Walk {
       }
       return this.body(node.body, inner);
     };
-    if (sure) return run(scope);
-    // Changes in a function or behind "&" end with it.
-    return child || isFunction ? run(new Scope(scope, { isFunction })) : this.branch(scope, run);
+    const execute = () => {
+      if (sure) return run(scope);
+      // Changes in a function or behind "&" end with it.
+      return child || isFunction ? run(new Scope(scope, { isFunction })) : this.branch(scope, run);
+    };
+    if (!isFunction) return execute();
+    this.functionDepth += 1;
+    try {
+      return execute();
+    } finally {
+      this.functionDepth -= 1;
+    }
   }
 
   /** `[int]$count` holds a number, whatever it gets, and text cannot become a `[scriptblock]`. */
@@ -1230,7 +1263,7 @@ class Walk {
         this.body(condition, scope);
         const inner = new Scope(scope);
         if (this.matchesClean(condition, scope)) this.bind(inner, 'matches', NOTHING);
-        results.push(this.body(block.body, inner));
+        results.push(this.uncertain(() => this.body(block.body, inner)));
         ends.push(inner);
       }
       for (const inner of ends) this.merge(scope, inner);
@@ -1250,6 +1283,7 @@ class Walk {
     if (node.type === 'inline') return this.body(node.block.body, scope);
     if (node.type === 'silent') {
       this.statement(node.value, scope);
+      if (node.keyword === 'exit' || node.keyword === 'throw') this.endStack.at(-1).ended = true;
       return NOTHING;
     }
     if (node.type === 'function') {
@@ -1318,7 +1352,10 @@ class Walk {
       else {
         input = this.value(element.value, scope, input);
         for (const target of element.redirections) this.value(target, scope);
-        if (element.redirections.length > 0) input = NOTHING;
+        if (element.redirections.length > 0) {
+          this.redirected?.(input, element.redirections, element);
+          input = NOTHING;
+        }
       }
     }
     return input ?? NOTHING;
@@ -1555,7 +1592,11 @@ class Walk {
       rest = rest.slice(index + 1);
     }
     const result = this.call(name, rest, scope, input, node);
-    return node.redirections.length > 0 ? NOTHING : result;
+    if (node.redirections.length > 0) {
+      this.redirected?.(result, node.redirections, node);
+      return NOTHING;
+    }
+    return result;
   }
 
   /** The block of a job or of Invoke-Command and the arguments for it, wherever their options stand. */
@@ -1658,6 +1699,7 @@ class Walk {
       if (named !== undefined) this.assign(scope, { type: 'variable', name: named, start: null, end: null }, join(args), true);
       return NOTHING;
     }
+    this.fileWrite?.(name, args, input, node);
     if (PRINTS_NOTHING.test(name.replace(/^.*\\/, ''))) return NOTHING;
     // Echo hands its one argument on as it is.
     if (/^(?:write-output|echo|write)$/.test(name) && args.length === 1 && input === null) return args[0];
@@ -1722,6 +1764,199 @@ export function hideExpressions(text) {
     from = end;
   }
   return parts.join('') + text.slice(from);
+}
+
+const GITHUB_ENV_VARIABLE = 'env:github_env';
+
+/** True for the variable that names the env file of the step. */
+function isEnvFileVariable(node) {
+  if (node?.type === 'variable') return variableKey(node.name) === GITHUB_ENV_VARIABLE;
+  return node?.type === 'word' && node.parts.length === 1 && isEnvFileVariable(node.parts[0]);
+}
+
+/** True when an argument is the env file variable, also behind `-Path:`. */
+function hasEnvFileVariable(node) {
+  if (isEnvFileVariable(node)) return true;
+  return node?.type === 'word' && node.parts.length <= 2 && node.parts.some((part) => isEnvFileVariable(part));
+}
+
+/** Fixed text at the start of an argument, for recognizing its option. */
+function argumentHead(node) {
+  if (node?.type === 'word') {
+    const [first] = node.parts;
+    return first?.type === 'text' ? first.text.value : '';
+  }
+  return node?.type === 'text' ? node.text.value : '';
+}
+
+/** A parameter name and the value glued to it with a colon, when there is one. */
+function parameterOf(node) {
+  const text = argumentHead(node);
+  if (text === '') return null;
+  const normalized = withoutDash(text);
+  if (!normalized.startsWith('-') || normalized.length < 2) return null;
+  const body = normalized.slice(1);
+  if (!/^[\p{L}_?]/u.test(body)) return null;
+  const colon = body.indexOf(':');
+  const name = (colon === -1 ? body : body.slice(0, colon)).toLowerCase();
+  if (name === '') return null;
+  const parts = node?.type === 'word' ? node.parts : [];
+  return {
+    name,
+    attached: colon !== -1 && colon + 1 === body.length && parts.length > 1 ? parts[1] : null,
+    fixed: colon === -1 ? '' : body.slice(colon + 1),
+  };
+}
+
+const FILE_VALUE_OPTIONS = ['encoding', 'erroraction', 'warningaction', 'informationaction', 'errorvariable', 'warningvariable', 'informationvariable', 'outvariable', 'outbuffer', 'pipelinevariable', 'filter', 'include', 'exclude', 'width'];
+const FILE_SWITCH_OPTIONS = ['append', 'passthru', 'force', 'noclobber', 'nonewline', 'confirm', 'whatif', 'verbose', 'debug'];
+
+/** True when `short` can be the beginning of the PowerShell parameter `full`. */
+function parameterPrefix(short, full) {
+  return short !== '' && full.startsWith(short);
+}
+
+/** Read the parameter and positional arguments of a file-writing cmdlet. */
+function fileWritePlan(name, args, nodes) {
+  const isOut = name === 'out-file';
+  const contentParameter = isOut ? 'inputobject' : 'value';
+  const plan = { targetsEnv: false, contents: [], pathBound: false, valueBound: false, positional: [], usable: true };
+  const takeValue = (node, index) => {
+    if (node !== null) return { node, value: undefined };
+    return { node: nodes[index], value: args[index] };
+  };
+  const readTarget = (target) => {
+    plan.pathBound = true;
+    if (target !== undefined && hasEnvFileVariable(target.node)) plan.targetsEnv = true;
+  };
+  const readContent = (target) => {
+    plan.valueBound = true;
+    if (target?.value !== undefined) plan.contents.push(target.value);
+  };
+  for (let index = 0; index < nodes.length; index += 1) {
+    const node = nodes[index];
+    const parameter = parameterOf(node);
+    if (parameter === null) {
+      plan.positional.push({ node, value: args[index] });
+      continue;
+    }
+    const isTarget = isOut ? parameterPrefix(parameter.name, 'filepath') : parameterPrefix(parameter.name, 'path');
+    const isLiteralTarget = parameterPrefix(parameter.name, 'literalpath');
+    if (isTarget || isLiteralTarget) {
+      if (parameter.attached !== null) readTarget({ node: parameter.attached, value: undefined });
+      else if (parameter.fixed !== '') readTarget({ node, value: undefined });
+      else if (index + 1 < nodes.length) {
+        index += 1;
+        readTarget(takeValue(null, index));
+      }
+      continue;
+    }
+    if (parameterPrefix(parameter.name, contentParameter)) {
+      if (parameter.attached !== null) {
+        plan.valueBound = true;
+      } else if (index + 1 < nodes.length) {
+        index += 1;
+        readContent(takeValue(null, index));
+      }
+      continue;
+    }
+    if (FILE_VALUE_OPTIONS.some((option) => parameterPrefix(parameter.name, option))) {
+      if (parameter.attached === null && parameter.fixed === '') index += 1;
+      continue;
+    }
+    if (FILE_SWITCH_OPTIONS.some((option) => parameterPrefix(parameter.name, option))) continue;
+    plan.usable = false;
+  }
+  for (const item of plan.positional) {
+    if (!plan.pathBound) {
+      plan.pathBound = true;
+      if (hasEnvFileVariable(item.node)) plan.targetsEnv = true;
+    } else if (!isOut && !plan.valueBound) {
+      plan.valueBound = true;
+      plan.contents.push(item.value);
+    } else plan.usable = false;
+  }
+  return plan;
+}
+
+/** Walks a script and keeps the strings written to GITHUB_ENV. */
+class EnvWriteWalk extends Walk {
+  constructor(budget, note, expressions) {
+    super(budget, note);
+    this.expressions = expressions;
+    this.writes = new Map();
+  }
+
+  capture(value) {
+    if (value === null || value === undefined || value.literal === null || value.list === true) return;
+    const { literal } = value;
+    const uncertain = this.skipDepth > 0 || this.inside !== null || this.endStack.some((frame) => frame.ended);
+    const expressionAt = new Map();
+    const useAt = new Map();
+    for (let index = 0; index < literal.value.length; index += 1) {
+      const at = literal.at(index);
+      for (const [expressionIndex, expression] of this.expressions.entries()) {
+        if (at >= expression.start && at < expression.end) expressionAt.set(index, expressionIndex);
+      }
+      for (const [useIndex, use] of value.uses.entries()) {
+        if (at >= use.start && at < use.end) useAt.set(index, useIndex);
+      }
+    }
+    const start = literal.value.length === 0 ? literal.at(0) : literal.at(0);
+    const key = `${start}|${literal.value}`;
+    const earlier = this.writes.get(key);
+    this.writes.set(key, {
+      sure: earlier?.sure !== false && uncertain !== true,
+      text: literal.value,
+      start,
+      uses: value.uses,
+      expressions: [...new Set(expressionAt.values())],
+      expressionAt,
+      useAt,
+      at: (index) => literal.at(index),
+    });
+  }
+
+  redirected(value, targets) {
+    if (targets.some((target) => isEnvFileVariable(target))) this.capture(value);
+  }
+
+  fileWrite(name, args, input, node) {
+    const kind = name === 'ac' ? 'add-content' : name === 'sc' ? 'set-content' : name;
+    if (!/^(?:out-file|add-content|set-content)$/.test(kind)) return;
+    const plan = fileWritePlan(kind, args, node.args);
+    if (!plan.targetsEnv) return;
+    if (input !== null) this.capture(input);
+    if (plan.usable !== true) return;
+    for (const content of plan.contents) this.capture(content);
+  }
+}
+
+/**
+ * Collect the literal writes a PowerShell script makes to `$env:GITHUB_ENV`.
+ * Expressions in the script keep their places but do not run as PowerShell.
+ *
+ * @param {string} script PowerShell source, already decoded out of workflow YAML.
+ * @param {Array<{name: string, sourceEnv: string, oneLine?: boolean}>} initialTaint Untrusted names in the environment.
+ */
+export function collectPowerShellEnvWrites(script, initialTaint) {
+  const diagnostics = [];
+  const note = (code, message) => {
+    if (!diagnostics.some((entry) => entry.code === code)) diagnostics.push({ code, message });
+  };
+  const text = String(script);
+  const statements = new Reader(new Text(hideExpressions(text), null), note).statements('');
+  const walk = new EnvWriteWalk({ remaining: WORK_LIMIT }, note, findExpressions(text));
+  for (let pass = 0; pass < MAX_PASSES; pass += 1) {
+    walk.changed = false;
+    const scope = new Scope(null, { onlyEnv: true });
+    for (const { name, sourceEnv, oneLine } of initialTaint) {
+      walk.bind(scope, `env:${name.toLowerCase()}`, { ...NOTHING, uses: [{ sourceEnv, oneLine }] }, { source: true });
+    }
+    walk.body(statements, new Scope(scope));
+    if (!walk.changed) break;
+  }
+  return { writes: [...walk.writes.values()].sort((left, right) => left.start - right.start), diagnostics };
 }
 
 /**

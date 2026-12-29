@@ -157,23 +157,45 @@ export function isPinnedPackageSpec(spec) {
   return !/^(?:latest|next|beta|canary|nightly|\*)$/i.test(version);
 }
 
+/** The long options of npm that take no value, with their other names. npx takes the word behind any other one as its value. */
+const NPX_BOOLEAN_OPTIONS = new Set([
+  'all', 'allow-same-version', 'allow-scripts-pending', 'allow-scripts-pin', 'allow-unused-patches',
+  'always-spawn', 'audit', 'bin-links', 'browser', 'bypass-2fa', 'color', 'commit-hooks',
+  'dangerously-allow-all-scripts', 'desc', 'description', 'dev', 'diff-ignore-all-space', 'diff-name-only',
+  'diff-no-prefix', 'diff-text', 'dry-run', 'engine-strict', 'expect-results', 'force', 'foreground-scripts',
+  'format-package-lock', 'fund', 'git-tag-version', 'global', 'global-style', 'help', 'if-present',
+  'ignore-existing', 'ignore-extension', 'ignore-patch-failures', 'ignore-scripts', 'include-attestations',
+  'include-staged', 'include-workspace-root', 'init-private', 'install-links', 'iwr', 'json', 'keep-edit-dir',
+  'legacy-bundling', 'legacy-peer-deps', 'link', 'local', 'long', 'no', 'offline',
+  'omit-lockfile-registry-resolved', 'optional', 'package-lock', 'package-lock-only', 'packages-all',
+  'parseable', 'porcelain', 'prefer-dedupe', 'prefer-offline', 'prefer-online', 'production', 'progress',
+  'provenance', 'quiet', 'read-only', 'readonly', 'rebuild-bundle', 'save', 'save-bundle', 'save-dev',
+  'save-exact', 'save-optional', 'save-peer', 'save-prod', 'shell-auto-fallback', 'sign-git-commit',
+  'sign-git-tag', 'silent', 'strict-allow-scripts', 'strict-npmrc', 'strict-peer-deps', 'strict-ssl', 'timing',
+  'unicode', 'update-notifier', 'usage', 'verbose', 'version', 'versions', 'workspaces', 'workspaces-update',
+  'ws', 'yes',
+]);
+
+function npxOptionTakesValue(option) {
+  if (!option.startsWith('--')) return /^-[wC]$/.test(option);
+  return !option.startsWith('--no-') && !NPX_BOOLEAN_OPTIONS.has(option.slice(2));
+}
+
 export function findNpxPackage(args) {
+  const found = (arg) => (arg === undefined || arg.value === null ? null : arg);
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg.value === null) continue;
     const value = arg.value;
-    if (value === '--registry' || value === '--loglevel') {
-      index += 1;
+    if (value === '--') return found(args[index + 1]);
+    if (value === '-p' || value === '--package') return found(args[index + 1]);
+    if (value.startsWith('--package=')) return { ...arg, value: value.slice('--package='.length) };
+    if (value === '-c' || value === '--call' || value.startsWith('--call=')) return null;
+    if (value.startsWith('-')) {
+      if (!value.includes('=') && npxOptionTakesValue(value)) index += 1;
       continue;
     }
-    if (value === '-p' || value === '--package') {
-      const next = args[index + 1];
-      return next !== undefined && next.value !== null ? { ...next, value: next.value } : null;
-    }
-    if (value.startsWith('--package=')) return { ...arg, value: value.slice('--package='.length) };
-    if (value === '-c' || value === '--call') return null;
-    if (value.startsWith('-')) continue;
-    return arg;
+    return found(arg);
   }
   return null;
 }

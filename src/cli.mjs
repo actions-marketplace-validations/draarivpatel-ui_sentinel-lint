@@ -292,7 +292,8 @@ export function parseArgv(argv) {
     options.command = positionals.shift();
   }
   if (positionals.length > 1) {
-    throw new UsageError(`unexpected extra argument "${positionals[1]}"`);
+    const reason = options.command === null ? `: "${positionals[0]}" is not a command, so it was read as the path` : '';
+    throw new UsageError(`unexpected extra argument "${positionals[1]}"${reason}`);
   }
   options.target = positionals.length === 1 ? positionals[0] : null;
   options.command = options.command ?? 'scan';
@@ -460,8 +461,9 @@ export async function loadRulesForScan(configResult, cliPlugins) {
 }
 
 /** What a command for the same scan has to repeat. */
-function scanOptions(options) {
+function scanOptions(options, io) {
   return {
+    ...(io.env.npm_command === 'exec' ? { npx: true } : {}),
     target: options.target ?? '.',
     ...(options.changed === null ? {} : { changed: options.changed }),
     include: options.include,
@@ -581,7 +583,7 @@ async function commandScan(options, io) {
     const plan = await planScanFixes(target, result, withCopies(result, firstFindings(result)), config);
     overview = {
       next: nextStep(result, {
-        scan: { ...scanOptions(options), ...(options.failOn === null ? {} : { failOn: options.failOn }) },
+        scan: { ...scanOptions(options, io), ...(options.failOn === null ? {} : { failOn: options.failOn }) },
         fixable: plan.fixed.length,
         recorded: options.writeBaseline,
         isPartial: options.changed !== null || options.maxFindings !== null || (options.writeBaseline === null && (await isFile(path.resolve(io.cwd, BASELINE_NAME)))),
@@ -600,7 +602,7 @@ async function commandScan(options, io) {
     color: options.color ?? undefined,
     failOn: threshold,
     recheck: {
-      ...scanOptions(options),
+      ...scanOptions(options, io),
       // The commit id, because HEAD moves when the work is committed.
       ...(changedCommit === null ? {} : { changed: changedCommit }),
       failOn: threshold,
@@ -827,7 +829,7 @@ async function commandInit(options, io) {
  * @param {NodeJS.WritableStream} [io.stdout]
  * @param {NodeJS.WritableStream} [io.stderr]
  * @param {string} [io.cwd]
- * @param {Record<string, string | undefined>} [io.env] Only pin reads it, for the address and the token.
+ * @param {Record<string, string | undefined>} [io.env] pin reads the address and the token, scan whether npx started it.
  * @param {typeof fetch} [io.fetch] Only pin calls it.
  * @returns {Promise<number>} Exit code.
  */

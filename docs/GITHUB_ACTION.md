@@ -22,9 +22,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: sentinel-lint
-        uses: draarivpatel-ui/sentinel-lint@v0.19.0
+        uses: draarivpatel-ui/sentinel-lint@v0.20.0
         with:
           path: .
           fail-on: high
@@ -57,10 +57,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: sentinel-lint
         id: sentinel
-        uses: draarivpatel-ui/sentinel-lint@v0.19.0
+        uses: draarivpatel-ui/sentinel-lint@v0.20.0
         with:
           path: .
           format: sarif
@@ -68,7 +68,7 @@ jobs:
           fail-on: high
       - name: upload SARIF
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: ${{ steps.sentinel.outputs.sarif-file }}
 ```
@@ -113,7 +113,7 @@ Example using outputs:
 ```yaml
 - name: sentinel-lint
   id: sentinel
-  uses: draarivpatel-ui/sentinel-lint@v0.19.0
+  uses: draarivpatel-ui/sentinel-lint@v0.20.0
   with:
     fail-on: none
 - name: print count
@@ -131,7 +131,7 @@ npx sentinel-lint scan . --write-baseline sentinel-baseline.json
 
 ```yaml
 - name: sentinel-lint
-  uses: draarivpatel-ui/sentinel-lint@v0.19.0
+  uses: draarivpatel-ui/sentinel-lint@v0.20.0
   with:
     baseline: sentinel-baseline.json
 ```
@@ -152,7 +152,7 @@ being checked. Require review for changes to it, for example with a
 Or use the copy from the base branch, which the pull request cannot change:
 
 ```yaml
-- uses: actions/checkout@v4
+- uses: actions/checkout@v7
 - name: take the baseline from the base branch
   if: github.event_name == 'pull_request'
   env:
@@ -161,7 +161,7 @@ Or use the copy from the base branch, which the pull request cannot change:
     git fetch --no-tags --depth=1 origin "$BASE_SHA"
     rm -rf -- base-baseline.json
     git show "$BASE_SHA:sentinel-baseline.json" > base-baseline.json
-- uses: draarivpatel-ui/sentinel-lint@v0.19.0
+- uses: draarivpatel-ui/sentinel-lint@v0.20.0
   with:
     baseline: ${{ github.event_name == 'pull_request' && 'base-baseline.json' || 'sentinel-baseline.json' }}
 ```
@@ -178,7 +178,7 @@ spaces. Flags that would override the dedicated action inputs, such as
 
 ```yaml
 - name: sentinel-lint
-  uses: draarivpatel-ui/sentinel-lint@v0.19.0
+  uses: draarivpatel-ui/sentinel-lint@v0.20.0
   with:
     args: --exclude 'generated/**' --exclude 'vendor/**' --max-findings 50
 ```

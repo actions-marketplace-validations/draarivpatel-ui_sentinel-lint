@@ -12,6 +12,8 @@ const S3_VERSIONING_NAMES = new Set(['enabled', 'status']);
 const DYNAMODB_PITR_NAMES = new Set(['enabled']);
 const CLOUDTRAIL_VALIDATION_NAMES = new Set(['enable_log_file_validation']);
 const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
+const ELASTICACHE_AT_REST_NAMES = new Set(['at_rest_encryption_enabled']);
+const MEMORYDB_TLS_NAMES = new Set(['tls_enabled']);
 const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
 const RDS_PUBLICLY_ACCESSIBLE_NAMES = new Set(['publicly_accessible']);
 const RDS_PUBLIC_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster_instance']);
@@ -36,6 +38,8 @@ const SETTING_NAMES = new Set([
   ...DYNAMODB_PITR_NAMES,
   ...CLOUDTRAIL_VALIDATION_NAMES,
   ...RDS_ENCRYPTION_NAMES,
+  ...ELASTICACHE_AT_REST_NAMES,
+  ...MEMORYDB_TLS_NAMES,
   ...RDS_PUBLICLY_ACCESSIBLE_NAMES,
   ...KMS_ROTATION_NAMES,
   ...IMDS_NAMES,
@@ -43,7 +47,7 @@ const SETTING_NAMES = new Set([
 const PUBLIC_ACL_VALUES = [
   'public-read',
   'public-read-write',
-  'website',
+  'authenticated-read',
 ];
 
 // The parts of Terraform code that matter here, read from left to right.
@@ -418,7 +422,10 @@ const publicBucketAcl = defineRule({
     const findings = [];
     for (const { name, text, word, block, offset } of settingsOf(ctx, PUBLIC_ACL_NAMES)) {
       let message;
-      if (name === 'acl' && PUBLIC_ACL_VALUES.includes(text)) {
+      if (name === 'acl' && text === 'authenticated-read') {
+        message =
+          'S3 bucket ACL "authenticated-read" lets every AWS account read the bucket, not only the users of the owner\'s account. Remove the ACL and keep the bucket private.';
+      } else if (name === 'acl' && PUBLIC_ACL_VALUES.includes(text)) {
         message = `S3 bucket ACL "${text}" grants public access. Remove the public ACL and keep the bucket private.`;
       } else if (name === 'block_public_acls' && word === 'false' && block?.type === 'resource' && block.labels[0] === ACCESS_BLOCK) {
         message = 'S3 public access block disables blocking public ACLs. Set block_public_acls to true.';
@@ -1025,6 +1032,68 @@ const dynamodbPitrDisabled = defineRule({
   },
 });
 
+const elasticacheAtRestEncryptionDisabled = defineRule({
+  id: 'terraform/elasticache-at-rest-encryption-disabled',
+  title: 'ElastiCache at-rest encryption is disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-311',
+  docsUrl: DOCS + 'terraformelasticache-at-rest-encryption-disabled',
+  rationale:
+    'An ElastiCache replication group with at-rest encryption explicitly disabled stores cached data and backups unencrypted on disk. This can expose sensitive data if the underlying storage or a backup is accessed without authorization.',
+  fix: 'Set at_rest_encryption_enabled = true on the aws_elasticache_replication_group resource.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, ELASTICACHE_AT_REST_NAMES)) {
+      // Terraform reads the string "false" as the value false.
+      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_elasticache_replication_group') {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message:
+          'ElastiCache replication group explicitly disables at-rest encryption. Set at_rest_encryption_enabled to true.',
+      });
+    }
+    return findings;
+  },
+});
+
+const memorydbTlsDisabled = defineRule({
+  id: 'terraform/memorydb-tls-disabled',
+  title: 'MemoryDB cluster has TLS disabled',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-319',
+  docsUrl: DOCS + 'terraformmemorydb-tls-disabled',
+  rationale:
+    'Without TLS, MemoryDB sends traffic in plain text and requires the open-access ACL, which allows clients to connect without authentication.',
+  fix: 'Set tls_enabled = true. Enabling TLS on an existing MemoryDB cluster requires replacing the cluster.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    const findings = [];
+    for (const { text, word, block, offset } of settingsOf(ctx, MEMORYDB_TLS_NAMES)) {
+      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_memorydb_cluster') {
+        continue;
+      }
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message: 'MemoryDB cluster sets tls_enabled = false, leaving traffic unencrypted. Set tls_enabled = true.',
+      });
+    }
+    return findings;
+  },
+});
+
 /**
  * The resource that owns a metadata_options block, for a plain block and for
  * `dynamic "metadata_options"` whose settings stand in its `content` block.
@@ -1109,4 +1178,6 @@ export const terraformRules = Object.freeze([
   s3BucketVersioningDisabled,
   dynamodbPitrDisabled,
   imdsV1Allowed,
+  elasticacheAtRestEncryptionDisabled,
+  memorydbTlsDisabled,
 ]);

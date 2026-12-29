@@ -31,7 +31,7 @@ Dockerfiles, Compose files, Kubernetes manifests, Helm charts and Terraform. It
 also finds committed credentials, such as cloud keys and database passwords. It
 tells you what is wrong, where it is and how to fix it.
 
-It ships **93 security rules**, scans offline and has no runtime dependencies.
+It ships **100 security rules**, scans offline and has no runtime dependencies.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/draarivpatel-ui/sentinel-lint/main/.github/assets/demo.png" width="820" alt="sentinel-lint scanning the bundled vulnerable example and reporting one critical, two error and one warning finding">
@@ -70,8 +70,8 @@ jobs:
   sentinel-lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: draarivpatel-ui/sentinel-lint@v0.19.0
+      - uses: actions/checkout@v7
+      - uses: draarivpatel-ui/sentinel-lint@v0.20.0
         with:
           fail-on: high
 ```
@@ -92,20 +92,20 @@ or drive the read only MCP server in a repository you do not trust; see
 
 | Area | Rules | Examples |
 | ---- | ----- | -------- |
-| GitHub Actions | 10 | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target`, self-hosted runners on PRs |
+| GitHub Actions | 11 | Script injection, unpinned actions, `write-all` tokens, fork code in `pull_request_target`, self-hosted runners on PRs |
 | AI agent instructions | 5 | Hidden Unicode, remote shell installers, instructions that leak keys |
-| Containers | 13 | Root users, privileged mode, host PID/IPC, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
+| Containers | 15 | Root users, privileged mode, host PID/IPC, dangerous `cap_add` capabilities, mounted Docker sockets, secrets in image layers, `curl` piped to a shell |
 | Kubernetes | 14 | Privileged containers, root users, privilege escalation, unmasked `/proc`, dangerous capabilities, seccomp turned off, host namespaces and `hostPath` volumes in manifests and Helm charts |
 | CircleCI | 1 | Orbs on `volatile`, major-only or missing versions |
 | GitLab CI | 1 | Job images with no tag or on `latest` |
 | MCP manifests | 8 | Plaintext credentials, unpinned packages, whole-disk file access |
-| Source hygiene | 18 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS or JWT verification, Python `shell=True` |
+| Source hygiene | 20 | Committed tokens and `.env` files, `eval`, unsafe HTML, shell injection, disabled TLS or JWT verification, Python `shell=True` |
 | Supply chain | 6 | Risky install lifecycle scripts, git/HTTP/`file:`/shorthand dependencies in `package.json`, npm without TLS verification, pip `extra-index-url`, `trusted-host` or a plain `http://` index |
-| Terraform | 16 | S3 buckets with a public ACL, with public ACL blocking turned off or with versioning turned off, DynamoDB tables with point-in-time recovery turned off, EBS volumes, RDS databases, DocumentDB, Neptune and Redshift clusters with encryption turned off, public RDS databases, Redshift clusters and DMS replication instances, security groups that open SSH, RDP or all ports to the internet, KMS keys with rotation turned off |
+| Terraform | 18 | S3 buckets with a public ACL, with public ACL blocking turned off or with versioning turned off, DynamoDB tables with point-in-time recovery turned off, EBS volumes, RDS databases, DocumentDB, Neptune and Redshift clusters with encryption turned off, ElastiCache replication groups with at-rest encryption turned off, MemoryDB clusters with TLS turned off, public RDS databases, Redshift clusters and DMS replication instances, security groups that open SSH, RDP or all ports to the internet, KMS keys with rotation turned off |
 | Attack chains | 1 | Weak CI combined with risky agent or MCP settings in one repository |
 
 <details>
-<summary><b>See all 93 rules</b></summary>
+<summary><b>See all 100 rules</b></summary>
 
 | Rule | Severity | Catches |
 | ---- | -------- | ------- |
@@ -114,6 +114,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`actions/expression-dataflow`](docs/rules.md#actionsexpression-dataflow) | error | Step env derived from untrusted context expanded unsafely in shell |
 | [`actions/unpinned-action`](docs/rules.md#actionsunpinned-action) | warning | Third-party action on a mutable tag or branch |
 | [`actions/unpinned-container-image`](docs/rules.md#actionsunpinned-container-image) | warning | Job or service container image without a SHA-256 digest |
+| [`actions/unpinned-docker-action`](docs/rules.md#actionsunpinned-docker-action) | warning | `docker://` action image without a SHA-256 digest |
 | [`actions/write-all-permissions`](docs/rules.md#actionswrite-all-permissions) | error | Workflow grants `write-all` token permissions |
 | [`actions/pull-request-target-checkout`](docs/rules.md#actionspull-request-target-checkout) | critical | `pull_request_target` checks out fork code |
 | [`actions/missing-permissions`](docs/rules.md#actionsmissing-permissions) | warning | Job not covered by explicit token permissions |
@@ -128,6 +129,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`container/explicit-root-user`](docs/rules.md#containerexplicit-root-user) | error | Final image explicitly runs as root |
 | [`container/curl-pipe-shell`](docs/rules.md#containercurl-pipe-shell) | critical | `RUN` pipes `curl` or `wget` into a shell |
 | [`container/mutable-base-image`](docs/rules.md#containermutable-base-image) | warning | Dockerfile `FROM` image without a tag, on `latest`, or on a floating channel tag |
+| [`container/mutable-copy-image`](docs/rules.md#containermutable-copy-image) | warning | Dockerfile `COPY --from` external image without a tag or on a floating channel tag |
 | [`container/remote-add`](docs/rules.md#containerremote-add) | warning | Remote `ADD` without checksum verification |
 | [`container/secret-in-layer`](docs/rules.md#containersecret-in-layer) | error | Secret left in an image layer, `ENV` or build argument |
 | [`container/privileged-mode`](docs/rules.md#containerprivileged-mode) | critical | Compose service sets `privileged: true` |
@@ -137,6 +139,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`container/compose-pid-ipc-host`](docs/rules.md#containercompose-pid-ipc-host) | error | Compose service sets `pid: host` or `ipc: host` |
 | [`container/compose-apparmor-unconfined`](docs/rules.md#containercompose-apparmor-unconfined) | error | Compose service disables AppArmor confinement via `security_opt` |
 | [`container/compose-user-root`](docs/rules.md#containercompose-user-root) | error | Compose service explicitly sets `user` to root or uid `0` |
+| [`container/compose-mutable-image`](docs/rules.md#containercompose-mutable-image) | warning | Compose service image without a tag or on `latest` or a floating channel tag |
 | [`k8s/privileged-container`](docs/rules.md#k8sprivileged-container) | critical | Kubernetes container sets `privileged: true` or passes `--privileged` |
 | [`k8s/host-network-enabled`](docs/rules.md#k8shost-network-enabled) | error | Kubernetes pod spec sets `hostNetwork`, `hostPID` or `hostIPC` to `true` |
 | [`k8s/share-process-namespace`](docs/rules.md#k8sshare-process-namespace) | warning | Kubernetes pod spec shares its process namespace across containers |
@@ -170,6 +173,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`repo/committed-dotenv`](docs/rules.md#repocommitted-dotenv) | warning | Dotenv file containing non-placeholder values |
 | [`repo/tls-reject-unauthorized-false`](docs/rules.md#repotls-reject-unauthorized-false) | error | `NODE_TLS_REJECT_UNAUTHORIZED = 0` or `rejectUnauthorized: false` |
 | [`repo/python-subprocess-shell-true`](docs/rules.md#repopython-subprocess-shell-true) | error | Python `subprocess` call with `shell=True` |
+| [`repo/python-insecure-yaml-load`](docs/rules.md#repopython-insecure-yaml-load) | error | Python `yaml.load()` or `yaml.load_all()` without a safe loader, or `yaml.unsafe_load()` |
 | [`repo/python-marshal-loads`](docs/rules.md#repopython-marshal-loads) | error | Python `marshal.load` or `marshal.loads` deserialization |
 | [`repo/python-os-system`](docs/rules.md#repopython-os-system) | error | Python `os.system` shell execution |
 | [`repo/python-shelve-open`](docs/rules.md#repopython-shelve-open) | warning | Python `shelve.open` call, which reads values with `pickle` |
@@ -180,6 +184,7 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`repo/python-ssl-unverified-context`](docs/rules.md#repopython-ssl-unverified-context) | error | Python `ssl._create_unverified_context` disables certificate verification |
 | [`repo/python-verify-false`](docs/rules.md#repopython-verify-false) | error | Python `requests` or `httpx` call with `verify=False` |
 | [`repo/python-jwt-decode-verify-false`](docs/rules.md#repopython-jwt-decode-verify-false) | error | Python PyJWT `jwt.decode` told to skip the signature check |
+| [`repo/python-jinja-autoescape-false`](docs/rules.md#repopython-jinja-autoescape-false) | warning | Jinja2 `Environment` created with `autoescape=False` |
 | [`supply-chain/lifecycle-script`](docs/rules.md#supply-chainlifecycle-script) | error | Install lifecycle script runs risky command |
 | [`supply-chain/git-url-dependency`](docs/rules.md#supply-chaingit-url-dependency) | warning | Dependency resolved from a git URL, HTTP tarball, `file:` path or GitHub shorthand |
 | [`supply-chain/npmrc-strict-ssl-off`](docs/rules.md#supply-chainnpmrc-strict-ssl-off) | error | `.npmrc` disables TLS verification or sets a registry without HTTPS |
@@ -202,12 +207,16 @@ or drive the read only MCP server in a repository you do not trust; see
 | [`terraform/dynamodb-pitr-disabled`](docs/rules.md#terraformdynamodb-pitr-disabled) | warning | DynamoDB table explicitly disables point-in-time recovery |
 | [`terraform/s3-bucket-versioning-disabled`](docs/rules.md#terraforms3-bucket-versioning-disabled) | warning | S3 bucket versioning is explicitly disabled |
 | [`terraform/imds-v1-allowed`](docs/rules.md#terraformimds-v1-allowed) | error | EC2 instance, launch template, launch configuration or spot request allows IMDSv1 |
+| [`terraform/elasticache-at-rest-encryption-disabled`](docs/rules.md#terraformelasticache-at-rest-encryption-disabled) | warning | ElastiCache replication group explicitly disables at-rest encryption |
+| [`terraform/memorydb-tls-disabled`](docs/rules.md#terraformmemorydb-tls-disabled) | warning | MemoryDB cluster explicitly disables TLS |
 
 </details>
 
 Every rule is documented with examples and fixes in [docs/rules.md](docs/rules.md).
 
 ## Commands
+
+Put `npx` in front of each command, or run `npm install --global sentinel-lint` once.
 
 ```bash
 sentinel-lint scan . --sarif --output sentinel.sarif   # GitHub code scanning

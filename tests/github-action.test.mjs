@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -433,4 +433,20 @@ test('the Node.js version gate accepts 18.18 and newer supported versions', () =
   assert.equal(isSupportedNodeVersion('20.0.0'), true);
   assert.equal(isSupportedNodeVersion('18.17.1'), false);
   assert.equal(isSupportedNodeVersion('16.20.2'), false);
+});
+
+test('the log says where the findings are when it does not list them', async (t) => {
+  const pointer = /^sentinel-lint: the findings are listed in the summary of this workflow run$/m;
+  const vulnerable = { SENTINEL_INPUT_PATH: 'examples/vulnerable-repo' };
+  assert.match((await runAction(t, vulnerable)).stdout, pointer);
+  assert.doesNotMatch((await runAction(t, { ...vulnerable, SENTINEL_INPUT_FORMAT: 'text' })).stdout, pointer);
+  assert.doesNotMatch((await runAction(t, { ...vulnerable, GITHUB_STEP_SUMMARY: '' })).stdout, pointer);
+  assert.doesNotMatch((await runAction(t)).stdout, pointer);
+
+  // The summary has a row for 20 of them.
+  const many = await runAction(t, (temp) => ({ GITHUB_WORKSPACE: temp, SENTINEL_INPUT_PATH: path.join(temp, 'many') }), async (temp) => {
+    await mkdir(path.join(temp, 'many'));
+    await writeFile(path.join(temp, 'many', 'a.js'), 'eval(input);\n'.repeat(21));
+  });
+  assert.match(many.stdout, /^sentinel-lint: the worst 20 findings are listed in the summary of this workflow run$/m);
 });

@@ -47,6 +47,11 @@ function shellQuote(argument) {
   return `'${argument.replace(/'/g, "'\\''")}'`;
 }
 
+/** How the reader started the scanner. Behind npx there is no `sentinel-lint` command of its own. */
+export function programName(spec) {
+  return spec?.npx === true ? 'npx sentinel-lint' : 'sentinel-lint';
+}
+
 /**
  * A command for the same scan with other flags, built from the normalized
  * options the CLI passes.
@@ -59,8 +64,8 @@ export function scanCommand(spec, flags) {
 }
 
 /** The command that pins the actions in the files of the same scan. Without --write it only shows the change. */
-export function pinCommand({ target, changed, include, exclude, config, baseline }, flags) {
-  return commandLine('pin', { target, changed, include, exclude, config, baseline }, flags);
+export function pinCommand({ npx, target, changed, include, exclude, config, baseline }, flags) {
+  return commandLine('pin', { npx, target, changed, include, exclude, config, baseline }, flags);
 }
 
 function commandLine(command, spec, flags) {
@@ -68,7 +73,7 @@ function commandLine(command, spec, flags) {
   // command is run again, so it is pinned down as a relative path.
   const rawTarget = spec.target ?? '.';
   const target = rawTarget.startsWith('-') ? `./${rawTarget}` : rawTarget;
-  const parts = ['sentinel-lint', command, shellQuote(target)];
+  const parts = [programName(spec), command, shellQuote(target)];
   parts.push(...flags);
   if (typeof spec.changed === 'string' && spec.changed.length > 0) parts.push(shellQuote(`--changed=${spec.changed}`));
   if (typeof spec.failOn === 'string' && spec.failOn.length > 0) parts.push('--fail-on', shellQuote(spec.failOn));
@@ -256,7 +261,7 @@ export function formatAgent(result, options = {}) {
       if (typeof finding.fix === 'string' && finding.fix.length > 0) {
         out.push(`  fix: \`${inlineOrNone(finding.fix, MAX_FIX)}\``);
       }
-      out.push(`  details: \`sentinel-lint explain ${inline(finding.ruleId, 120)}\``);
+      out.push(`  details: \`${programName(options.recheck)} explain ${inline(finding.ruleId, 120)}\``);
     }
   }
 

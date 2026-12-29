@@ -5,7 +5,8 @@ one that matches how much you trust the repository being scanned.
 
 ## Trusted repositories: the CLI loop
 
-In your own project the agent runs the command line directly:
+In your own project the agent runs the command line directly. Put `npx` in front
+when `sentinel-lint` is not installed:
 
 ```bash
 sentinel-lint scan . --format agent --changed

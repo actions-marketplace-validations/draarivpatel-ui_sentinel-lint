@@ -37,6 +37,165 @@ async function accepts(t, scripts, options) {
   for (const script of scripts) assert.equal(await count(t, script, options), 0, script);
 }
 
+test('actions/expression-dataflow accepts here-strings used as data', async (t) => {
+  await accepts(t, [
+    'build_id=$(jaq -er .build_id <<< "$T")',
+    'gojq -r .title <<< $T',
+    'gojq -c . <<< "$T"',
+    'yq -f extract .title <<< "$T"',
+    'yq -f filter.jq <<< "$T"',
+    'jaq -f filter.jq <<< "$T"',
+    'jq -rf filter.jq <<< "$T"',
+    'jq -f --arg a b filter.jq <<< "$T"',
+    'yq --from-file filter.yq <<< "$T"',
+    'yq -f process --from-file filter.yq <<< "$T"',
+    'jq -nf --rawfile x /dev/stdin filter.jq <<< "$T"',
+    'jq --run-tests tests.jq <<< "$T"',
+    'jq -rf filter.jq input.json /dev/stdin <<< "$T"',
+    'yq --from-file=filter.yq input.yaml /dev/stdin <<< "$T"',
+    'yq --from-file=filter.yq /dev/stdin input.yaml <<< "$T"',
+    'jaq --arg name "$NAME" .title <<< "$T"',
+    'jaq -r ".[$i].title" <<< "$T"',
+    'json=$(gh api "repos/$T"); jaq . <<< "$json"',
+    'docker login -u user --password-stdin <<< "$T"',
+    'podman login registry.example --password-stdin <<< $T',
+    'helm registry login example.org -u user --password-stdin <<< "$T"',
+    'while IFS= read -r item; do echo "$item"; done < <(jaq -r .items[] <<< "$T")',
+    'readarray -t tags < <(jaq -r .tags[] <<< "$T")',
+    'gojq . <<< "$(printf %s "$T")"',
+  ]);
+  for (const shell of ['bash', 'sh', 'dash', 'zsh']) await accepts(t, ['jaq . <<< $T'], { shell });
+});
+
+async function hereFinding(t, script) {
+  const result = await scanTree(t, { [WORKFLOW]: workflow(script) });
+  const findings = byRule(result, 'actions/expression-dataflow');
+  assert.equal(findings.length, 1, script);
+  return findings[0];
+}
+
+test('actions/expression-dataflow names what runs the here-string or builds arguments from it', async (t) => {
+  for (const program of ['bash', 'sh', 'env bash -s', 'python3', 'python3 -', 'node', 'node -', 'parallel', 'xargs', 'xargs -I{} sh -c "{}"']) {
+    const finding = await hereFinding(t, program + ' <<< $T');
+    assert.equal(finding.severity, 'error', program);
+    assert.match(finding.message, /here-string/, program);
+    assert.match(finding.message, /code|command arguments/, program);
+    assert.doesNotMatch(finding.message, /path|word splitting/i, program);
+  }
+  const copy = await hereFinding(t, 'x="$T"\nbash <<< "$x"');
+  assert.match(copy.message, /bash.*here-string/);
+  assert.deepEqual(copy.related.map(({ line }) => line), [8, 10, 11]);
+});
+
+test('actions/expression-dataflow warns about unknown here-string readers without guessing what they do', async (t) => {
+  for (const script of ['tool <<< "$T"', 'tool <<< $T', 'x="$T"\ntool <<< "$x"', 'python3 check.py <<< "$T"', 'node x.js --strict <<< "$T"',
+    "python3 -c 'import sys; print(sys.stdin.read().replace(\"a\", \"b\"))' <<< \"$T\"", 'node -e "console.log(1)" <<< "$T"', 'npx commitlint <<< "$T"']) {
+    const finding = await hereFinding(t, script);
+    assert.equal(finding.severity, 'warning', script);
+    assert.match(finding.message, /(?:tool|python3|node|npx).*here-string/);
+    assert.doesNotMatch(finding.message, /path|word splitting|runs as code/i);
+  }
+});
+
+test('actions/expression-dataflow keeps known risks behind here-strings at error', async (t) => {
+  for (const script of [
+    'tool <<< "$T"; eval "$T"',
+    'tool <<< "$T"; awk -f - <<< "$T"',
+    'jaq -r .command <<< "$T" | bash',
+    'gojq . <<< "$T" > run.sh\nbash run.sh',
+    'while read -r x; do eval "$x"; done < <(jaq . <<< "$T")',
+    'readarray -t tags < <(jaq . <<< "$T"); eval "${tags[0]}"',
+    'while read -r x; do echo "$x"; done < <(jaq . <<< "$T") | tool',
+    'python3 <<< "$(printf %s "$T")"',
+    'docker exec -i box bash <<< "$T"',
+    'podman run -i image sh <<< "$T"',
+    'python3 -c "import sys; eval(sys.stdin.read())" <<< "$T"',
+    'node -e "eval(require(\'fs\').readFileSync(0, \'utf8\'))" <<< "$T"',
+    'node --require helper <<< "$T"',
+    'node /dev/stdin <<< "$T"',
+    'python3 /dev/fd/3 3<<< "$T"',
+    'python3 -W ignore <<< "$T"',
+    'python3 -E <<< "$T"',
+    'jaq -f /dev/stdin <<< "$T"',
+    'jq -nf /dev/stdin <<< "$T"',
+    'jq --run-tests /dev/stdin <<< "$T"',
+    'jaq --run-tests /dev/stdin <<< "$T"',
+    'jq -f --arg a b /dev/stdin <<< "$T"',
+    'jq -f "$FILTER" <<< "$T"',
+    'yq --from-file=/dev/stdin <<< "$T"',
+    'yq --from-file "$FILTER" <<< "$T"',
+    'gojq --from-file=/dev/stdin <<< "$T"',
+    'yq -f /dev/stdin <<< "$T"',
+    'yq -f - <<< "$T"',
+    'jaq() { eval "$(cat)"; }; jaq <<< "$T"',
+    'opts="-f /dev/stdin"; jaq $opts <<< "$T"',
+    'opts=--from-file=/dev/stdin; gojq $opts <<< "$T"',
+    'node -e \'require("repl").start()\' <<< "$T"',
+    'node -e \'const fs = require("fs"); fs.writeFileSync("x.js", fs.readFileSync(0)); require("./x.js")\' <<< "$T"',
+    'node -e \'require("fs").promises.readFile(0, "utf8").then((s) => import("data:text/javascript," + encodeURIComponent(s)))\' <<< "$T"',
+    'python3 -c \'import sys; open("x.py", "w").write(sys.stdin.read()); __import__("runpy").run_path("x.py")\' <<< "$T"',
+    'python3 -c \'import subprocess; subprocess.run(input(), shell=True)\' <<< "$T"',
+    'npx ts-node-esm <<< "$T"',
+    'npx tsx@latest <<< "$T"',
+    'pnpm dlx tsx@4 <<< "$T"',
+    'uvx python@3.12 <<< "$T"',
+    'cmd=python; uvx "$cmd" <<< "$T"',
+    'mysqlsh --py <<< "$T"',
+    'opts=-f; jaq "$opts" /dev/stdin <<< "$T"',
+    'path=/dev/stdin; jaq "-f$path" <<< "$T"',
+    'path=/dev/stdin; gojq "--from-file=$path" <<< "$T"',
+    'jaq --arg name $NAME .title <<< "$T"',
+    'jaq --from-file -n /dev/stdin <<< "$T"',
+    'gojq -f -r - <<< "$T"',
+    'jaq -f -n --to yaml /dev/stdin <<< "$T"',
+    'rest=dev/stdin; jaq -f -n "/$rest" <<< "$T"',
+    'mongosh <<< "$T"',
+    'cmd=bash; heroku run "$cmd" <<< "$T"',
+    // Programs that run their input, and commands that start one.
+    'python3 manage.py shell <<< "$T"',
+    'python3 manage.py dbshell <<< "$T"',
+    'echo "$T" > a.py; python3 a.py <<< "$T"',
+    'python3 -c "import code; code.interact()" <<< "$T"',
+    'fish <<< "$T"',
+    'irb <<< "$T"',
+    'pwsh -Command - <<< "$T"',
+    'R --no-save <<< "$T"',
+    'npx tsx <<< "$T"',
+    'uv run - <<< "$T"',
+    'poetry run python <<< "$T"',
+    'bundle exec rails c <<< "$T"',
+    'heroku run bash <<< "$T"',
+    'gcloud compute ssh vm <<< "$T"',
+    'fly ssh console <<< "$T"',
+  ]) {
+    const finding = await hereFinding(t, script);
+    assert.equal(finding.severity, 'error', script);
+    assert.doesNotMatch(finding.message, /redirection target/, script);
+  }
+});
+
+test('actions/expression-dataflow bounds repeated here-strings and keeps the final reader', () => {
+  const started = cpuNow();
+  const initial = [{ name: 'T', sourceEnv: 'T' }];
+  const pipe = 'jaq . <<< "$T" | '.repeat(500);
+  const many = 'tool ' + 'arg '.repeat(2000) + '<<< "' + '$T'.repeat(4000) + '"';
+  assert.deepEqual(analyzeShellTaint(pipe + 'cat', initial).events, []);
+  assert.ok(analyzeShellTaint(pipe + 'bash', initial).events.some(({ kind }) => kind === 'shell-input'));
+  assert.equal(analyzeShellTaint(many, initial).events.length, 1);
+  assert.ok(cpuNow() - started < 10_000);
+});
+
+test('actions/expression-dataflow preserves messages for files and here-documents', async (t) => {
+  for (const op of ['<', '>']) {
+    const finding = await hereFinding(t, 'tool ' + op + ' "$T"');
+    assert.equal(finding.message, 'Tainted step env variable "T" is used as a shell redirection target, so attacker-controlled text can choose or alter an output path. Validate the path or replace it with a fixed location.');
+  }
+  const file = await hereFinding(t, 'cat <<< "$T" > file\nbash < file');
+  assert.equal(file.message, 'Text from step env variable "T" is in the output of a command that bash runs as code. Quoting does not make that safe. Pass the value to the script as an argument or in its environment.');
+  const doc = await hereFinding(t, 'bash <<EOF\n$T\nEOF');
+  assert.equal(doc.message, 'Tainted step env variable "T" is passed to eval, source or a shell -c command. Quoting does not make that safe because the consumer interprets the value as code.');
+});
+
 test('actions/expression-dataflow accepts constrained boolean and number workflow inputs', async (t) => {
   const typedWorkflow = (trigger, inputType, expression) => [
     'on:',

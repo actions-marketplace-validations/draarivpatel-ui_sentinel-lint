@@ -12,11 +12,16 @@ import {
   analyzeShellTaint, assignmentInfo, assignmentValueWord, catCopiesStdin, chargeAnalysisWork, commandBlocks, commandOutputKind, fileInputUse, fileKey, filterEffect,
   isHereStringTarget, outputTargets, printsItsText, readEscapes, redirectionFdBefore, staticWordText, strongestUse, teeTargets,
 } from './expression-taint.mjs';
-import { describeExpression, findExpressions, joinSources, nestScope, withOutputs } from './expressions.mjs';
+import { describeExpression, findExpressions, joinSources, nestScope, withEnvValues, withOutputs } from './expressions.mjs';
+import { collectPowerShellEnvWrites } from './powershell-taint.mjs';
 import { shellScope, sourcePositionAt } from './workflow-steps.mjs';
+import { isRunnerResetVariable } from './script-sources.mjs';
 
 const OUTPUT_FILE = '\u0000GITHUB_OUTPUT\u0000';
+const ENV_FILE = '\u0000GITHUB_ENV\u0000';
 const OUTPUT_RE = /GITHUB_OUTPUT|\bgithub\s*\.\s*output\b/i;
+const ENV_RE = /GITHUB_ENV|\bgithub\s*\.\s*env\b/i;
+const RUNNER_FILE_RE = /GITHUB_(?:OUTPUT|ENV)|\bgithub\s*\.\s*(?:output|env)\b/i;
 const DECLARATIONS = new Set(['export', 'readonly', 'declare', 'local', 'typeset']);
 const NAME_READERS = new Set(['read', 'mapfile', 'readarray', 'getopts', 'unset', 'printf']);
 const FILTERS = new Set(['cut', 'grep', 'head', 'sed', 'sort', 'tac', 'tail', 'tr', 'uniq']);
@@ -57,8 +62,12 @@ const holdsNothing = (piece) => piece.from?.length === 0 && piece.plain.length =
 const MAYBE_BREAK = unknownText();
 
 /** One piece for all of these. */
-const merged = (pieces, name = null) => unknownText(sourcesIn(pieces), name, sourcesIn(pieces, 'plain'),
-  pieces.every((piece) => (typeof piece === 'string' ? !piece.includes('\n') : piece.oneLine || holdsNothing(piece))));
+const merged = (pieces, name = null) => {
+  const text = unknownText(sourcesIn(pieces), name, sourcesIn(pieces, 'plain'),
+    pieces.every((piece) => (typeof piece === 'string' ? !piece.includes('\n') : piece.oneLine || holdsNothing(piece))));
+  const placed = pieces.find((piece) => typeof piece !== 'string' && piece?.start !== undefined);
+  return placed === undefined ? text : { ...text, start: placed.start, end: placed.end };
+};
 
 /** A piece behind a filter, see filterEffect. */
 function filtered(piece, { plain, oneLine = piece.oneLine }) {
@@ -76,7 +85,8 @@ const withoutEnd = (pieces) => {
 };
 
 function isSameText(left, right) {
-  return left.length === right.length && left.every((piece, index) => piece === right[index] || (piece.name !== undefined && piece.name !== null && piece.name === right[index].name));
+  const same = (piece) => (typeof piece === 'object' && piece !== null ? piece.same ?? piece : piece);
+  return left.length === right.length && left.every((piece, index) => same(piece) === same(right[index]) || (piece.name !== undefined && piece.name !== null && piece.name === right[index].name));
 }
 
 /** Join neighbouring fixed text. Very long text only keeps what is untrusted in it. */
@@ -96,7 +106,8 @@ function textOfUse(use, name) {
   if (use === null || use === undefined || use.level === 'weak' || use.guessed === true) return unknownText([], name);
   const { sourceEnv, weak, number, guessed } = use.provenance;
   if (weak === true || number === true || guessed === true) return unknownText([], name);
-  return unknownText(use.plain === true ? [] : [sourceEnv], name, use.plain === true ? [sourceEnv] : [], use.oneLine === true);
+  const text = unknownText(use.plain === true ? [] : [sourceEnv], name, use.plain === true ? [sourceEnv] : [], use.oneLine === true);
+  return use.part?.start === undefined ? text : { ...text, start: use.part.start, end: use.part.end };
 }
 
 // The parts of a block that run each time the block does. The others are branches and loop bodies.
@@ -112,6 +123,8 @@ const covers = (later, earlier) => later.exits === earlier.exits && later.condit
 
 /** True for two branches of one block, of which only one runs. */
 const excludes = (left, right) => left.some(({ statement }, index) => statement !== undefined && right.some((other) => other !== left[index] && other.statement === statement));
+
+const fixedPieces = (pieces) => pieces.length > 0 && pieces.every((piece) => typeof piece === 'string');
 
 /** Collects what one script writes to files, and reads the outputs from it at the end. */
 export class OutputReader {
@@ -134,8 +147,8 @@ export class OutputReader {
   /** Provenance of the first untrusted expression in fixed text of the script. */
   marked(text) {
     for (const [mark] of text.matchAll(MARKS_RE)) {
-      const source = this.marks.get(mark[0])?.source;
-      if (source !== undefined) return { sourceEnv: source, original: true };
+      const found = this.marks.get(mark[0]);
+      if (found?.source !== undefined) return { sourceEnv: found.source, original: true, oneLine: found.oneLine === true };
     }
     return undefined;
   }
@@ -183,7 +196,8 @@ export class OutputReader {
     for (const match of text.matchAll(MARKS_RE)) {
       const mark = this.marks.get(match[0][0]);
       if (mark === undefined) continue;
-      result.push(text.slice(cursor, match.index), unknownText(mark.source === undefined ? [] : [mark.source], /^github\.output$/i.test(mark.text) ? 'GITHUB_OUTPUT' : `expression ${mark.text}`));
+      const file = /^github\s*\.\s*output$/i.test(mark.text) ? 'GITHUB_OUTPUT' : /^github\s*\.\s*env$/i.test(mark.text) ? 'GITHUB_ENV' : null;
+      result.push(text.slice(cursor, match.index), unknownText(mark.source === undefined ? [] : [mark.source], file ?? `expression ${mark.text}`));
       cursor = match.index + match[0].length;
     }
     return [...result, text.slice(cursor)];
@@ -245,8 +259,9 @@ export class OutputReader {
         const { found } = part.digits === true ? { found: null } : strongestUse([part], view, context, 0);
         result.push(textOfUse(found, isWhole ? part.name : null));
       } else if (chargeAnalysisWork(context, known.length)) {
+        const atUse = (piece) => (typeof piece === 'string' ? piece : { ...piece, start: part.start, end: part.end, same: piece.same ?? piece });
         // Without quotes a line break becomes a blank.
-        result.push(...(isSplit && part.quoted === 'unquoted' ? known.map((piece) => (typeof piece === 'string' ? piece.replaceAll('\n', ' ') : piece)) : known));
+        result.push(...(isSplit && part.quoted === 'unquoted' ? known.map((piece) => (typeof piece === 'string' ? piece.replaceAll('\n', ' ') : piece)) : known).map(atUse));
       }
     }
     return joined(result);
@@ -524,21 +539,35 @@ export class OutputReader {
    * @returns {{name: string, start: number, from: string[], unknown: boolean}[]}
    */
   outputs() {
-    // One reading for each way that the file can be read. Each has the outputs it found.
-    let readings = [{ found: new Map(), block: null, line: [], place: null, isLeft: false }];
+    return this.entries(OUTPUT_FILE).writes;
+  }
+
+  envWrites() {
+    return this.entries(ENV_FILE, true);
+  }
+
+  entries(file, includeClean = false) {
+    // One reading for each way that the file can be read. Each has the entries it found.
+    let readings = [{ found: new Map(), block: null, line: [], place: null, isLeft: false, writeCandidates: [] }];
     let forks = 0;
     let blocks = 0;
-    const store = ({ found }, key, value, { conditions, exits, start }) => {
+    const store = (reading, key, value, { conditions, exits, start }, extra = {}) => {
+      const { found } = reading;
       const name = key.toLowerCase();
-      const write = { name: key, start, conditions, exits, from: sourcesIn(value), unknown: value.some(holdsNothing) };
+      const oneLine = value.every((piece) => typeof piece === 'string' ? !piece.includes('\n') : piece.oneLine || holdsNothing(piece));
+      const valueStart = value.find((piece) => typeof piece !== 'string' && piece.start !== undefined)?.start;
+      const write = { name: key, start, conditions, exits, from: sourcesIn(value), unknown: value.some(holdsNothing), oneLine, valueStart, sure: conditions.length === 0 && exits === 0, ...extra };
       found.set(name, [...(found.get(name) ?? []).filter((earlier) => !covers(write, earlier)), write]);
+      if (file === ENV_FILE && write.from.length > 0 && write.oneLine !== true) reading.writeCandidates.push(write);
+      return write;
     };
     const isFresh = ({ block, line }) => block === null && line.length === 0;
-    const unite = (into, { found }) => {
+    const unite = (into, { found, writeCandidates = [] }) => {
       for (const [name, writes] of found) {
         const own = into.found.get(name);
         if (own !== writes) into.found.set(name, own === undefined ? writes : [...new Set([...own, ...writes])]);
       }
+      into.writeCandidates = [...new Set([...into.writeCandidates, ...writeCandidates])];
     };
     const fork = (reading, changes) => {
       forks += 1;
@@ -547,7 +576,7 @@ export class OutputReader {
         return false;
       }
       const { block } = reading;
-      readings.push({ ...reading, block: block === null ? null : { ...block, value: [...block.value] }, line: [...reading.line], ...changes, found: new Map(reading.found) });
+      readings.push({ ...reading, block: block === null ? null : { ...block, value: [...block.value] }, line: [...reading.line], ...changes, found: new Map(reading.found), writeCandidates: [...reading.writeCandidates] });
       return true;
     };
     // Readings that stand at the same place are one again.
@@ -573,7 +602,7 @@ export class OutputReader {
         if (isSameText(pieces, block.end)) {
           // Where the branch with the end did not run, the value goes on.
           if (place !== null && !isWithin(place.conditions, block.opened)) fork(reading, { line: [], place: null });
-          store(reading, block.key, block.value, block.place);
+          store(reading, block.key, block.value, block.place, { kind: 'block', delimiterFixed: fixedPieces(block.end) });
           reading.block = null;
         } else {
           // Plain text at the start of a later line could name a program.
@@ -585,21 +614,21 @@ export class OutputReader {
         const sign = /=|<</.exec(text);
         const value = sign === null ? [] : joined([text.slice(sign.index + sign[0].length), ...pieces.slice(1)]);
         const key = text.slice(0, sign?.index ?? 0);
-        if (key !== '' && sign[0] === '=') store(reading, key, value, place);
+        if (key !== '' && sign[0] === '=') store(reading, key, value, place, { kind: 'simple' });
         else if (key !== '' && value.length > 0) reading.block = { key, end: value, value: [], lines: 0, place, opened: place.conditions, since: blocks += 1 };
       }
       reading.line = [];
       reading.place = null;
       if (reading.block === null) reading.isLeft = false;
     };
-    for (const segment of this.files.get(OUTPUT_FILE) ?? []) {
+    for (const segment of this.files.get(file) ?? []) {
       if (readings.length > 1) tidy();
       // What a branch left open is not there when the branch did not run, or when it starts the file anew.
       for (const reading of [...readings]) {
         const open = reading.block?.opened ?? reading.place?.conditions ?? [];
         if (isFresh(reading) || (!segment.isNew && (reading.isLeft || isWithin(open, segment.conditions)))) continue;
         reading.isLeft = true;
-        const fresh = { block: null, line: [], place: null, isLeft: false };
+        const fresh = { block: null, line: [], place: null, isLeft: false, writeCandidates: [] };
         if (!fork(reading, fresh)) Object.assign(reading, fresh);
       }
       if (readings.length > 1) tidy();
@@ -621,12 +650,19 @@ export class OutputReader {
       }
     }
     for (const reading of [...readings]) if (reading.line.length > 0) endLine(reading);
-    const [{ found }, ...others] = readings;
-    for (const other of others) unite({ found }, other);
-    return [...found.values()].flatMap((writes) => {
+    const [first, ...others] = readings;
+    for (const other of others) unite(first, other);
+    const writes = [...first.found.values()].flatMap((writes) => {
+      const oneLine = writes.every(({ oneLine: isOne }) => isOne);
+      const unknown = writes.some(({ unknown: isUnknown }) => isUnknown);
       const last = writes.findLast(({ from }) => from.length > 0);
-      return last === undefined ? [] : [{ ...last, from: [...new Set([...last.from, ...writes.flatMap(({ from }) => from)])], unknown: writes.some(({ unknown }) => unknown) }];
+      if (last === undefined) {
+        const final = writes.at(-1);
+        return includeClean && final !== undefined ? [{ ...final, from: [], unknown, oneLine }] : [];
+      }
+      return [{ ...last, from: [...new Set([...last.from, ...writes.flatMap(({ from }) => from)])], unknown, oneLine }];
     });
+    return { writes, writeCandidates: [...new Set(readings.flatMap(({ writeCandidates }) => writeCandidates))] };
   }
 }
 
@@ -673,18 +709,110 @@ function lookup(groups, count, [, id, what, name], isWhole) {
   return undefined;
 }
 
+/** True when a part of a PowerShell write holds untrusted text. */
+function powerShellTainted(write, start, end) {
+  for (let index = start; index < end; index += 1) {
+    if (write.expressionAt.has(index) || write.useAt.has(index)) return true;
+  }
+  return false;
+}
+
+/** First place in one part of a PowerShell write where the value is not fixed. */
+function powerShellValueStart(write, start, end) {
+  for (let index = start; index < end; index += 1) {
+    if (write.expressionAt.has(index) || write.useAt.has(index)) return write.at(index);
+  }
+  return write.at(start);
+}
+
+/** Untrusted source keys in one part of a PowerShell write. */
+function powerShellSources(write, start, end) {
+  const found = new Set();
+  for (let index = start; index < end; index += 1) {
+    const use = write.useAt.get(index);
+    if (use !== undefined) found.add(write.uses[use]?.sourceEnv);
+    const expression = write.expressionAt.get(index);
+    if (expression !== undefined) found.add(`expression ${expression}`);
+  }
+  return [...found].filter((source) => source !== undefined);
+}
+
 /**
- * Follow untrusted text through the outputs of a workflow or composite action.
+ * Read the strings collected from PowerShell the way the runner reads the env
+ * file. Values whose exact text is not known were already left out there.
+ */
+function powerShellEnvEntries(writes) {
+  const entries = [];
+  let block = null;
+  const store = (name, start, from, extra = {}) => {
+    entries.push({ name, start, from, unknown: false, oneLine: from.length === 0, ...extra });
+  };
+  for (const write of writes) {
+    let cursor = 0;
+    for (const line of write.text.split('\n')) {
+      const start = cursor;
+      const end = start + line.length;
+      cursor = end + 1;
+      const at = write.at(start);
+      if (block !== null) {
+        if (line === block.delimiter && !powerShellTainted(write, start, end)) {
+          store(block.name, block.start, block.from, { kind: 'block', delimiterFixed: true, valueStart: block.valueStart, sure: block.sure });
+          block = null;
+        } else {
+          if (powerShellTainted(write, start, end)) block.valueStart ??= powerShellValueStart(write, start, end);
+          block.from.push(...powerShellSources(write, start, end));
+        }
+        continue;
+      }
+      const simple = /^([A-Za-z_]\w*)=(.*)$/.exec(line);
+      if (simple !== null) {
+        const keyEnd = start + simple[1].length;
+        if (powerShellTainted(write, start, keyEnd)) continue;
+        store(simple[1], at, powerShellSources(write, keyEnd + 1, end), { kind: 'simple', valueStart: powerShellValueStart(write, keyEnd + 1, end), sure: write.sure !== false });
+        continue;
+      }
+      const open = /^([A-Za-z_]\w*)<<(\S+)$/.exec(line);
+      if (open !== null && !powerShellTainted(write, start, end)) {
+        block = { name: open[1], delimiter: open[2], start: at, from: [], valueStart: undefined, sure: write.sure !== false };
+      }
+    }
+  }
+  return entries.map((entry) => ({ ...entry, from: [...new Set(entry.from)] }));
+}
+
+/** True when this write can use line breaks to add variables of its own. */
+function isEnvInjectionWrite(write, values) {
+  if (write.from.some((source) => source.startsWith('expression '))) return false;
+  if (!values.some((value) => value.multiline) || write.oneLine === true) return false;
+  return write.kind !== 'block' || write.delimiterFixed === true;
+}
+
+/** A fixed value written over a variable from an earlier step. */
+function cleanEnvValue(unknown, sure) {
+  return { value: '', untrusted: false, multiline: false, outsider: false, inputs: [], unknown, paths: [], writeSure: sure };
+}
+
+/**
+ * Follow untrusted text through the outputs and env writes of a workflow or composite action.
  *
  * @param {object} model From readWorkflow.
  * @param {{isClean: (value: object, scope: object) => boolean, shellOf: (step: object) => object, report: (code: string, message: string) => void}} options
- * @returns {Map<object, object>} The scope of each step that can read such an output.
+ * @returns {{scopes: Map<object, object>, envInjections: object[]}} Step scopes and multiline env writes.
  */
 export function followOutputs(model, { file, isClean, shellOf, report }) {
   const scopes = new Map();
-  if (!model.steps.some(({ run }) => run !== null && OUTPUT_RE.test(run.text))) return scopes;
+  const envInjections = [];
+  const empty = { scopes, envInjections };
+  if (!model.steps.some(({ run }) => run !== null && RUNNER_FILE_RE.test(run.text))) return empty;
   const needed = new Map();
   let left = MAX_FOLLOWED_CHARACTERS;
+  const followsEnv = model.steps.some(({ run }) => run !== null && ENV_RE.test(run.text));
+  const togetherLimit = followsEnv
+    ? 'the scripts that write step outputs or env values are too long together; the values of later steps were not followed'
+    : 'the scripts that write step outputs are too long together; the outputs of later steps were not followed';
+  const branchLimit = followsEnv
+    ? 'a script that writes step outputs or env values has too many functions or branches in each other; some of its values were not followed'
+    : 'a script that writes step outputs has too many functions or branches in each other; some of its outputs were not followed';
 
   /** What is known about one untrusted value, with the way it took so far. */
   const sourceOf = (value, text, place, message, kind) => ({
@@ -693,18 +821,70 @@ export function followOutputs(model, { file, isClean, shellOf, report }) {
     root: value.origin?.root ?? shorten(text),
     way: value.origin?.way,
     related: withPlace(value.origin?.related ?? [], place === null ? null : { file, ...place, message, kind }),
+    paths: value.paths ?? [],
   });
 
-  function outputsOf(step, scope) {
-    const found = new Map();
-    if (step.id === null || step.run === null || step.duplicateRun || step.duplicateEnv || !OUTPUT_RE.test(step.run.text) || shellScope(step).reader !== 'posix') return found;
+  function outputRecord(step, name, write, values) {
+    const place = sourcePositionAt(step.run.source, write.start);
+    const record = {
+      ...joinSources([...values, { outsider: false, unknown: write.unknown }]),
+      untrusted: true,
+      multiline: values.some((value) => value.multiline) && write.oneLine !== true,
+      label: `steps.${step.id}.outputs.${name}`,
+      root: values[0].root,
+      way: values[0].way ?? `line ${place.line} writes to GITHUB_OUTPUT`,
+      related: withPlace(values[0].related, { file, ...place, message: `step output "${name}" written to GITHUB_OUTPUT`, kind: 'actions/output-write' }),
+      paths: values.flatMap(({ paths }) => paths ?? []),
+    };
+    return { ...record, origin: record };
+  }
+
+  function envRecord(step, name, write, values) {
+    const place = sourcePositionAt(step.run.source, write.start);
+    const record = {
+      ...joinSources([...values, { outsider: false, unknown: write.unknown }]),
+      untrusted: true,
+      multiline: values.some((value) => value.multiline) && write.oneLine !== true,
+      label: `env.${name}`,
+      root: values[0].root,
+      way: values[0].way ?? `line ${place.line} writes to GITHUB_ENV`,
+      related: withPlace(values[0].related, { file, ...place, message: `environment variable "${name}" written to GITHUB_ENV`, kind: 'actions/env-write' }),
+      paths: values.flatMap(({ paths }) => paths ?? []),
+      envWrite: true,
+      envName: name,
+      writeLine: place.line,
+      writeColumn: place.column,
+    };
+    return { ...record, origin: record };
+  }
+
+  function writesOf(step, scope, trackClean = false) {
+    const none = { outputs: new Map(), env: new Map(), injections: [] };
+    if (step.run === null || step.duplicateRun || step.duplicateEnv) return none;
+    const { reader } = shellScope(step);
+    const wantsOutput = step.id !== null && OUTPUT_RE.test(step.run.text);
+    const wantsEnv = ENV_RE.test(step.run.text);
+    if ((!wantsOutput && !wantsEnv) || (reader !== 'posix' && reader !== 'powershell')) return none;
+
     const sources = new Map();
+    const initial = [];
+    const declared = new Set(step.env.map((entry) => entry.name.toLowerCase()));
+    const addSource = (name, source) => {
+      if (isRunnerResetVariable(name)) return;
+      if (!sources.has(name)) sources.set(name, source);
+      initial.push({ name, sourceEnv: name, oneLine: source.multiline !== true });
+    };
     for (const entry of step.env) {
       const value = scope.get(entry.name.toLowerCase());
       if (value?.untrusted !== true || isClean(value, scope)) continue;
       const expression = entry.expressions.find(({ text }) => describeExpression(text, scope).prints);
-      sources.set(entry.name, sourceOf(value, expression?.text ?? entry.name, { line: entry.line, column: entry.column }, 'step env assignment evidence', 'actions/env-assignment'));
+      addSource(entry.name, sourceOf(value, expression?.text ?? entry.name, { line: entry.line, column: entry.column }, 'step env assignment evidence', 'actions/env-assignment'));
     }
+    for (const [name, value] of scope.writtenEnv ?? []) {
+      if (declared.has(name) || value.untrusted !== true || isClean(value, scope)) continue;
+      for (const spelling of value.spellings ?? [name]) addSource(spelling, sourceOf(value, spelling, null, null, null));
+    }
+
     const { text } = step.run;
     const marks = new Map();
     let masked = '';
@@ -719,39 +899,67 @@ export function followOutputs(model, { file, isClean, shellOf, report }) {
         const place = value.origin === undefined ? sourcePositionAt(step.run.source, expression.start) : null;
         sources.set(source, sourceOf(value, expression.text, place, 'untrusted expression input evidence', 'actions/untrusted-input'));
       }
-      marks.set(mark, { source, text: expression.text.trim() });
+      marks.set(mark, { source, text: expression.text.trim(), oneLine: value.multiline !== true });
       masked += plain(expression.start) + mark.repeat(expression.end - expression.start);
       cursor = expression.end;
     }
     masked += plain(undefined);
-    if (sources.size === 0) return found;
+    if (sources.size === 0 && !(trackClean && wantsEnv)) return none;
     left -= text.length;
     if (left < 0) {
-      report('workflow-output-work-limit', 'the scripts that write step outputs are too long together; the outputs of later steps were not followed');
-      return found;
+      report('workflow-output-work-limit', togetherLimit);
+      return none;
     }
 
-    const reader = new OutputReader(marks);
-    const names = [...sources.keys()].filter((name) => !name.startsWith('expression ')).map((name) => ({ name, sourceEnv: name }));
-    const { diagnostics } = analyzeShellTaint(masked, names, { ...shellOf(step), outputs: reader });
-    for (const { code, message } of diagnostics) report(code, message);
-    const outputs = reader.outputs();
-    if (reader.isCut) report('workflow-output-work-limit', 'a script that writes step outputs has too many functions or branches in each other; some of its outputs were not followed');
-    for (const { name, start, from, unknown } of outputs) {
-      const values = from.map((source) => sources.get(source));
-      const place = sourcePositionAt(step.run.source, start);
-      const record = {
-        ...joinSources([...values, { outsider: false, unknown }]),
-        untrusted: true,
-        multiline: values.some((value) => value.multiline),
-        label: `steps.${step.id}.outputs.${name}`,
-        root: values[0].root,
-        way: values[0].way ?? `line ${place.line} writes to GITHUB_OUTPUT`,
-        related: withPlace(values[0].related, { file, ...place, message: `step output "${name}" written to GITHUB_OUTPUT`, kind: 'actions/output-write' }),
-      };
-      found.set(name.toLowerCase(), { ...record, origin: record });
+    let outputWrites = [];
+    let envWrites = [];
+    let envWriteCandidates = [];
+    if (reader === 'posix') {
+      const readerFile = new OutputReader(marks);
+      const { diagnostics } = analyzeShellTaint(masked, initial, { ...shellOf(step), outputs: readerFile });
+      for (const { code, message } of diagnostics) report(code, message);
+      if (readerFile.isCut) report('workflow-output-work-limit', branchLimit);
+      outputWrites = readerFile.outputs();
+      const result = readerFile.envWrites();
+      envWrites = result.writes;
+      envWriteCandidates = result.writeCandidates;
+    } else {
+      const collected = collectPowerShellEnvWrites(text, initial);
+      for (const { code, message } of collected.diagnostics) report(code, message);
+      envWrites = powerShellEnvEntries(collected.writes);
+      envWriteCandidates = envWrites;
     }
-    return found;
+
+    const outputs = new Map();
+    if (wantsOutput) {
+      for (const write of outputWrites) {
+        const values = write.from.map((source) => sources.get(source));
+        if (values.some((value) => value === undefined)) continue;
+        outputs.set(write.name.toLowerCase(), outputRecord(step, write.name, write, values));
+      }
+    }
+
+    const env = new Map();
+    const injections = [];
+    if (wantsEnv) {
+      for (const write of envWrites) {
+        if (write.from.length === 0) {
+          const key = write.name.toLowerCase();
+          if (!isRunnerResetVariable(key) && write.sure === true) env.set(key, cleanEnvValue(write.unknown, true));
+          continue;
+        }
+        const values = write.from.map((source) => sources.get(source));
+        if (values.some((value) => value === undefined)) continue;
+        const key = write.name.toLowerCase();
+        if (isRunnerResetVariable(key)) continue;
+        env.set(key, envRecord(step, write.name, write, values));
+      }
+      for (const write of envWriteCandidates) {
+        const values = write.from.map((source) => sources.get(source));
+        if (!values.some((value) => value === undefined) && isEnvInjectionWrite(write, values)) injections.push({ write, values });
+      }
+    }
+    return { outputs, env, injections };
   }
 
   const flows = inOrder(model.flows);
@@ -759,22 +967,37 @@ export function followOutputs(model, { file, isClean, shellOf, report }) {
   for (const flow of flows) {
     const steps = new Map();
     const needs = new Map(flow.needs.filter((name) => needed.has(name)).map((name) => [name, needed.get(name)]));
-    const withKnown = (parent) => {
+    const written = new Map();
+    const withKnownOutputs = (parent) => {
       if (steps.size === 0 && needs.size === 0) return parent;
       const { size } = steps;
       return withOutputs(parent, (path, isWhole) => (path[0] === 'steps' ? lookup(steps, size, path, isWhole) : lookup(needs, 1, path, isWhole)));
     };
+    const withKnownEnv = (parent) => {
+      if (written.size === 0) return parent;
+      const scope = withEnvValues(parent, written);
+      scope.writtenEnv = new Map([...written.keys()].map((name) => [name, scope.values.get(name)]));
+      return scope;
+    };
     for (const step of flow.steps) {
-      let { scope } = step;
-      const parent = withKnown(step.env.length === 0 ? scope : scope.parent);
-      if (parent.outputs !== undefined) {
-        scope = nestScope(parent, step.env);
+      const base = step.env.length === 0 ? step.scope : step.scope.parent;
+      const outputParent = withKnownOutputs(base);
+      const parent = withKnownEnv(outputParent);
+      let scope = step.env.length === 0 ? parent : nestScope(parent, step.env);
+      if (parent !== base) {
         scopes.set(step, scope);
+      } else scope = step.scope;
+      const found = writesOf(step, scope, written.size > 0);
+      if (found.outputs.size > 0 && !steps.has(step.id)) steps.set(step.id, { outputs: found.outputs, place: steps.size });
+      for (const [name, value] of found.env) {
+        if (value.untrusted === true || (value.writeSure === true && step.conditional !== true)) written.set(name, value);
       }
-      const found = outputsOf(step, scope);
-      if (found.size > 0 && !steps.has(step.id)) steps.set(step.id, { outputs: found, place: steps.size });
+      for (const injection of found.injections) {
+        const offset = injection.write.valueStart ?? injection.write.start;
+        envInjections.push({ ...injection, step, scope, offset, place: sourcePositionAt(step.run.source, offset) });
+      }
     }
-    const scope = withKnown(flow.scope);
+    const scope = withKnownOutputs(flow.scope);
     const outputs = new Map();
     for (const { name, value, line, column, expressions } of flow.outputs) {
       for (const { text } of value.includes('${{') ? expressions : []) {
@@ -792,5 +1015,5 @@ export function followOutputs(model, { file, isClean, shellOf, report }) {
     }
     if (outputs.size > 0) needed.set(flow.name.toLowerCase(), { outputs, place: 0 });
   }
-  return scopes;
+  return { scopes, envInjections };
 }

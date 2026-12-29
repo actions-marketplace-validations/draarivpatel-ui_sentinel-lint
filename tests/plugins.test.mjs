@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { loadPluginRules, PluginError } from '../src/plugins.mjs';
 import { makeTempDir, writeTree } from './helpers.mjs';
 
@@ -114,4 +115,31 @@ test('an explicitly allowed plugin may sit outside the config directory', async 
     rules.map((rule) => rule.id),
     ['plugin/out'],
   );
+});
+
+test('a plugin that cannot find the sentinel-lint package is told what to do', async (t) => {
+  const root = await makeTempDir(t);
+  await writeTree(root, {
+    'team.mjs': "import { defineRule } from 'sentinel-lint';\nexport default defineRule({});\n",
+    'team.cjs': "const { defineRule } = require('sentinel-lint');\nmodule.exports = defineRule({});\n",
+    'other.mjs': "import 'sentinel-lint-extra';\n",
+  });
+  for (const name of ['team.mjs', 'team.cjs']) {
+    await assert.rejects(() => loadPluginRules([name], root), (error) => {
+      assert.ok(error.message.includes(`could not import plugin ${name}`));
+      assert.match(error.message, /npm install --save-dev sentinel-lint/);
+      assert.match(error.message, /export the rule as a plain object/);
+      return true;
+    });
+  }
+  await assert.rejects(() => loadPluginRules(['other.mjs'], root), (error) => !error.message.includes('npm install'));
+});
+
+test('the plugin example of the docs loads where sentinel-lint is not installed', async (t) => {
+  const docs = (await readFile(new URL('../docs/plugins.md', import.meta.url), 'utf8')).replaceAll('\r\n', '\n');
+  const example = /```js\n(\/\/ tools\/sentinel\/team-rules\.mjs[\s\S]*?)```/.exec(docs)[1];
+  const root = await makeTempDir(t);
+  await writeTree(root, { 'tools/sentinel/team-rules.mjs': example });
+  const rules = await loadPluginRules(['tools/sentinel/team-rules.mjs'], root);
+  assert.deepEqual(rules.map((rule) => rule.id), ['team/internal-host']);
 });

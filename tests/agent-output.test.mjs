@@ -21,10 +21,10 @@ import { CLEAN_TREE, captureStream, makeFinding, makeResult, makeTempDir, makeTr
 
 const execFileAsync = promisify(execFile);
 
-async function runCli(argv, cwd) {
+async function runCli(argv, cwd, env = {}) {
   const stdout = captureStream();
   const stderr = captureStream();
-  const code = await run(argv, { stdout, stderr, cwd });
+  const code = await run(argv, { stdout, stderr, cwd, env });
   return { code, stdout: stdout.text(), stderr: stderr.text() };
 }
 
@@ -811,4 +811,23 @@ test('--changed ignores a pre-existing missing policy when only the README chang
   const result = await runCli(['scan', '.', '--changed', '--format', 'agent'], root);
   assert.equal(result.code, EXIT_CODES.ok, result.stdout);
   assert.match(result.stdout, /1 of them is about the whole repository/);
+});
+
+test('a scan started with npx names commands that start with npx', async (t) => {
+  const root = await makeRepo(t);
+  const npx = { npm_command: 'exec' };
+  const agent = await runCli(['scan', '.', '--format', 'agent'], root, npx);
+  assert.match(agent.stdout, /^npx sentinel-lint scan \. --format agent --fail-on warning$/m);
+  assert.match(agent.stdout, /^npx sentinel-lint scan \. --fix --format agent/m);
+  assert.match(agent.stdout, /details: `npx sentinel-lint explain actions\/script-injection`/);
+  assert.doesNotMatch(agent.stdout, /(?:^|`)sentinel-lint (?:scan|explain|pin)/m);
+  const list = Array.from({ length: 60 }, (_, index) => `eval(input${index});`).join('\n');
+  await writeFile(path.join(root, 'src/app.js'), list);
+  const long = await runCli(['scan', 'src'], root, npx);
+  assert.match(long.stdout, /^ {2}npx sentinel-lint explain repo\/dangerous-eval$/m);
+  // An installed command, also one started by a package.json script, keeps its own name.
+  for (const env of [{}, { npm_command: 'run-script' }]) {
+    const plain = await runCli(['scan', '.', '--format', 'agent'], root, env);
+    assert.match(plain.stdout, /^sentinel-lint scan \. --format agent --fail-on warning$/m);
+  }
 });

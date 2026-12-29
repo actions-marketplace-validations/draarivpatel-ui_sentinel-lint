@@ -1137,6 +1137,80 @@ test('container/mutable-base-image caps findings at 100 and reports finding-limi
   assert.ok(result.diagnostics.some((entry) => entry.code === 'finding-limit'));
 });
 
+const MUTABLE_COPY_RULE = 'container/mutable-copy-image';
+
+test('container/mutable-copy-image flags external images with missing or floating tags', async (t) => {
+  const result = await dockerScan(
+    t,
+    [
+      'FROM alpine:3.20 AS base',
+      'COPY --from=nginx /etc/nginx.conf /nginx.conf',
+      'COPY --from=nginx:latest /etc/nginx.conf /nginx.conf',
+      'COPY --from=debian:stable /etc/os-release /os-release',
+      'COPY --from=registry.example.com:5000/ns/app:edge /app /app',
+      'FROM node:22.1.0 AS build',
+      'FROM alpine:3.20',
+      'COPY --from=build:latest /out /out',
+    ].join('\n'),
+  );
+  const found = byRule(result, MUTABLE_COPY_RULE);
+  assert.deepEqual(found.map((entry) => entry.line), [2, 3, 4, 5, 8]);
+  assert.equal(found[0].severity, 'warning');
+  assert.equal(found[0].cwe, 'CWE-1357');
+  assert.equal(found[0].docsUrl, 'docs/rules.md#containermutable-copy-image');
+  assert.match(found[0].message, /COPY --from image "nginx" has no tag/);
+  assert.match(found[1].message, /COPY --from image "nginx:latest" uses the latest tag/);
+  assert.match(found[2].message, /COPY --from image "debian:stable" uses the floating "stable" tag/);
+});
+
+test('container/mutable-copy-image accepts local stages, version tags, digests and variables', async (t) => {
+  const digest = `sha256:${'a'.repeat(64)}`;
+  const result = await dockerScan(
+    t,
+    [
+      'FROM node:22.1.0 AS build',
+      'FROM alpine:3.20',
+      'COPY --from=build /out /out',
+      'COPY --from=0 /out /out',
+      'COPY --from=resources /public /public',
+      'COPY --from=nginx:1.27.4 /etc/nginx.conf /nginx.conf',
+      'COPY --from=debian:stable-20240101 /etc/os-release /os-release',
+      `COPY --from=alpine@${digest} /etc/os-release /os-release`,
+      `COPY --from=node:latest@${digest} /out /out`,
+      'COPY --from=$BUILD_IMAGE /out /out',
+      'COPY --from=${BUILD_IMAGE} /out /out',
+      '# COPY --from=ubuntu /etc/os-release /os-release',
+    ].join('\n'),
+  );
+  assert.equal(byRule(result, MUTABLE_COPY_RULE).length, 0);
+});
+
+test('container/mutable-copy-image joins continuations and ignores malformed flag near misses', async (t) => {
+  const continued = await dockerScan(
+    t,
+    ['FROM alpine:3.20', 'COPY --from=nginx:latest \\', '  /etc/nginx.conf /nginx.conf'].join('\n'),
+  );
+  const found = byRule(continued, MUTABLE_COPY_RULE);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].line, 2);
+
+  for (const copyLine of [
+    'COPY /out --from=nginx:latest',
+    'COPY --from nginx:latest /out',
+    'COPY --from=nginx:latest --from=alpine:3.20 /out /out',
+  ]) {
+    const result = await dockerScan(t, ['FROM alpine:3.20', copyLine].join('\n'));
+    assert.equal(byRule(result, MUTABLE_COPY_RULE).length, 0, copyLine);
+  }
+});
+
+test('container/mutable-copy-image caps findings at 100 and reports finding-limit', async (t) => {
+  const copies = Array.from({ length: 105 }, () => 'COPY --from=ubuntu /etc/os-release /os-release');
+  const result = await dockerScan(t, ['FROM alpine:3.20', ...copies].join('\n'));
+  assert.equal(byRule(result, MUTABLE_COPY_RULE).length, 100);
+  assert.ok(result.diagnostics.some((entry) => entry.code === 'finding-limit'));
+});
+
 test('container/compose-apparmor-unconfined flags apparmor:unconfined in security_opt', async (t) => {
   const result = await composeScan(t, composeService(['    security_opt:', '      - apparmor:unconfined']));
   const found = byRule(result, 'container/compose-apparmor-unconfined');
@@ -1355,6 +1429,117 @@ test('container/compose-user-root caps findings at 100 and reports finding-limit
   const result = await composeScan(t, ['services:', ...services].join('\n'));
   const found = byRule(result, 'container/compose-user-root');
   assert.equal(found.length, 100);
+  assert.ok(result.diagnostics.some((entry) => entry.code === 'finding-limit'));
+});
+
+const COMPOSE_MUTABLE_IMAGE_RULE = 'container/compose-mutable-image';
+
+test('container/compose-mutable-image flags untagged, latest and floating channel images', async (t) => {
+  const result = await composeScan(
+    t,
+    [
+      'services:',
+      '  untagged: {image: ubuntu}',
+      '  latest: {image: node:latest}',
+      '  stable: {image: debian:stable}',
+      '  edge: {image: alpine:edge}',
+      '  nightly: {image: node:nightly}',
+      '  canary: {image: rust:canary}',
+      '  upper: {image: ubuntu:LATEST}',
+      '  registry: {image: registry.example.com:5000/ns/app:latest}',
+    ].join('\n'),
+  );
+  const found = byRule(result, COMPOSE_MUTABLE_IMAGE_RULE);
+  assert.deepEqual(found.map((entry) => entry.line), [2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.equal(found[0].severity, 'warning');
+  assert.equal(found[0].cwe, 'CWE-1357');
+  assert.equal(found[0].docsUrl, 'docs/rules.md#containercompose-mutable-image');
+  assert.match(found[0].message, /image "ubuntu" has no tag/);
+  assert.match(found[1].message, /image "node:latest" uses the latest tag/);
+  assert.match(found[2].message, /image "debian:stable" uses the floating "stable" tag/);
+  assert.match(found[6].message, /image "ubuntu:LATEST" uses the latest tag/);
+});
+
+test('container/compose-mutable-image accepts version tags, digests, variables and local builds', async (t) => {
+  const digest = `sha256:${'a'.repeat(64)}`;
+  const result = await composeScan(
+    t,
+    [
+      'x-note: {image: node:latest}',
+      'services:',
+      '  version: {image: node:20.11.1-bookworm-slim}',
+      '  dated: {image: debian:stable-20240101}',
+      `  digest: {image: alpine@${digest}}`,
+      `  taggeddigest: {image: node:latest@${digest}}`,
+      '  variable: {image: ${IMAGE}}',
+      '  tagvariable: {image: node:${TAG}}',
+      '  built: {build: ., image: local/app:latest}',
+      '  onlybuilt: {build: ., image: local/app:latest, pull_policy: build}',
+      '  missing: {build: ., image: local/app:latest, pull_policy: missing}',
+      '  absent: {build: ., image: local/app:latest, pull_policy: if_not_present}',
+      '  never: {build: ., image: local/app:latest, pull_policy: never}',
+      '  labelled: {image: node:22.1.0, labels: {image: node:latest}}',
+      '  commented: {image: node:22.1.0} # image: node:latest',
+    ].join('\n'),
+  );
+  assert.equal(byRule(result, COMPOSE_MUTABLE_IMAGE_RULE).length, 0);
+
+  const nonCompose = await scanTree(t, { 'config.yml': 'services:\n  app:\n    image: node:latest\n' });
+  assert.equal(byRule(nonCompose, COMPOSE_MUTABLE_IMAGE_RULE).length, 0);
+});
+
+test('container/compose-mutable-image reports a built service whose pull policy asks for a pull', async (t) => {
+  const result = await composeScan(
+    t,
+    [
+      'x-pull: &pull {pull_policy: always}',
+      'services:',
+      '  always: {build: ., image: example/a:latest, pull_policy: always}',
+      '  daily: {build: ., image: example/b, pull_policy: daily}',
+      '  every: {build: ., image: example/c:edge, pull_policy: every_12h}',
+      '  refreshed: {build: ., image: example/f:latest, pull_policy: refresh}',
+      '  merged: {<<: *pull, build: ., image: example/d:latest}',
+      '  pinned: {build: ., image: example/e:1.2.3, pull_policy: always}',
+    ].join('\n'),
+  );
+  assert.deepEqual(byRule(result, COMPOSE_MUTABLE_IMAGE_RULE).map((entry) => entry.line), [3, 4, 5, 6, 7]);
+});
+
+test('container/compose-mutable-image reads defaults and merges once and honors overrides', async (t) => {
+  const shared = await composeScan(
+    t,
+    [
+      'x-base: &base',
+      '  image: node:${TAG:-latest}',
+      'services:',
+      '  app: {<<: *base}',
+      '  worker: {<<: *base}',
+    ].join('\n'),
+  );
+  const sharedFindings = byRule(shared, COMPOSE_MUTABLE_IMAGE_RULE);
+  assert.equal(sharedFindings.length, 1);
+  assert.equal(sharedFindings[0].line, 2);
+
+  const overridden = await composeScan(
+    t,
+    [
+      'x-base: &base {image: node:latest}',
+      'services:',
+      '  app:',
+      '    <<: *base',
+      '    image: node:22.1.0',
+      '  built:',
+      '    <<: *base',
+      '    build: .',
+    ].join('\n'),
+  );
+  assert.equal(byRule(overridden, COMPOSE_MUTABLE_IMAGE_RULE).length, 0);
+});
+
+test('container/compose-mutable-image caps findings at 100 and reports finding-limit', async (t) => {
+  const services = Array.from({ length: 105 }, (_, index) => `  s${index}: {image: ubuntu}`);
+  const result = await composeScan(t, ['services:', ...services].join('\n'));
+  assert.equal(byRule(result, COMPOSE_MUTABLE_IMAGE_RULE).length, 100);
   assert.ok(result.diagnostics.some((entry) => entry.code === 'finding-limit'));
 });
 

@@ -22,19 +22,19 @@ way.
 ## Add a new security rule in 4 steps (5 minutes)
 
 Most first rules take about five minutes to scaffold and fifteen minutes to
-finish. The exact files are named in each ready-to-claim specification.
+finish. Each issue names the files.
 
-1. **Pick a specification.** Open [GOOD_FIRST_ISSUES.md](GOOD_FIRST_ISSUES.md),
-   choose an unclaimed item, and keep its rule id, globs, severity and acceptance
-   criteria unchanged unless the issue discussion says otherwise. Say in the issue
-   that you want it and wait until it is assigned to you, so that two people do
-   not write the same rule.
+1. **Pick an issue.** [GOOD_FIRST_ISSUES.md](GOOD_FIRST_ISSUES.md) links to the
+   ones that nobody has yet. Keep the rule id, files and severity of the issue
+   unless its discussion says otherwise. Say in the issue that you want it and
+   wait until it is assigned to you, so that two people do not write the same
+   rule.
 2. **Add the rule.** Create or edit the `src/rules/*.mjs` file named in the
-   specification and export a `defineRule` descriptor. Follow the closest existing
+   issue and export a `defineRule` descriptor. Follow the closest existing
    rule in `src/rules/actions.mjs`, `src/rules/mcp.mjs` or `src/rules/repo.mjs`,
    then register the module in `src/rules/index.mjs`.
 3. **Prove the behavior.** Add tests to the `tests/rules-*.test.mjs` file named in
-   the specification with `scanTree` and `byRule` from `tests/helpers.mjs`. Cover
+   the issue with `scanTree` and `byRule` from `tests/helpers.mjs`. Cover
    one finding, one clean input and one near miss.
 4. **Document and verify.** Add the rule section to `docs/rules.md`, add its row to
    the README rule table, then run exactly:

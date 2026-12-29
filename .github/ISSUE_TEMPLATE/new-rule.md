@@ -51,4 +51,4 @@ identifier. Explain why it is not one level lower.
 ## Are you claiming this?
 
 Say yes and open a draft pull request, or leave it for somebody else. See
-GOOD_FIRST_ISSUES.md for ready to claim specifications.
+GOOD_FIRST_ISSUES.md for the issues that nobody has yet.

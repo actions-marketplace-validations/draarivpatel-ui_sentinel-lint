@@ -453,3 +453,12 @@ export default defineRule({
   assert.equal(result.code, EXIT_CODES.findings);
   assert.match(result.stdout, /plugin\/outside/);
 });
+
+test('a mistyped command in front of a path is named', async (t) => {
+  const root = await makeTempDir(t);
+  const result = await runCli(['scna', '.'], root);
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /^sentinel-lint: unexpected extra argument "\.": "scna" is not a command, so it was read as the path/);
+  const twoPaths = await runCli(['scan', 'src', 'tests'], root);
+  assert.match(twoPaths.stderr, /^sentinel-lint: unexpected extra argument "tests"\n/);
+});

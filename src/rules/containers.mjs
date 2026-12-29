@@ -592,6 +592,76 @@ const mutableBaseImage = defineRule({
   },
 });
 
+/**
+ * Docker Official Images (docker-library/official-images, December 2026) and a
+ * few retired ones that can still be pulled. Only these have a one-word name on
+ * Docker Hub, so any other word is taken as a named build context.
+ */
+const OFFICIAL_IMAGES = new Set(`
+  adminer aerospike almalinux alpine alt amazoncorretto amazonlinux api-firewall arangodb archlinux azul-zulu
+  backdrop bash bonita buildpack-deps busybox caddy cassandra centos chronograf cirros clearlinux clickhouse
+  clojure composer consul convertigo couchbase couchdb crate dart debian docker drupal eclipse-mosquitto
+  eclipse-temurin eggdrop elasticsearch elixir emqx erlang espocrm fedora flink fluentd friendica gazebo gcc
+  geonetwork ghost golang gradle groovy haproxy haskell haxe hello-world hitch httpd hylang ibm-semeru-runtimes
+  ibmjava influxdb irssi java jenkins jetty joomla jruby julia kapacitor kibana kong krakend lightstreamer
+  liquibase logstash mageia mariadb matomo maven mediawiki memcached mongo mongo-express monica mono mysql nats
+  nats-streaming neo4j neurodebian nextcloud nginx nim node notary odoo open-liberty openjdk opensuse
+  oraclelinux orientdb percona perl photon php php-zendserver phpmyadmin plone postfixadmin postgres pypy python
+  r-base rabbitmq rakudo-star redis redmine registry rethinkdb rocket.chat rockylinux ros ruby rust sapmachine
+  satosa silverpeas solr sonarqube spark spiped storm swift swipl teamspeak telegraf tomcat tomee traefik ubuntu
+  varnish vault websphere-liberty wordpress xwiki yourls znc zookeeper
+`.trim().split(/\s+/));
+
+/** `--from=resources` can only be a build context that the build command or Compose file names. */
+function isNamedBuildContext(reference) {
+  return /^[^/:@]+$/.test(reference) && !OFFICIAL_IMAGES.has(reference.toLowerCase());
+}
+
+const mutableCopyImage = defineRule({
+  id: 'container/mutable-copy-image',
+  title: 'Dockerfile COPY --from uses an external image with a floating tag',
+  category: 'container',
+  severity: 'warning',
+  cwe: 'CWE-1357',
+  owasp: [OWASP_INTEGRITY],
+  docsUrl: DOCS + 'containermutable-copy-image',
+  rationale:
+    'COPY --from can pull a separate image when the source is not a build stage. An external image without a tag, on latest, or on a floating channel tag can change when its publisher pushes a new build, changing the files copied into this image without a repository change.',
+  fix: 'Pin every external COPY --from image to a full version tag such as nginx:1.27.4 or, better, an immutable @sha256 digest, and update it through reviewed changes.',
+  match: isDockerfile,
+  check(ctx) {
+    const collected = collectDockerInstructionResult(ctx.text);
+    const priorStages = new Set();
+    const findings = [];
+    for (const instruction of collected.instructions) {
+      if (instruction.instruction === 'FROM') {
+        const { alias } = parseFromInstruction(instruction.text);
+        if (alias !== null) priorStages.add(alias);
+        continue;
+      }
+      if (instruction.instruction !== 'COPY') continue;
+      const copyFrom = copyFromValue(instruction.text, collected.escapeToken);
+      if (copyFrom.invalid || copyFrom.value === null) continue;
+      const reference = copyFrom.value.trim();
+      // Numeric sources name build stages, not external images.
+      if (/^[0-9]+$/.test(reference) || isNamedBuildContext(reference)) continue;
+      const reason = mutableBaseImageReason(reference, priorStages);
+      if (reason === null) continue;
+      if (findings.length >= MAX_MUTABLE_BASE_FINDINGS) {
+        reportFindingLimit(ctx, MAX_MUTABLE_BASE_FINDINGS);
+        return findings;
+      }
+      const shown = reference.length > MAX_IMAGE_REF_LENGTH ? `${reference.slice(0, MAX_IMAGE_REF_LENGTH)}...` : reference;
+      findings.push({
+        line: instruction.line,
+        column: instruction.column,
+        message: `COPY --from image "${shown}" ${reason}. Pin a full version tag or an @sha256 digest.`,
+      });
+    }
+    return findings;
+  },
+});
+
 const remoteAdd = defineRule({
   id: 'container/remote-add',
   title: 'Dockerfile ADD fetches a remote HTTP URL',
@@ -1133,6 +1203,50 @@ const composeUserRoot = defineRule({
   },
 });
 
+/** The `pull_policy` values that pull a service's image again although a copy is there. */
+const PULLS_AGAIN = /^(?:always|refresh|daily|weekly|every_(?:[0-9]+[wdhms])+)$/;
+
+const composeMutableImage = defineRule({
+  id: 'container/compose-mutable-image',
+  title: 'Compose service image has no tag or uses a floating tag',
+  category: 'container',
+  severity: 'warning',
+  cwe: 'CWE-1357',
+  owasp: [OWASP_INTEGRITY],
+  docsUrl: DOCS + 'containercompose-mutable-image',
+  rationale:
+    'A Compose service image without a tag, on latest, or on a floating channel tag can change when the publisher pushes a new build. A later pull or deployment can then run unreviewed code without any change to the repository.',
+  fix: 'Pin every pulled Compose image to a full version tag such as node:20.11.1-bookworm-slim or, better, an immutable @sha256 digest, and update it through reviewed changes.',
+  match: isComposeFile,
+  check(ctx) {
+    const yaml = readYamlFile(ctx);
+    const services = composeServices(yaml);
+    const resolveImage = createServiceKeyResolver('image');
+    const resolveBuild = createServiceKeyResolver('build');
+    const resolvePullPolicy = createServiceKeyResolver('pull_policy');
+    const found = new Map();
+    for (const service of services) {
+      // Next to `build` the image is mostly the name of the project's own build.
+      // It is judged only when the pull policy asks for the registry's copy.
+      if (resolveBuild(service).length > 0 && !resolvePullPolicy(service).some((entry) => PULLS_AGAIN.test(composeValue(entry.value)))) continue;
+      for (const entry of resolveImage(service)) {
+        if (found.has(entry)) continue;
+        const reference = composeValue(entry.value);
+        const reason = mutableBaseImageReason(reference, new Set());
+        if (reason === null) continue;
+        const shown = reference.length > MAX_IMAGE_REF_LENGTH ? `${reference.slice(0, MAX_IMAGE_REF_LENGTH)}...` : reference;
+        found.set(entry, `Compose service image "${shown}" ${reason}. Pin a full version tag or an @sha256 digest.`);
+      }
+    }
+    const entries = [...found].sort(([a], [b]) => a.key.start - b.key.start);
+    if (entries.length > MAX_MUTABLE_BASE_FINDINGS) {
+      reportFindingLimit(ctx, MAX_MUTABLE_BASE_FINDINGS);
+      entries.length = MAX_MUTABLE_BASE_FINDINGS;
+    }
+    return entries.map(([entry, message]) => ({ ...yaml.position(entry.key.start), message }));
+  },
+});
+
 export const containerRules = Object.freeze([
   missingNonRootUser,
   explicitRootUser,
@@ -1146,4 +1260,6 @@ export const containerRules = Object.freeze([
   composePidIpcHost,
   composeApparmorUnconfined,
   composeUserRoot,
+  composeMutableImage,
+  mutableCopyImage,
 ]);

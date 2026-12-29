@@ -145,7 +145,7 @@ test('a script in another language, or in a shell that an expression picks, keep
 test('a name such as PATH is known until an earlier step can change it', async (t) => {
   const job = (...before) => `on:\n  workflow_dispatch:\n    inputs:\n      flags: {type: string}\n  issue_comment:\npermissions: {}\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n${before.join('')}      - env:\n          FLAGS: \${{ inputs.flags }}\n        run: eval "./notify.sh $FLAGS $PATH $HOME"\n`;
   const run = (script) => `      - env:\n          BODY: \${{ github.event.comment.body }}\n        run: |\n          ${script.replace(/\n/g, '\n          ')}\n`;
-  const last = async (...before) => byRule(await scanTree(t, { '.github/workflows/a.yml': job(...before) }), DATAFLOW).at(-1);
+  const last = async (...before) => byRule(await scanTree(t, { '.github/workflows/a.yml': job(...before) }), DATAFLOW).find((finding) => finding.message.includes('FLAGS'));
   const unread = ['echo "PATH=$BODY" >> "$GITHUB_ENV"', 'echo "$BODY" >> $GITHUB_PATH', 'printf "HOME=%s" x >> "$GITHUB_ENV"', '{ echo "A=1"; ./x; } >> "$GITHUB_ENV"', 'python3 set.py "$GITHUB_ENV"', 'echo "A=${{ steps.a.outputs.b }}" >> "$GITHUB_ENV"', 'echo hi >> ${{ github.env }}', 'echo a >> "$GITHUB_ENV"; ./x >> "$GITHUB_ENV"', './x >> "$GITHUB_ENV"', '"./x" >> "$GITHUB_ENV"', './x --all \\\n  echo PATH >> "$GITHUB_ENV"', './x \\\n  "$HOME" >> $GITHUB_PATH'];
   for (const script of unread) {
     const found = await last(run(script), run('echo hi'));

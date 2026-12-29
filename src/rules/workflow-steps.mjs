@@ -169,6 +169,7 @@ function readStep(yaml, item, context) {
   const usesEntries = mapEntries(step, 'uses');
   const usesNode = lastScalar(usesEntries);
   const uses = scalarText(usesNode);
+  const conditions = mapEntries(step, 'if');
   const usesPosition = uses === null ? null : yaml.position(firstText(usesNode));
   return {
     id: lowerWord(lastScalar(mapEntries(step, 'id'))) ?? null,
@@ -191,6 +192,8 @@ function readStep(yaml, item, context) {
     inContainer: context.inContainer === true,
     duplicateRun: runs.length > 1,
     duplicateEnv: hasDuplicates(env),
+    // These conditions never skip a step that would run without one.
+    conditional: conditions.length > 0 && !/^\s*(?:\$\{\{\s*)?(?:always\(\)|success\(\)|!\s*cancelled\(\))\s*(?:\}\}\s*)?$/.test(scalarText(lastScalar(conditions)) ?? ''),
   };
 }
 

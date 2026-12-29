@@ -11,6 +11,7 @@ import { defineRule } from '../rule-api.mjs';
 import { analyzeShellTaint } from './expression-taint.mjs';
 import { analyzeCmdTaint, startsWithDelayedExpansion } from './cmd-taint.mjs';
 import { describeExpression, findExpressions, isFixedPath, joinSources, isUntrustedObject, isUntrustedPath } from './expressions.mjs';
+import { reportFindingLimit } from './helpers.mjs';
 import { judgeScript } from './input-sources.mjs';
 import { analyzePowerShellTaint } from './powershell-taint.mjs';
 import { collectShellUnits, scriptLines } from './run-script.mjs';
@@ -252,8 +253,12 @@ function envOnlyReadsConstrainedInputs(entry, constrained, scope) {
 /** True when no value behind this one can hold text that a shell reads as more than a word. */
 const isConstrained = (value, constrained, scope) => printsConstrainedInputs(value, constrained) || envOnlyReadsConstrainedInputs(value, constrained, scope);
 
-/** Where the text of an output comes from, for a message. */
-const originNote = ({ label, root, way }) => `The output "${label}" holds "\${{ ${root} }}", which ${way}.`;
+/** Where the text of an output or env write comes from, for a message. */
+const originNote = (origin) => {
+  const { label, root, way } = origin;
+  if (origin.envWrite === true) return `The environment variable "${label.replace(/^env\./, '')}" can hold "\${{ ${root} }}", which ${way}.`;
+  return `The output "${label}" holds "\${{ ${root} }}", which ${way}.`;
+};
 
 /** What goes wrong at one use in a PowerShell script. */
 function powerShellMessage({ kind, consumer, sourceEnv, copied, copyName }) {
@@ -315,8 +320,11 @@ function reportOutputs(ctx, model, step, scope, constrained, findings, seen) {
       if (direct.has(start) || described.origin === undefined || isConstrained(described, constrained, scope)) continue;
       const { origin } = described;
       const offset = scalarOffset(node, start);
+      const directMessage = origin.envWrite === true
+        ? `Untrusted environment variable "${origin.envName ?? origin.label}" is interpolated directly into a shell script. ${originNote(origin)} This substitution happens before the shell runs, so quoting cannot make it safe. Use the quoted shell variable instead.`
+        : `Untrusted output "${origin.label}" is interpolated directly into a shell script. ${originNote(origin)} Assign it to env: and use the quoted shell variable instead.`;
       addInjection(ctx, model, findings, seen, offset,
-        `Untrusted output "${origin.label}" is interpolated directly into a shell script. ${originNote(origin)} Assign it to env: and use the quoted shell variable instead.`,
+        directMessage,
         () => {
           const judged = judgeScript(ctx, described, { node, script: node.value, scope, reader: readerOf(step) });
           return { ...judged, related: [...origin.related, { file: ctx.path, ...model.yaml.position(offset), message: `unsafe use of "${origin.label}" evidence`, kind: 'actions/unsafe-use' }, ...(judged.related ?? [])] };
@@ -344,7 +352,7 @@ const expressionDataflow = defineRule({
     const findings = [];
     const analyzed = new Map();
     const constrainedInputs = constrainedWorkflowInputs(model, ctx.path);
-    const outputScopes = followOutputs(model, {
+    const { scopes: outputScopes } = followOutputs(model, {
       file: ctx.path,
       isClean: (value, scope) => isConstrained(value, constrainedInputs, scope),
       shellOf,
@@ -361,13 +369,24 @@ const expressionDataflow = defineRule({
 
       const tainted = [];
       const seenNames = new Set();
-      for (const entry of step.env) {
-        if (seenNames.has(entry.name)) continue;
-        const scoped = scope.get(entry.name.toLowerCase());
-        if (!scoped?.untrusted) continue;
-        if (envOnlyReadsConstrainedInputs(scoped, constrainedInputs, scope)) continue;
+      const declared = new Set(step.env.map((entry) => entry.name.toLowerCase()));
+      const addTainted = (entry, scoped) => {
+        if (seenNames.has(entry.name) || scoped?.untrusted !== true) return;
+        if (envOnlyReadsConstrainedInputs(scoped, constrainedInputs, scope)) return;
         seenNames.add(entry.name);
         tainted.push(entry);
+      };
+      for (const entry of step.env) addTainted(entry, scope.get(entry.name.toLowerCase()));
+      for (const [name, value] of scope.writtenEnv ?? []) {
+        if (declared.has(name)) continue;
+        for (const spelling of value.spellings ?? [value.envName ?? name]) {
+          addTainted({
+            name: spelling,
+            line: value.writeLine ?? step.startLine,
+            column: value.writeColumn ?? 1,
+            dynamic: true,
+          }, value);
+        }
       }
       if (tainted.length === 0) continue;
       const shellName = shellNameOf(step);
@@ -375,10 +394,12 @@ const expressionDataflow = defineRule({
       const noclobber = startsWithNoclobber(step);
       const key = `${step.run.node.start}|${shellName}|${noclobber}|${isDelayed(step)}|${tainted.map((entry) => `${entry.name}@${entry.line}:${entry.column}`).join('|')}`;
       // The output behind a value that is only untrusted because of it.
-      const originOf = (sourceEnv) => (step.scope.get(sourceEnv.toLowerCase())?.untrusted ? undefined : scope.get(sourceEnv.toLowerCase()).origin);
+      const originOf = (sourceEnv) => (step.scope.get(sourceEnv.toLowerCase())?.untrusted ? undefined : scope.get(sourceEnv.toLowerCase())?.origin);
       const judge = (sourceEnv) => {
         const known = originOf(sourceEnv) === undefined ? step.scope : scope;
-        return judgeScript(ctx, known.get(sourceEnv.toLowerCase()), { node: step.run.node, script: step.run.text, scope: known, reader: readerOf(step) });
+        const source = known.get(sourceEnv.toLowerCase());
+        if (source === undefined) return {};
+        return judgeScript(ctx, source, { node: step.run.node, script: step.run.text, scope: known, reader: readerOf(step) });
       };
       if (analyzed.has(key)) {
         // The values can still come from somewhere else in this job.
@@ -439,6 +460,13 @@ const expressionDataflow = defineRule({
         } else if (first.kind === 'array-splitting') {
           message = `Bash can split text from step env variable "${sourceEnv}" into extra arguments and expand filename patterns when building "${copiedName}". Quoting the array here is too late. Quote the value in the assignment for one argument.`;
           if (first.canUseMapfile) message += ` For one argument per line in Bash 4 or later, use mapfile -t ${copiedName} <<< "$${sourceEnv}".`;
+        } else if (first.kind === 'here-string') {
+          const where = first.consumer === null ? 'the command' : first.consumer;
+          message = `Text from step env variable "${sourceEnv}" is supplied to ${where} in a here-string. Check that the command and anything that reads its output treat the text as data.`;
+        } else if (first.hereString) {
+          message = /(?:^|\/)xargs$/.test(first.consumer)
+            ? `xargs builds command arguments from the here-string containing step env variable "${sourceEnv}". Check which arguments the command accepts and keep untrusted text out of code.`
+            : `${first.consumer} can run the here-string as code. Keep text from step env variable "${sourceEnv}" out of the script and pass it as an argument or in the environment.`;
         } else if (first.scriptFile !== undefined) {
           message = `Text from step env variable "${sourceEnv}" is written to ${first.scriptFile === null ? 'a script file' : `"${first.scriptFile}"`}, which the shell runs as code. Keep the script fixed and pass the value as an argument or in its environment.`;
         } else if (first.copied) {
@@ -460,22 +488,33 @@ const expressionDataflow = defineRule({
         } else if (first.kind === 'dangerous-consumer' || first.kind === 'shell-fed-heredoc') {
           message = `Tainted step env variable "${sourceEnv}" is passed to eval, source or a shell -c command. Quoting does not make that safe because the consumer interprets the value as code.`;
         } else {
-          message = `Tainted step env variable "${sourceEnv}" assigned from ${origin === undefined ? 'an untrusted GitHub event expression' : 'an untrusted output'} is expanded without double quotes in this shell script. Word splitting and globbing can alter command arguments or paths, so use "$${sourceEnv}" as data or pass it to a non-shell API.`;
+          const assignedFrom = origin === undefined ? 'an untrusted GitHub event expression' : origin.envWrite === true ? 'an untrusted GITHUB_ENV write' : 'an untrusted output';
+          message = `Tainted step env variable "${sourceEnv}" assigned from ${assignedFrom} is expanded without double quotes in this shell script. Word splitting and globbing can alter command arguments or paths, so use "$${sourceEnv}" as data or pass it to a non-shell API.`;
         }
 
         if (origin !== undefined) message += ` ${originNote(origin)}`;
 
         const judged = judge(sourceEnv);
-        const related = [
-          ...(origin?.related ?? []),
-          {
+        const related = [...(origin?.related ?? [])];
+        if (env.dynamic === true) {
+          if (!related.some((entry) => entry.kind === 'actions/env-write')) {
+            related.push({
+              file: ctx.path,
+              line: env.line,
+              column: env.column,
+              message: `environment variable "${sourceEnv}" written to GITHUB_ENV`,
+              kind: 'actions/env-write',
+            });
+          }
+        } else {
+          related.push({
             file: ctx.path,
             line: env.line,
             column: env.column,
             message: 'step env assignment evidence',
             kind: 'actions/env-assignment',
-          },
-        ];
+          });
+        }
         const copyEvent = events.find((event) => event.copied && event.copyStart !== null);
         if (copyEvent !== undefined) {
           const copyPosition = sourcePositionAt(source, copyEvent.copyStart);
@@ -513,7 +552,9 @@ const expressionDataflow = defineRule({
           related: [...related, ...(judged.related ?? [])],
         };
         findings.push(finding);
-        reported.push({ finding, sourceEnv, related });
+        // Another use of this anchored script cannot tell us what an unknown program does.
+        if (first.kind === 'here-string' && first.consumer !== null) finding.lesser = true;
+        else reported.push({ finding, sourceEnv, related });
       }
     }
 
@@ -1339,6 +1380,21 @@ const envFileInjection = defineRule({
           () => judgeScript(ctx, joinSources(written), { node, script: node.value, scope, reader: readerOf(step) }));
       }
     }
+
+    const { envInjections } = followOutputs(model, {
+      file: ctx.path,
+      isClean: (value, scope) => isConstrained(value, constrained, scope),
+      shellOf,
+      // expression-dataflow reports the same reader diagnostics when it runs.
+      report: () => {},
+    });
+    for (const { write, values, step, scope, offset } of envInjections) {
+      const message = write.kind === 'block'
+        ? 'Attacker controlled text that can contain line breaks is written to GITHUB_ENV through a variable in a block whose delimiter is fixed text. A matching line can end the block and add any other environment variable for later steps. Use a random delimiter or remove the line breaks before writing.'
+        : 'Attacker controlled text that can contain line breaks is written to GITHUB_ENV through a variable as KEY=VALUE. Each new line can add any other environment variable for later steps. Use a random delimiter or remove the line breaks before writing.';
+      addInjection(ctx, model, findings, seen, scalarOffset(step.run.node, offset), message,
+        () => judgeScript(ctx, joinSources(values), { node: step.run.node, script: step.run.text, scope, reader: readerOf(step) }));
+    }
     return findings;
   },
 });
@@ -1410,6 +1466,41 @@ const unpinnedContainerImage = defineRule({
           }
         }
       }
+    }
+    return findings;
+  },
+});
+
+const MAX_DOCKER_ACTION_FINDINGS = 100;
+
+const unpinnedDockerAction = defineRule({
+  id: 'actions/unpinned-docker-action',
+  title: 'Docker action image is not pinned to a SHA-256 digest',
+  category: 'actions',
+  severity: 'warning',
+  cwe: 'CWE-829',
+  owasp: ['A08:2021-Software and Data Integrity Failures'],
+  docsUrl: `${DOCS}actionsunpinned-docker-action`,
+  rationale: 'GitHub runs a uses: docker:// reference as an action. Image tags can move to different code without a workflow change, so a SHA-256 digest is needed to freeze the reviewed image.',
+  fix: 'Pin the Docker action image to repository@sha256: followed by its full 64 hexadecimal character digest.',
+  appliesTo: WORKFLOW_GLOBS,
+  check(ctx) {
+    const model = readWorkflow(ctx.text);
+    reportWorkflowDiagnostics(ctx, model);
+    const findings = [];
+    for (const { spec, line, column } of model.uses) {
+      if (spec === null || !spec.startsWith('docker://')) continue;
+      const reference = spec.slice('docker://'.length).trim();
+      if (/^[^@\s]+@sha256:[a-fA-F0-9]{64}$/.test(reference)) continue;
+      if (findings.length >= MAX_DOCKER_ACTION_FINDINGS) {
+        reportFindingLimit(ctx, MAX_DOCKER_ACTION_FINDINGS);
+        return findings;
+      }
+      findings.push({
+        line,
+        column,
+        message: 'Docker action image is not pinned to a full SHA-256 digest. Use docker://image@sha256: followed by 64 hexadecimal characters.',
+      });
     }
     return findings;
   },
@@ -1542,4 +1633,5 @@ export const actionRules = Object.freeze([
   missingPermissions,
   envFileInjection,
   selfHostedRunnerOnPr,
+  unpinnedDockerAction,
 ]);

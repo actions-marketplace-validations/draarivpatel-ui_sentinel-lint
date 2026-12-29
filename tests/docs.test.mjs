@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { BUILTIN_RULES, RULE_COUNT } from '../src/rules/index.mjs';
+import { scanTree } from './helpers.mjs';
 
 function read(relative) {
   return readFile(new URL(`../${relative}`, import.meta.url), 'utf8');
@@ -67,14 +68,33 @@ test('continuous integration runs the test suite without external services', asy
   assert.equal(workflow.includes('secrets.'), false);
 });
 
-test('GOOD_FIRST_ISSUES.md contains twenty self contained specifications', async () => {
+test('GOOD_FIRST_ISSUES.md links to the open issues instead of naming rules', async () => {
   const text = await read('GOOD_FIRST_ISSUES.md');
-  const numbers = [...text.matchAll(/^### (\d+)\. /gm)].map((match) => Number(match[1]));
-  assert.deepEqual(numbers, Array.from({ length: 20 }, (_, index) => index + 1));
-  const sections = text.split(/^### \d+\. /m).slice(1);
-  assert.equal(sections.length, 20);
-  for (const [index, section] of sections.entries()) {
-    assert.match(section, /Acceptance criteria/, `issue ${index + 1} has no acceptance criteria`);
-    assert.match(section, /Files/, `issue ${index + 1} does not name the files to touch`);
+  assert.match(text, /\/issues\?q=[^)]*good%20first%20issue/);
+  assert.doesNotMatch(text, /Rule id/);
+});
+
+test('each example with a file name in docs/rules.md is reported, and its safe version is not', async (t) => {
+  const EXAMPLE_RE = /^File `([^`]+)`([^\n]*):\n\n```\w*\n([\s\S]*?)```/gm;
+  const sections = (await read('docs/rules.md')).replaceAll('\r\n', '\n').split(/^## /m).slice(1);
+  let checked = 0;
+  for (const section of sections) {
+    const id = section.slice(0, section.indexOf('\n')).trim();
+    const examples = [...section.matchAll(EXAMPLE_RE)];
+    if (examples.length === 0) continue;
+    const parts = examples.length === 2
+      ? examples.map((example) => example[3])
+      : examples[0][3].split(/^(?:#|\/\/) (?:finding|safe)\n/m).slice(1);
+    assert.equal(parts.length, 2, `${id} has a finding and a safe version`);
+    const reported = [];
+    for (const part of parts) {
+      // An invisible character stands in the docs as its code point.
+      const text = part.replace(/<U\+([0-9A-F]{4})>/g, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)));
+      const { findings } = await scanTree(t, { [examples[0][1]]: text });
+      reported.push(findings.some((finding) => finding.ruleId === id));
+    }
+    assert.deepEqual(reported, [true, false], id);
+    checked += 1;
   }
+  assert.ok(checked >= 26, `${checked} examples checked`);
 });

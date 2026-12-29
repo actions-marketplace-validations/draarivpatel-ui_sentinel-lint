@@ -4,6 +4,42 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+### Added
+
+- Added `terraform/memorydb-tls-disabled` (CWE-319), which reports an `aws_memorydb_cluster` with `tls_enabled = false`. Contributed by [@sam2900](https://github.com/sam2900) in [#304](https://github.com/draarivpatel-ui/sentinel-lint/pull/304).
+- Added `terraform/elasticache-at-rest-encryption-disabled` (CWE-311), which reports an `aws_elasticache_replication_group` with `at_rest_encryption_enabled = false`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#291](https://github.com/draarivpatel-ui/sentinel-lint/pull/291).
+- Added `repo/python-insecure-yaml-load` (CWE-502), which reports `yaml.load()` and `yaml.load_all()` without a loader or with `Loader`, `CLoader`, `UnsafeLoader` or `CUnsafeLoader`, also under another name, and `yaml.unsafe_load()` and `yaml.unsafe_load_all()`. Thanks to @avantikaab1507.
+
+### Changed
+
+- `terraform/public-bucket-acl` now reports the `authenticated-read` ACL, which every AWS account can read, and no longer reports `website`, which is not a canned S3 ACL.
+
+### Fixed
+
+- `mcp/unpinned-npx-package` knows which npm options take a value. Before, the value of an option such as `--token` was taken for the package and repeated in the finding, and the package behind it was not looked at.
+- `actions/expression-dataflow` reads the options of `jq`, `jaq`, `gojq` and `yq` before deciding where the filter comes from. Forms such as `jq -nf /dev/stdin`, `jq -f --arg a b /dev/stdin`, `yq --from-file=/dev/stdin` and a variable file name are now understood, and `yq -f extract` and `yq -f process` are read as front matter.
+- `repo/python-insecure-yaml-load` reads type parameter lists, assignment expressions, `pytest.importorskip("yaml")`, class loader attributes used through `self`, conditionals and assignments to loader attributes of `yaml`. A function called `yaml` only hides later uses of that name.
+
+## [0.20.0] - 2026-12-29
+
+### Added
+
+- `actions/expression-dataflow` follows untrusted text that a step writes to `$GITHUB_ENV` into the later steps of the same job or composite action, in POSIX shells and PowerShell. A use is reported only when it is unsafe, such as `eval "$NAME"`, an unquoted `$NAME` or `${{ env.NAME }}` in `run:`. A later fixed write clears the value when it stands plainly in the script, not in a branch, a loop or a step whose `if:` can skip it. PowerShell redirection and simple `Out-File`, `Add-Content` and `Set-Content` forms are covered. `actions/env-file-injection` now also reports a write in which such text can contain line breaks, once, at the value.
+- Added `container/compose-mutable-image` (CWE-1357), which reports a Compose service whose image has no tag, or `latest`, `stable`, `edge`, `nightly` or `canary`. A service with `build:` is reported only when its `pull_policy` is `always`, `refresh`, `daily`, `weekly` or `every_<duration>`.
+- Added `container/mutable-copy-image` (CWE-1357), which reports a Dockerfile `COPY --from` that takes files out of an external image with such a tag or none. A one-word name that is not a Docker Official Image is taken as a named build context.
+- Added `actions/unpinned-docker-action` (CWE-829), which reports `uses: docker://...` without a full SHA-256 digest.
+- Added `repo/python-jinja-autoescape-false` (CWE-79), which reports a Jinja2 `Environment` that is created with `autoescape=False`.
+
+### Fixed
+
+- The log of the GitHub Action says that the findings, or the worst 20 of them, are listed in the summary of the run. Before, a red step showed only their number.
+- A mistyped command such as `sentinel-lint scna .` is named in the error. Before, the error only spoke of the path behind it.
+- The plugin example in the documentation works with `npx` and in the GitHub Action, where the package is not installed next to the plugin. A plugin that imports `sentinel-lint` and does not find it now gets an error that says what to do.
+- The commands that a report names start with `npx sentinel-lint` when the scan was started with npx. Before, they began with `sentinel-lint`, which is not found when it is not installed. The README says how to install it.
+- `actions/expression-dataflow` now describes `<<<` as input. It accepts more data readers, including `jaq`, `gojq` and registry logins with `--password-stdin`, and warns for an unknown program, a named script or fixed inline code on its own. It still reports text that a shell, an interpreter or a console it knows reads from a here-string as an error. The new messages change baseline fingerprints for affected findings. Review those entries when updating a baseline.
+- `repo/hardcoded-token` no longer reports code that only checks how a private key starts and ends, as Home Assistant does with `startswith` and `endswith`. A header that stands anywhere else in a file with an end line is still reported.
+- `repo/python-subprocess-shell-true` and `repo/python-verify-false` no longer read a function definition as a call when a backslash at the end of a line splits `def` from the name, and they read a call that is split that way.
+
 ## [0.19.0] - 2026-12-29
 
 ### Added

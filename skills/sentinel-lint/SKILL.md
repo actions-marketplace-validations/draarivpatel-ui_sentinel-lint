@@ -5,6 +5,8 @@ description: Check repository changes for security policy violations with sentin
 
 # sentinel-lint loop
 
+When `sentinel-lint` is not installed, write `npx sentinel-lint` instead.
+
 1. `sentinel-lint scan . --format agent --changed` after editing files. The
    first line is the verdict; anything but PASS means work is left.
 2. Run the commands under "fix with a command", if there are any, and read the
