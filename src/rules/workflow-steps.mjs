@@ -171,6 +171,7 @@ function readStep(yaml, item, context) {
   const uses = scalarText(usesNode);
   const usesPosition = uses === null ? null : yaml.position(firstText(usesNode));
   return {
+    id: lowerWord(lastScalar(mapEntries(step, 'id'))) ?? null,
     jobName: context.jobName ?? null,
     startLine: yaml.position(item.start).line,
     endLine: yaml.position(step.end).line,
@@ -202,6 +203,14 @@ function readGithubScripts(step, uses) {
     .flatMap((inputs) => mapEntries(inputs.value, 'script'))
     .map((entry) => scalarNode(entry.value))
     .filter((node) => node !== null);
+}
+
+/** Names of the jobs that a job waits for. */
+function readNeeds(job) {
+  return mapEntries(job, 'needs').flatMap((entry) => {
+    const value = resolveNode(entry.value);
+    return (value?.items ?? [value]).map((item) => lowerWord(scalarNode(item))).filter((name) => name !== undefined && name !== '');
+  });
 }
 
 function permissionEntry(yaml, entry, scope, jobName) {
@@ -407,10 +416,12 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
     chargeNamedValues(body, 'env');
     chargeNamedValues(body, 'with');
     chargeNamedValues(body, 'secrets');
+    chargeNamedValues(body, 'outputs');
     chargeScalars(body, 'uses');
     chargeScalars(body, 'permissions');
     chargeDefaults(body);
     chargeMaps(body, 'strategy');
+    chargeMaps(body, 'needs');
     chargeMaps(body, 'steps');
     const runners = mapEntries(body, 'runs-on');
     // One value keeps its labels. Several are joined for every job.
@@ -545,6 +556,8 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
 
   const steps = [];
   const jobs = [];
+  // Every list of steps that runs in one place, with the job around it.
+  const flows = [];
   const calls = [];
   const inputDefaults = [];
   const names = [];
@@ -557,7 +570,13 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
   };
   let topLevelPermissions = false;
 
-  function addSteps(entries, context) {
+  function addSteps(entries, context, job = { name: '', needs: [], outputs: [] }) {
+    const first = steps.length;
+    readSteps(entries, context);
+    if (steps.length > first || job.outputs.length > 0) flows.push({ ...job, scope: context.scope, steps: steps.slice(first) });
+  }
+
+  function readSteps(entries, context) {
     for (const entry of entries) {
       const list = resolveNode(entry.value);
       if (list === null || list.kind !== 'seq') continue;
@@ -630,7 +649,7 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
           runsOn: readRunsOn(job.value),
           inContainer: mapEntries(job.value, 'container').length > 0,
           scope: envScope,
-        });
+        }, { name: jobName, needs: readNeeds(job.value), outputs: mapEntries(job.value, 'outputs').flatMap((entry) => readNamedValues(yaml, entry.value)) });
       }
     }
     for (const name of mapEntries(root, 'name')) names.push(scalarText(scalarNode(name.value)) ?? '');
@@ -669,7 +688,7 @@ function buildModel(text, allowance = MAX_REPEATED_CHARACTERS) {
   for (const step of steps) {
     if (step.uses !== null) calls.push({ uses: step.uses, with: step.with, secrets: [], scope: step.scope, line: step.usesLine, column: step.usesColumn });
   }
-  return { yaml, steps, jobs, calls, inputDefaults, names, permissions, topLevelPermissions, triggers, control, runs, uses, scope: fileScope, diagnostics, limited, repeated: Math.min(allowance, allowance - repeatBudget) };
+  return { yaml, steps, jobs, flows, calls, inputDefaults, names, permissions, topLevelPermissions, triggers, control, runs, uses, scope: fileScope, diagnostics, limited, repeated: Math.min(allowance, allowance - repeatBudget) };
 }
 
 const models = new Map();
@@ -755,8 +774,8 @@ export function collectPermissionEntries(input) {
 export function describeScript(node, scope) {
   node.expressions ??= findExpressions(node.value).map((found) => ({
     ...found,
-    // An expression that reads env or matrix can mean something else in another step.
-    readsScope: /env|matrix/i.test(found.text),
+    // An expression that reads one of these can mean something else in another step.
+    readsScope: /env|matrix|steps|needs/i.test(found.text),
     described: null,
   }));
   return node.expressions.map((found) => {

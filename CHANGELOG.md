@@ -4,18 +4,28 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-29
+
 ### Added
 
 - Added `terraform/dynamodb-pitr-disabled` (CWE-770), which reports an `aws_dynamodb_table` with `point_in_time_recovery { enabled = false }`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#271](https://github.com/draarivpatel-ui/sentinel-lint/pull/271).
 - Added `terraform/s3-bucket-versioning-disabled` (CWE-770), which reports an `aws_s3_bucket` with `versioning { enabled = false }` or an `aws_s3_bucket_versioning` with `status = "Disabled"`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#270](https://github.com/draarivpatel-ui/sentinel-lint/pull/270).
-- Added `repo/python-jwt-decode-verify-false` (CWE-347), which reports PyJWT `jwt.decode` calls with `verify=False` or `options={"verify_signature": False}`.
+- Added `repo/python-jwt-decode-verify-false` (CWE-347), which reports PyJWT `jwt.decode` calls with `verify=False` or `options={"verify_signature": False}`. Contributed by [@wwerrss](https://github.com/wwerrss) in [#260](https://github.com/draarivpatel-ui/sentinel-lint/pull/260).
 - Added `terraform/cloudtrail-log-validation-disabled`, which reports a CloudTrail trail that turns log file validation off. Contributed by [@Devesh-Yadav10](https://github.com/Devesh-Yadav10) in [#266](https://github.com/draarivpatel-ui/sentinel-lint/pull/266).
 - Added a checkout-only `examples/agent-sdk` program that shows how an agent SDK can drive the read only MCP server. Its offline run uses a fake model on a temporary repository, needs no key, prints the scanner's own fix preview and writes nothing.
 - Added `terraform/dms-publicly-accessible` (CWE-284), which reports a DMS replication instance that sets `publicly_accessible = true`. Contributed by [@sam2900](https://github.com/sam2900) in [#268](https://github.com/draarivpatel-ui/sentinel-lint/pull/268).
 - Added `repo/python-os-system` (CWE-78), which reports `os.system` calls whose command is not only fixed text. Contributed by [@Devesh-Yadav10](https://github.com/Devesh-Yadav10) in [#264](https://github.com/draarivpatel-ui/sentinel-lint/pull/264), with testing by [@thecodeworm](https://github.com/thecodeworm).
+- Added `terraform/imds-v1-allowed`, which reports `http_tokens = "optional"` in `metadata_options` on EC2 instances, launch templates, launch configurations and spot requests, allowing IMDSv1. Contributed by [@s0um1kx](https://github.com/s0um1kx) in [#156](https://github.com/draarivpatel-ui/sentinel-lint/pull/156).
+- `actions/expression-dataflow` follows an untrusted value that a step writes to `$GITHUB_OUTPUT`. When a later step or job puts that output into a script, the finding stands there and names the first value and the line that wrote it. Values of several lines between a delimiter count as well. Checksums, counts, numbers and a value that a later write replaces are clean. Workflows that were clean before can get new findings. Contributed by [@s0um1kx](https://github.com/s0um1kx) in [#109](https://github.com/draarivpatel-ui/sentinel-lint/pull/109).
 
 ### Fixed
 
+- `repo/python-os-system` and the rules for `mktemp`, weak hashes, `marshal`, `shelve`, unverified SSL contexts and `jwt.decode` no longer read a function definition as a call when a backslash at the end of a line splits `def` from the name.
+- `--include`, `--exclude` and the patterns in the config take wildcards and character classes inside braces, as in `{*.py,*.js}` or `{examples/**,fixtures/**}`. Before, such a pattern was refused. Contributed by [@ds0008](https://github.com/ds0008) in [#276](https://github.com/draarivpatel-ui/sentinel-lint/pull/276).
+- `repo/python-os-system` and the other rules for Python calls read a call that is split with a backslash at the end of a line. Before, such a call was missed.
+- `repo/python-os-system` no longer takes an unclosed call with a very long text for a closed one.
+- `mcp/unpinned-npx-package` names the real package when the spec is an npm alias. For `alias@npm:other@^1.2.3` it now says to pin `other`, not `alias`.
+- `mcp/unpinned-npx-package` accepts a full commit hash after `#` for hosted git shorthand such as `github:owner/repo` and `owner/repo`, and gives that form in its advice instead of an invalid `@<version>`. Branches, tags and `semver:` ranges after `#` remain warnings.
 - `mcp/unpinned-npx-package` says that a variable picks the package only when the variable stands in the package name. When the variable stands in the version, as in `some-server@${V:-a/b}` or `@scope/server@${V:-a@b}`, the message is the ordinary no-exact-version one again, like `some-server@${VERSION}` already got, instead of blaming the package name.
 - `mcp/unpinned-npx-package` no longer treats a spec whose variable is left unclosed, as in `some-server@${V:-${D}`, as a pinned version. A shell or the MCP client leaves such a variable unresolved, so the rule reports it; nested defaults, closed or not, are still read once however deep, and 200,000 nested characters take milliseconds.
 - `repo/committed-dotenv` reports a value with the shape of a US social security number, as in `ID=123-45-6789`, whatever the name of the setting says; before 0.18.0 such a line was a warning. Names that say TOTP or end in `_SEC` keep their warning, and durations such as `TIMEOUT_SEC=30` and `INTERVAL_SEC=5` stay quiet.
@@ -493,7 +503,8 @@ A security release. Update if you use sentinel-lint to block pull requests.
 - Repositories using external fetch or browser MCP servers beside privileged filesystem, shell or git servers may see new findings. Prefer read-only or sandboxed server configuration.
 - Safer double-quoted env references remain accepted, but unsafe unquoted, command-position, eval, source and shell `-c` uses can now fail scans at error severity.
 
-[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/draarivpatel-ui/sentinel-lint/compare/v0.15.0...v0.16.0

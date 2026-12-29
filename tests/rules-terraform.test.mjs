@@ -1499,3 +1499,182 @@ test('caps CloudTrail log validation findings', async (t) => {
   });
   assert.equal(byRule(result, CLOUDTRAIL_VALIDATION_RULE_ID).length, 100);
 });
+
+// --- terraform/imds-v1-allowed ---
+
+const IMDS_RULE = 'terraform/imds-v1-allowed';
+
+test('imds: flags http_tokens = "optional" on aws_instance', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_instance" "web" {
+  metadata_options {
+    http_tokens = "optional"
+  }
+}`,
+  });
+  const findings = byRule(result, IMDS_RULE);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].severity, 'error');
+  assert.equal(findings[0].line, 3);
+});
+
+test('imds: flags http_tokens = "optional" on aws_launch_template', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_launch_template" "web" {
+  metadata_options {
+    http_tokens = "optional"
+  }
+}`,
+  });
+  assert.equal(byRule(result, IMDS_RULE).length, 1);
+});
+
+test('imds: flags http_tokens = "optional" on aws_launch_configuration', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_launch_configuration" "web" {
+  metadata_options {
+    http_tokens = "optional"
+  }
+}`,
+  });
+  assert.equal(byRule(result, IMDS_RULE).length, 1);
+});
+
+test('imds: flags http_tokens = "optional" on aws_spot_instance_request', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_spot_instance_request" "web" {
+  metadata_options {
+    http_tokens = "optional"
+  }
+}`,
+  });
+  assert.equal(byRule(result, IMDS_RULE).length, 1);
+});
+
+test('imds: flags dynamic "metadata_options" with http_tokens = "optional"', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_instance" "web" {
+  dynamic "metadata_options" {
+    content {
+      http_tokens = "optional"
+    }
+  }
+}`,
+  });
+  assert.equal(byRule(result, IMDS_RULE).length, 1);
+});
+
+test('imds: quiet when http_tokens = "required"', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_instance" "web" {
+  metadata_options {
+    http_tokens = "required"
+  }
+}`,
+  });
+  assert.equal(byRule(result, IMDS_RULE).length, 0);
+});
+
+test('imds: quiet when http_endpoint = "disabled" in the same block', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_instance" "web" {
+  metadata_options {
+    http_endpoint = "disabled"
+    http_tokens   = "optional"
+  }
+}`,
+  });
+  assert.equal(byRule(result, IMDS_RULE).length, 0);
+});
+
+test('imds: quiet when http_endpoint = "disabled" comes after http_tokens', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_instance" "web" {
+  metadata_options {
+    http_tokens   = "optional"
+    http_endpoint = "disabled"
+  }
+}`,
+  });
+  assert.equal(byRule(result, IMDS_RULE).length, 0);
+});
+
+test('imds: quiet on resource types that are not EC2', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_s3_bucket" "bucket" {
+  metadata_options {
+    http_tokens = "optional"
+  }
+}`,
+  });
+  assert.equal(byRule(result, IMDS_RULE).length, 0);
+});
+
+test('imds: quiet when http_tokens is inside a comment', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_instance" "web" {
+  # metadata_options {
+  #   http_tokens = "optional"
+  # }
+}`,
+  });
+  assert.equal(byRule(result, IMDS_RULE).length, 0);
+});
+
+test('imds: quiet when http_tokens is inside a string', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_instance" "web" {
+  user_data = "metadata_options { http_tokens = \\"optional\\" }"
+}`,
+  });
+  assert.equal(byRule(result, IMDS_RULE).length, 0);
+});
+
+test('imds: quiet when http_tokens is inside a heredoc', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_instance" "web" {
+  user_data = <<-EOF
+    metadata_options {
+      http_tokens = "optional"
+    }
+  EOF
+}`,
+  });
+  assert.equal(byRule(result, IMDS_RULE).length, 0);
+});
+
+test('imds: quiet when http_tokens uses a variable', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_instance" "web" {
+  metadata_options {
+    http_tokens = var.token_setting
+  }
+}`,
+  });
+  assert.equal(byRule(result, IMDS_RULE).length, 0);
+});
+
+test('imds: two metadata_options blocks in one resource are each checked', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_instance" "web" {
+  metadata_options {
+    http_tokens = "optional"
+  }
+  metadata_options {
+    http_tokens = "required"
+  }
+}`,
+  });
+  assert.equal(byRule(result, IMDS_RULE).length, 1);
+});
+
+test('imds: finding cap at 100 per file', async (t) => {
+  const blocks = Array.from({ length: 150 }, (_, i) => `resource "aws_instance" "web${i}" {
+  metadata_options {
+    http_tokens = "optional"
+  }
+}`).join('\n');
+  const result = await scanTree(t, { 'main.tf': blocks });
+  const findings = byRule(result, IMDS_RULE);
+  assert.equal(findings.length, 100);
+});

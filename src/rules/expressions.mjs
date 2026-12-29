@@ -138,6 +138,9 @@ class EnvScope {
   constructor(parent = null, matrix = parent?.matrix) {
     this.parent = parent;
     this.matrix = matrix;
+    // Looks up an output of a step or a job, see withOutputs. `origin` is the first one that a value here holds.
+    this.outputs = parent?.outputs;
+    this.origin = parent?.origin;
     this.values = new Map();
     this.untrusted = parent !== null && parent.untrusted;
     this.multiline = parent !== null && parent.multiline;
@@ -178,6 +181,7 @@ class EnvScope {
         multiline: before.multiline || given.multiline,
         ...joinSources([before, given, { ...NOTHING, unknown: this.isReplaceable(key) }]),
         paths: [...before.paths, ...given.paths].slice(0, MAX_PATH_SEGMENTS),
+        origin: before.origin ?? given.origin,
       };
     }
     this.values.set(key, value);
@@ -185,6 +189,7 @@ class EnvScope {
     this.multiline ||= value.multiline;
     this.outsider ||= value.outsider;
     this.unknown ||= value.unknown === true;
+    this.origin ??= value.origin;
     this.inputs = joinInputs([this.inputs, value.inputs]);
   }
 }
@@ -254,6 +259,7 @@ function union(values) {
     tainted: values.some((value) => value.tainted),
     multiline: values.some((value) => value.multiline),
     ...joinSources(values),
+    origin: values.find((value) => value.origin !== undefined)?.origin,
   };
 }
 
@@ -285,9 +291,10 @@ function evaluate(text, scope) {
 
   /** A value used as text: named env values and serialized objects lose their path. */
   function asText(value) {
-    let { tainted, multiline, outsider, inputs, unknown } = value;
+    let { tainted, multiline, outsider, inputs, unknown, origin } = value;
     const from = (source) => {
       tainted = true;
+      origin ??= source.origin;
       unknown ||= source.unknown === true;
       outsider ||= source.outsider !== false;
       if (source.inputs !== undefined) inputs = joinInputs([inputs, source.inputs]);
@@ -300,6 +307,7 @@ function evaluate(text, scope) {
       const scoped =
         ref.path[0] === 'env' ? envValue(ref.path, ref.json) :
         ref.path[0] === 'matrix' ? matrixValue(ref.path, ref.json) :
+        ref.path[0] === 'steps' || ref.path[0] === 'needs' ? scope.outputs?.(ref.path, ref.json) :
         undefined;
       if (scoped?.untrusted === true) {
         from(scoped);
@@ -317,7 +325,7 @@ function evaluate(text, scope) {
         multiline = true;
       }
     }
-    return { refs: [], tainted, multiline, outsider, inputs, unknown };
+    return { refs: [], tainted, multiline, outsider, inputs, unknown, origin };
   }
 
   /** True when the text of an untainted path is surely harmless. */
@@ -490,7 +498,7 @@ function evaluate(text, scope) {
   if (index < tokens.length) throw new ExpressionError('unexpected text after the expression');
   const sources = value.tainted ? [value, ...picks] : picks;
   unknownPick ||= tokens.some((token) => token.type === 'string' && readsMore(token.value));
-  return { mentions, tainted: value.tainted, multiline: value.multiline, picks: picks.length > 0, sources, unknown: value.unknown || unknownPick };
+  return { mentions, tainted: value.tainted, multiline: value.multiline, picks: picks.length > 0, sources, unknown: value.unknown || unknownPick, origin: value.origin };
 }
 
 /** Paths named in text that is not a valid expression, so a typo hides nothing. */
@@ -514,7 +522,7 @@ function looseMentions(text) {
  * do. `reaches` adds an index such as "secrets[inputs.name]", where the outsider
  * picks which value comes out. `paths` lists every context path it reads, with env values replaced by
  * the paths behind them. `outsider`, `inputs` and `unknown` say who writes the text,
- * see joinSources.
+ * see joinSources. `origin` is the output of a step or job that the text came through.
  */
 export function describeExpression(expression, scope = EMPTY_SCOPE) {
   const text = String(expression);
@@ -549,6 +557,7 @@ export function describeExpression(expression, scope = EMPTY_SCOPE) {
     multiline: untrusted.some(isMultilinePath) || result.multiline,
     paths,
     ...joinSources([...result.sources, { ...NOTHING, unknown: result.unknown === true }]),
+    ...(result.origin === undefined ? {} : { origin: result.origin }),
   };
 }
 
@@ -597,6 +606,16 @@ export function withMatrixScope(parent, keys, unknown) {
 }
 
 /**
+ * Scope in which `steps.NAME.outputs.NAME` and `needs.NAME.outputs.NAME` can hold untrusted text.
+ * `find` gets the path of such a reference, and whether the object there is printed as a whole.
+ */
+export function withOutputs(parent, find) {
+  const scope = new EnvScope(parent);
+  scope.outputs = find;
+  return scope;
+}
+
+/**
  * Add one env mapping to the scope around it. A level reads the levels outside
  * it but not itself, which is how the runner evaluates them.
  * @param {EnvScope} parent
@@ -614,6 +633,7 @@ export function nestScope(parent, entries) {
       multiline: described.some((item) => item.multiline),
       ...joinSources(readsMore(entry.value) ? [...described, { ...NOTHING, unknown: true }] : described),
       paths: described.flatMap((item) => item.paths).slice(0, MAX_PATH_SEGMENTS),
+      origin: described.find((item) => item.origin !== undefined)?.origin,
     });
   }
   return scope;

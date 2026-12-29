@@ -21,6 +21,13 @@ const KMS_ROTATION_NAMES = new Set([
   'key_usage',
   'custom_key_store_id',
 ]);
+const IMDS_NAMES = new Set(['http_tokens', 'http_endpoint']);
+const IMDS_RESOURCES = new Set([
+  'aws_instance',
+  'aws_launch_template',
+  'aws_launch_configuration',
+  'aws_spot_instance_request',
+]);
 // The names of the rules that need no lists. A new rule of that kind adds its names.
 const SETTING_NAMES = new Set([
   ...PUBLIC_ACL_NAMES,
@@ -31,6 +38,7 @@ const SETTING_NAMES = new Set([
   ...RDS_ENCRYPTION_NAMES,
   ...RDS_PUBLICLY_ACCESSIBLE_NAMES,
   ...KMS_ROTATION_NAMES,
+  ...IMDS_NAMES,
 ]);
 const PUBLIC_ACL_VALUES = [
   'public-read',
@@ -1017,6 +1025,73 @@ const dynamodbPitrDisabled = defineRule({
   },
 });
 
+/**
+ * The resource that owns a metadata_options block, for a plain block and for
+ * `dynamic "metadata_options"` whose settings stand in its `content` block.
+ */
+function imdsOwnerResource(block) {
+  if (block === null) return null;
+  // The settings of `dynamic "metadata_options"` stand in its `content` block.
+  const dynamic =
+    block.type === 'content' &&
+    block.parent?.type === 'dynamic' &&
+    block.parent.labels[0] === 'metadata_options';
+  const owner = dynamic ? block.parent.parent : block.type === 'metadata_options' ? block.parent : null;
+  if (owner?.type === 'resource' && IMDS_RESOURCES.has(owner.labels[0])) return owner;
+  return null;
+}
+
+const imdsV1Allowed = defineRule({
+  id: 'terraform/imds-v1-allowed',
+  title: 'EC2 instance or launch template allows IMDSv1',
+  category: 'terraform',
+  severity: 'error',
+  cwe: 'CWE-918',
+  docsUrl: DOCS + 'terraformimds-v1-allowed',
+  rationale:
+    'Setting http_tokens to "optional" in metadata_options keeps AWS Instance Metadata Service v1 (IMDSv1) enabled. An SSRF vulnerability on the instance can query IMDSv1 without a session token to steal temporary IAM credentials.',
+  fix:
+    'Set http_tokens = "required" inside metadata_options to enforce IMDSv2 session tokens.',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    // Group the settings by their metadata_options block, so http_endpoint = "disabled"
+    // in the same block keeps http_tokens = "optional" quiet.
+    const groups = new Map();
+    for (const assignment of settingsOf(ctx, IMDS_NAMES)) {
+      const owner = imdsOwnerResource(assignment.block);
+      if (owner === null) continue;
+      const key = assignment.block;
+      let group = groups.get(key);
+      if (group === undefined) {
+        group = { owner, tokens: [], endpoint: [] };
+        groups.set(key, group);
+      }
+      if (assignment.name === 'http_tokens') group.tokens.push(assignment);
+      else group.endpoint.push(assignment);
+    }
+
+    const findings = [];
+    const ordered = [...groups.values()].sort((a, b) => a.owner.offset - b.owner.offset);
+    for (const { owner, tokens, endpoint } of ordered) {
+      // A disabled metadata endpoint makes the token setting unreachable.
+      const disabled = endpoint.some((a) => (a.word ?? a.text) === 'disabled');
+      if (disabled) continue;
+      for (const { text, word, offset } of tokens) {
+        if ((word ?? text) !== 'optional') continue;
+        if (findings.length === MAX_FINDINGS_PER_FILE) {
+          reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+          return findings;
+        }
+        findings.push({
+          ...positionAt(ctx.text, offset),
+          message: `${owner.labels[0]} sets http_tokens = "optional" in metadata_options, allowing IMDSv1. Set http_tokens to "required" to enforce IMDSv2.`,
+        });
+      }
+    }
+    return findings;
+  },
+});
+
 export const terraformRules = Object.freeze([
   publicBucketAcl,
   unencryptedEbsVolume,
@@ -1033,4 +1108,5 @@ export const terraformRules = Object.freeze([
   dmsPubliclyAccessible,
   s3BucketVersioningDisabled,
   dynamodbPitrDisabled,
+  imdsV1Allowed,
 ]);

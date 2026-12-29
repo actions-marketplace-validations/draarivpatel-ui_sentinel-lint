@@ -1511,9 +1511,11 @@ const pythonSubprocessShellTrue = defineRule({
 });
 
 // Import statements, function definitions and calls, read from masked text. A
-// definition is consumed so that its name is never read as a call.
+// definition is consumed so that its name is never read as a call. The gaps of a
+// definition and a call also take a backslash at the line end, which continues the
+// line in Python.
 const PYTHON_IMPORT_OR_CALL_RE =
-  /(?<![\w.])(?:from\s+(?<module>[\w.]+)\s+import\s+(?:\((?<bracket>[^()]*)\)|(?<names>(?:[^\n;\\]|\\(?:\r?\n|.))*))|import\s+(?<modules>(?:[^\n;\\]|\\(?:\r?\n|.))*)|def\s+\w+|(?<name>[A-Za-z_]\w*)\s*(?:\.\s*(?<attribute>[A-Za-z_]\w*)\s*)?\()/g;
+  /(?<![\w.])(?:from\s+(?<module>[\w.]+)\s+import\s+(?:\((?<bracket>[^()]*)\)|(?<names>(?:[^\n;\\]|\\(?:\r?\n|.))*))|import\s+(?<modules>(?:[^\n;\\]|\\(?:\r?\n|.))*)|def(?:\s|\\\r?\n)+\w+|(?<name>[A-Za-z_]\w*)(?:\s|\\\r?\n)*(?:\.(?:\s|\\\r?\n)*(?<attribute>[A-Za-z_]\w*)(?:\s|\\\r?\n)*)?\()/g;
 
 /** Where tempfile.mktemp is called, through the module or an imported name. */
 function mktempCalls(masked) {
@@ -1939,11 +1941,16 @@ const pythonOsSystem = defineRule({
     for (const start of importedCalls(masked, 'os', ['system'])) {
       const openParen = masked.indexOf('(', start);
       if (openParen !== -1) {
-        const argument = readCallArgument(masked, openParen);
+        let read = -1;
+        const argument = readCallArgument(masked, openParen, (length) => {
+          read = length;
+        });
         const original = ctx.text.slice(openParen + 1, openParen + 1 + argument.length);
         // The exception counts only when the call was closed. An unclosed call
-        // reads to the end of the file, which can look like fixed text.
-        if (masked[openParen + 1 + argument.length] === ')' && isFixedPythonString(argument, original)) continue;
+        // reads to the end of the file, which can look like fixed text, and past
+        // 500 characters the reading stops early, so the length read says
+        // whether the closing parenthesis was really found.
+        if (read === argument.length && masked[openParen + 1 + argument.length] === ')' && isFixedPythonString(argument, original)) continue;
       }
       if (findings.length >= MAX_TOKENS_PER_FILE) {
         reportFindingLimit(ctx, MAX_TOKENS_PER_FILE);

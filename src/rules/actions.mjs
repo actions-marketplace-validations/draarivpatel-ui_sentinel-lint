@@ -15,6 +15,7 @@ import { judgeScript } from './input-sources.mjs';
 import { analyzePowerShellTaint } from './powershell-taint.mjs';
 import { collectShellUnits, scriptLines } from './run-script.mjs';
 import { mapEntries, resolveNode, scalarNode as yamlScalarNode, scalarOffset } from './yaml-reader.mjs';
+import { followOutputs } from './workflow-outputs.mjs';
 import { describeScript, readWorkflow, reportWorkflowDiagnostics, shellScope, sourcePositionAt, startsWithNoclobber } from './workflow-steps.mjs';
 
 const WORKFLOW_GLOBS = [
@@ -248,6 +249,12 @@ function envOnlyReadsConstrainedInputs(entry, constrained, scope) {
   });
 }
 
+/** True when no value behind this one can hold text that a shell reads as more than a word. */
+const isConstrained = (value, constrained, scope) => printsConstrainedInputs(value, constrained) || envOnlyReadsConstrainedInputs(value, constrained, scope);
+
+/** Where the text of an output comes from, for a message. */
+const originNote = ({ label, root, way }) => `The output "${label}" holds "\${{ ${root} }}", which ${way}.`;
+
 /** What goes wrong at one use in a PowerShell script. */
 function powerShellMessage({ kind, consumer, sourceEnv, copied, copyName }) {
   const value = copied ? `PowerShell variable "${copyName}", a copy of step env variable "${sourceEnv}",` : `step env variable "${sourceEnv}"`;
@@ -277,13 +284,15 @@ const readerOf = (step) => (step === null || String(step.shell ?? step.jobShell 
 /** True when cmd reads !NAME! from the first line on. */
 const isDelayed = (step) => shellScope(step).reader === 'cmd' && startsWithDelayedExpansion(step.shell ?? step.jobShell ?? step.workflowShell);
 
+const shellOf = (step) => ({ shell: shellNameOf(step), noclobber: startsWithNoclobber(step) });
+
 /** Unsafe uses of these variables in a script of the step. */
 function analyzeStep(step, script, names) {
   const taint = names.map((name) => ({ name, sourceEnv: name }));
   const { reader } = shellScope(step);
   if (reader === 'powershell') return analyzePowerShellTaint(script, taint);
   if (reader === 'cmd') return analyzeCmdTaint(script, taint, { delayed: isDelayed(step) });
-  return analyzeShellTaint(script, taint, { shell: shellNameOf(step), noclobber: startsWithNoclobber(step) });
+  return analyzeShellTaint(script, taint, shellOf(step));
 }
 
 function cmdMessage({ kind, consumer, sourceEnv, copied, copyName }) {
@@ -296,6 +305,24 @@ function cmdMessage({ kind, consumer, sourceEnv, copied, copyName }) {
     return `Tainted ${value} becomes part of the code that ${consumer} reads. Quoting in cmd cannot protect code passed to another parser. ${advice}`;
   }
   return `Tainted ${value} is expanded before ${consumer} parses the command line. Double quotes do not protect this expansion. ${advice}`;
+}
+
+/** Report outputs with untrusted text in the script of a step. What the script-injection rule reports is left out. */
+function reportOutputs(ctx, model, step, scope, constrained, findings, seen) {
+  for (const node of step.runNodes) {
+    const direct = new Set(untrustedExpressions(node, step.scope).map((found) => found.start));
+    for (const { start, described } of untrustedExpressions(node, scope)) {
+      if (direct.has(start) || described.origin === undefined || isConstrained(described, constrained, scope)) continue;
+      const { origin } = described;
+      const offset = scalarOffset(node, start);
+      addInjection(ctx, model, findings, seen, offset,
+        `Untrusted output "${origin.label}" is interpolated directly into a shell script. ${originNote(origin)} Assign it to env: and use the quoted shell variable instead.`,
+        () => {
+          const judged = judgeScript(ctx, described, { node, script: node.value, scope, reader: readerOf(step) });
+          return { ...judged, related: [...origin.related, { file: ctx.path, ...model.yaml.position(offset), message: `unsafe use of "${origin.label}" evidence`, kind: 'actions/unsafe-use' }, ...(judged.related ?? [])] };
+        });
+    }
+  }
 }
 
 const expressionDataflow = defineRule({
@@ -317,8 +344,17 @@ const expressionDataflow = defineRule({
     const findings = [];
     const analyzed = new Map();
     const constrainedInputs = constrainedWorkflowInputs(model, ctx.path);
+    const outputScopes = followOutputs(model, {
+      file: ctx.path,
+      isClean: (value, scope) => isConstrained(value, constrainedInputs, scope),
+      shellOf,
+      report: (code, message) => ctx.diagnostic?.(code, message),
+    });
+    const seenOutputs = new Map();
 
     for (const step of model.steps) {
+      const scope = outputScopes.get(step) ?? step.scope;
+      if (scope !== step.scope) reportOutputs(ctx, model, step, scope, constrainedInputs, findings, seenOutputs);
       if (step.run === null || step.duplicateRun || step.duplicateEnv) continue;
       const { reader } = shellScope(step);
       if (reader === null) continue;
@@ -327,9 +363,9 @@ const expressionDataflow = defineRule({
       const seenNames = new Set();
       for (const entry of step.env) {
         if (seenNames.has(entry.name)) continue;
-        const scoped = step.scope.get(entry.name.toLowerCase());
+        const scoped = scope.get(entry.name.toLowerCase());
         if (!scoped?.untrusted) continue;
-        if (envOnlyReadsConstrainedInputs(scoped, constrainedInputs, step.scope)) continue;
+        if (envOnlyReadsConstrainedInputs(scoped, constrainedInputs, scope)) continue;
         seenNames.add(entry.name);
         tainted.push(entry);
       }
@@ -338,7 +374,12 @@ const expressionDataflow = defineRule({
       // The same anchored script with the same env and shell gives the same answer.
       const noclobber = startsWithNoclobber(step);
       const key = `${step.run.node.start}|${shellName}|${noclobber}|${isDelayed(step)}|${tainted.map((entry) => `${entry.name}@${entry.line}:${entry.column}`).join('|')}`;
-      const judge = (sourceEnv) => judgeScript(ctx, step.scope.get(sourceEnv.toLowerCase()), { node: step.run.node, script: step.run.text, scope: step.scope, reader: readerOf(step) });
+      // The output behind a value that is only untrusted because of it.
+      const originOf = (sourceEnv) => (step.scope.get(sourceEnv.toLowerCase())?.untrusted ? undefined : scope.get(sourceEnv.toLowerCase()).origin);
+      const judge = (sourceEnv) => {
+        const known = originOf(sourceEnv) === undefined ? step.scope : scope;
+        return judgeScript(ctx, known.get(sourceEnv.toLowerCase()), { node: step.run.node, script: step.run.text, scope: known, reader: readerOf(step) });
+      };
       if (analyzed.has(key)) {
         // The values can still come from somewhere else in this job.
         for (const { finding, sourceEnv, related } of analyzed.get(key)) {
@@ -379,6 +420,7 @@ const expressionDataflow = defineRule({
         const position = sourcePositionAt(source, first.start);
         const endPosition = sourcePositionAt(source, first.end);
         const copiedName = first.copied ? first.copyName ?? first.variableName : null;
+        const origin = originOf(sourceEnv);
         let message;
         if (reader === 'powershell') message = powerShellMessage(first);
         else if (reader === 'cmd') message = cmdMessage(first);
@@ -418,11 +460,14 @@ const expressionDataflow = defineRule({
         } else if (first.kind === 'dangerous-consumer' || first.kind === 'shell-fed-heredoc') {
           message = `Tainted step env variable "${sourceEnv}" is passed to eval, source or a shell -c command. Quoting does not make that safe because the consumer interprets the value as code.`;
         } else {
-          message = `Tainted step env variable "${sourceEnv}" assigned from an untrusted GitHub event expression is expanded without double quotes in this shell script. Word splitting and globbing can alter command arguments or paths, so use "$${sourceEnv}" as data or pass it to a non-shell API.`;
+          message = `Tainted step env variable "${sourceEnv}" assigned from ${origin === undefined ? 'an untrusted GitHub event expression' : 'an untrusted output'} is expanded without double quotes in this shell script. Word splitting and globbing can alter command arguments or paths, so use "$${sourceEnv}" as data or pass it to a non-shell API.`;
         }
+
+        if (origin !== undefined) message += ` ${originNote(origin)}`;
 
         const judged = judge(sourceEnv);
         const related = [
+          ...(origin?.related ?? []),
           {
             file: ctx.path,
             line: env.line,

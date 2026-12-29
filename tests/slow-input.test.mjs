@@ -68,6 +68,13 @@ const INPUTS = {
   'nested alternatives': ['.github/workflows/a.yml', shellStep(fill('${T:+'))],
   'filters of a lookup': ['.github/workflows/a.yml', shellStep(`x=$(gh api "$T" --jq '${fill('.a | ')}.id')`)],
   'copies through pipes': ['.github/workflows/a.yml', shellStep(`x=$(echo "$T" ${fill('| cat ')})`)],
+  'outputs that many steps pass on': [
+    '.github/workflows/a.yml',
+    `${HEAD}${Array.from({ length: 2000 }, (_, i) => `      - {id: s${i}, env: {T: "\${{ ${i === 0 ? 'github.head_ref' : `steps.s${i - 1}.outputs.k`} }}\${{ toJSON(steps) }}"}, run: 'echo "k=$T" >> "$GITHUB_OUTPUT"'}\n`).join('')}`,
+  ],
+  'one step with an output used many times': ['.github/workflows/a.yml', `${HEAD}      - &x {id: x, env: {T: "\${{ github.head_ref }}\${{ steps.x.outputs.k }}"}, run: 'echo "k=$T" >> "$GITHUB_OUTPUT"'}\n${fill('      - *x\n')}`],
+  'functions that write outputs': ['.github/workflows/a.yml', shellStep(`f() { f "$1$1" "$2"; f "$2" "$1"; echo "k=$1" >> "$GITHUB_OUTPUT"; }; ${'f "$T" "$T"; '.repeat(3000)}`).replace('- env', '- id: x\n        env')],
+  'text for an output that doubles': ['.github/workflows/a.yml', shellStep(`X="$T"; ${'X="$X$X"; cat a >> b; cat b >> a; echo "$X" >> a; '.repeat(800)} cat a b >> "$GITHUB_OUTPUT"`).replace('- env', '- id: x\n        env')],
   'open brackets in PowerShell': ['.github/workflows/a.yml', powerShellStep(fill('$('))],
   'braces that never close in PowerShell': ['.github/workflows/a.yml', powerShellStep(`"${fill('${')}"`)],
   'members in PowerShell': ['.github/workflows/a.yml', powerShellStep(`$x${fill('.a')}`)],

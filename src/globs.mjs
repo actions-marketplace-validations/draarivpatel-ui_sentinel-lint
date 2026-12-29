@@ -19,21 +19,24 @@ function escapeRegExpChar(char) {
   return char.replace(/[.+^${}()|[\]\\]/g, '\\$&');
 }
 
-/**
- * Convert a glob pattern into an anchored RegExp.
- * @param {string} pattern
- * @returns {RegExp}
- */
-export function globToRegExp(pattern) {
-  if (typeof pattern !== 'string' || pattern.length === 0) {
-    throw new TypeError('glob pattern must be a non-empty string');
+function splitBraceAlternatives(text) {
+  const parts = [];
+  let start = 0;
+  let inClass = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (char === '[' && !inClass) inClass = true;
+    else if (char === ']' && inClass) inClass = false;
+    else if (char === ',' && !inClass) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
   }
+  parts.push(text.slice(start));
+  return parts;
+}
 
-  let source = pattern.replace(/\\/g, '/');
-  if (source.startsWith('./')) source = source.slice(2);
-  if (source.startsWith('/')) source = source.slice(1);
-  if (!source.includes('/')) source = '**/' + source;
-
+function compileGlobBody(source, pattern) {
   let out = '';
   let index = 0;
 
@@ -65,10 +68,9 @@ export function globToRegExp(pattern) {
     if (char === '{') {
       const end = source.indexOf('}', index + 1);
       if (end === -1) throw new SyntaxError(`unbalanced "{" in glob pattern: ${pattern}`);
-      const alternatives = source
-        .slice(index + 1, end)
-        .split(',')
-        .map((part) => part.split('').map(escapeRegExpChar).join(''));
+      const alternatives = splitBraceAlternatives(source.slice(index + 1, end)).map((part) =>
+        compileGlobBody(part, pattern)
+      );
       out += '(?:' + alternatives.join('|') + ')';
       index = end + 1;
       continue;
@@ -88,7 +90,25 @@ export function globToRegExp(pattern) {
     index += 1;
   }
 
-  return new RegExp('^' + out + '$');
+  return out;
+}
+
+/**
+ * Convert a glob pattern into an anchored RegExp.
+ * @param {string} pattern
+ * @returns {RegExp}
+ */
+export function globToRegExp(pattern) {
+  if (typeof pattern !== 'string' || pattern.length === 0) {
+    throw new TypeError('glob pattern must be a non-empty string');
+  }
+
+  let source = pattern.replace(/\\/g, '/');
+  if (source.startsWith('./')) source = source.slice(2);
+  if (source.startsWith('/')) source = source.slice(1);
+  if (!source.includes('/')) source = '**/' + source;
+
+  return new RegExp('^' + compileGlobBody(source, pattern) + '$');
 }
 
 function normalizePath(filePath) {

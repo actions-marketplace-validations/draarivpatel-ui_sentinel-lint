@@ -1548,6 +1548,57 @@ test('repo/python-os-system caps findings and handles unfinished calls', async (
   assert.equal(findings.filter((finding) => finding.file === 'broken.py').length, 1);
 });
 
+test('repo/python-os-system reads a call split with a backslash at the line end', async (t) => {
+  const result = await scanTree(t, {
+    'split.py': [
+      'import os',
+      'from os import system',
+      'os.system \\',
+      '    (cmd)',
+      'os.system \\',
+      '    ("clear")',
+      'system \\',
+      '    (cmd)',
+    ].join('\n'),
+    'quiet.py': [
+      'import os',
+      '# os.system \\',
+      '#     (cmd)',
+      'text = "os.system \\',
+      '    (cmd)"',
+      'fn = os.system',
+      'obj.system \\',
+      '    (cmd)',
+      'wrapper.os.system \\',
+      '    (cmd)',
+    ].join('\n'),
+  });
+  const findings = byRule(result, OS_SYSTEM_RULE);
+  assert.deepEqual(findings.map(({ file, line }) => [file, line]).sort(), [
+    ['split.py', 3],
+    ['split.py', 7],
+  ]);
+});
+
+test('repo/python-os-system does not read a long unclosed call as closed', async (t) => {
+  // The nested open parenthesis never closes, so the call is unclosed. The
+  // character 500 places after the opening parenthesis is a closing one inside
+  // the nested pair, and the first 500 characters look like fixed text.
+  const longFixed = 'a'.repeat(496);
+  const result = await scanTree(t, {
+    'unclosed-long.py': 'import os\nos.system(("' + longFixed + '" )\n',
+    'unclosed-long-open.py': 'import os\nos.system(("' + longFixed + '" x\n',
+    'closed-long-fixed.py': 'import os\nos.system("' + 'a'.repeat(600) + '")\n',
+    'closed-long-dynamic.py': 'import os\nos.system("' + 'a'.repeat(600) + '" + cmd)\n',
+  });
+  const findings = byRule(result, OS_SYSTEM_RULE);
+  assert.deepEqual(findings.map(({ file, line }) => [file, line]).sort(), [
+    ['closed-long-dynamic.py', 2],
+    ['unclosed-long-open.py', 2],
+    ['unclosed-long.py', 2],
+  ]);
+});
+
 const SHELVE_RULE = 'repo/python-shelve-open';
 
 test('repo/python-shelve-open flags imported module and direct calls', async (t) => {
@@ -2045,3 +2096,28 @@ test('repo/python-jwt-decode-verify-false caps findings and stays fast on open c
   assert.equal(byRule(result, JWT_RULE).length, 50);
   assert.ok(cpuNow() - start < 5000);
 });
+
+const PYTHON_SPLIT_DEFINITION_CASES = [
+  ['repo/python-tempfile-mktemp', 'from tempfile import mktemp', 'mktemp', 'mktemp()'],
+  ['repo/python-hashlib-weak-hash', 'from hashlib import md5', 'md5', 'md5(data)'],
+  ['repo/python-marshal-loads', 'from marshal import loads', 'loads', 'loads(raw)'],
+  ['repo/python-os-system', 'from os import system', 'system', 'system(cmd)'],
+  ['repo/python-shelve-open', 'from shelve import open', 'open', 'open(path)'],
+  ['repo/python-ssl-unverified-context', 'from ssl import _create_unverified_context', '_create_unverified_context', '_create_unverified_context()'],
+  ['repo/python-jwt-decode-verify-false', 'from jwt import decode', 'decode', 'decode(token, verify=False)', 'cmd, verify=False'],
+];
+
+for (const [rule, importLine, name, call, parameters = 'cmd'] of PYTHON_SPLIT_DEFINITION_CASES) {
+  test(`${rule} ignores a definition split with backslashes`, async (t) => {
+    const source = [
+      importLine,
+      'def \\',
+      `    ${name} \\`,
+      `    (${parameters}):`,
+      '        pass',
+      call,
+    ].join('\n');
+    const result = await scanTree(t, { 'definition.py': source });
+    assert.deepEqual(byRule(result, rule).map(({ line }) => line), [6], rule);
+  });
+}

@@ -94,9 +94,36 @@ test('assertValidGlob accepts ordinary patterns', () => {
   assert.doesNotThrow(() => assertValidGlob('.github/workflows/*.yml'));
 });
 
+test('brace alternation supports wildcards and character classes', () => {
+  assert.equal(matchesGlob('foo.py', '{*.py,*.js}'), true);
+  assert.equal(matchesGlob('src/foo.js', '{*.py,*.js}'), true);
+  assert.equal(matchesGlob('foo.txt', '{*.py,*.js}'), false);
+
+  assert.equal(matchesGlob('examples/a.yml', '{examples/**,fixtures/**}'), true);
+  assert.equal(matchesGlob('fixtures/nested/b.yml', '{examples/**,fixtures/**}'), true);
+  assert.equal(matchesGlob('src/a.yml', '{examples/**,fixtures/**}'), false);
+
+  assert.equal(matchesGlob('a1.js', '{a[0-9].js,b?.ts}'), true);
+  assert.equal(matchesGlob('bx.ts', '{a[0-9].js,b?.ts}'), true);
+  assert.equal(matchesGlob('ab.ts', '{a[0-9].js,b?.ts}'), false);
+
+  assert.equal(matchesGlob('a.js', '{[a,b].js,c.ts}'), true);
+  assert.equal(matchesGlob('b.js', '{[a,b].js,c.ts}'), true);
+  assert.equal(matchesGlob('c.ts', '{[a,b].js,c.ts}'), true);
+  assert.equal(matchesGlob('d.js', '{[a,b].js,c.ts}'), false);
+
+  assert.equal(matchesGlob('src/app.test.ts', '**/*.{test,spec}.ts'), true);
+  assert.equal(matchesGlob('src/app.spec.ts', '**/*.{test,spec}.ts'), true);
+  assert.equal(matchesGlob('src/app.ts', '**/*.{test,spec}.ts'), false);
+
+  assert.throws(() => globToRegExp('{*.py,*.js'), SyntaxError);
+  assert.throws(() => globToRegExp('{[a-c.js,*.py}'), SyntaxError);
+  assert.doesNotThrow(() => assertValidGlob('{examples/**,fixtures/**}'));
+});
+
 test('a pattern decides the same as its whole regular expression', () => {
-  const parts = ['src', 'a', 'app.js', '.js', 'x.yaml', '/', '//', './', '*', '**/', '**', '?', '{js,ts}', '[a-c]', '[!a]', '.', '\\', ''];
-  const texts = ['src/app.js', 'a/x.yaml', 'app.js', '.js', 'a//app.js', '/app.js', 'src/a', 'x.yaml/', 'src/appxjs', 'a/b/c/app.ts', './a.js', 'src\\app.js', 'a\n.js', ''];
+  const parts = ['src', 'a', 'app.js', '.js', 'x.yaml', '/', '//', './', '*', '**/', '**', '?', '{js,ts}', '{*.py,*.js}', '[a-c]', '[!a]', '.', '\\', ''];
+  const texts = ['src/app.js', 'a/x.yaml', 'app.js', '.js', 'a//app.js', '/app.js', 'src/a', 'x.yaml/', 'src/appxjs', 'a/b/c/app.ts', 'foo.py', 'src/foo.js', './a.js', 'src\\app.js', 'a\n.js', ''];
   for (const one of parts) for (const two of parts) for (const three of parts) {
     const pattern = one + two + three;
     if (pattern === '') continue;
