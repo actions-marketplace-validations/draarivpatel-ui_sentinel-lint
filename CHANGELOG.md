@@ -6,6 +6,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Added
 
+- Added `terraform/lb-listener-http` (CWE-319), which reports an `aws_lb_listener` with `protocol = "HTTP"` unless its `default_action` redirects to `protocol = "HTTPS"`. Contributed by [@badrisatyam1-ctrl](https://github.com/badrisatyam1-ctrl) in [#308](https://github.com/draarivpatel-ui/sentinel-lint/pull/308).
 - Added `terraform/memorydb-tls-disabled` (CWE-319), which reports an `aws_memorydb_cluster` with `tls_enabled = false`. Contributed by [@sam2900](https://github.com/sam2900) in [#304](https://github.com/draarivpatel-ui/sentinel-lint/pull/304).
 - Added `terraform/elasticache-at-rest-encryption-disabled` (CWE-311), which reports an `aws_elasticache_replication_group` with `at_rest_encryption_enabled = false`. Contributed by [@Valoux-sec](https://github.com/Valoux-sec) in [#291](https://github.com/draarivpatel-ui/sentinel-lint/pull/291).
 - Added `repo/python-insecure-yaml-load` (CWE-502), which reports `yaml.load()` and `yaml.load_all()` without a loader or with `Loader`, `CLoader`, `UnsafeLoader` or `CUnsafeLoader`, also under another name, and `yaml.unsafe_load()` and `yaml.unsafe_load_all()`. Thanks to @avantikaab1507.
@@ -16,6 +17,7 @@ All notable changes to sentinel-lint are documented in this file. The format is 
 
 ### Fixed
 
+- The type declarations compile in a strict TypeScript project. `SarifLog` was declared twice with different fields, and the stream types needed `@types/node`. Streams now use the small `InputStream` and `OutputStream` types, which every Node.js stream fits, and `SarifRun.results` is a list of `SarifResult`.
 - `mcp/unpinned-npx-package` knows which npm options take a value. Before, the value of an option such as `--token` was taken for the package and repeated in the finding, and the package behind it was not looked at.
 - `actions/expression-dataflow` reads the options of `jq`, `jaq`, `gojq` and `yq` before deciding where the filter comes from. Forms such as `jq -nf /dev/stdin`, `jq -f --arg a b /dev/stdin`, `yq --from-file=/dev/stdin` and a variable file name are now understood, and `yq -f extract` and `yq -f process` are read as front matter.
 - `repo/python-insecure-yaml-load` reads type parameter lists, assignment expressions, `pytest.importorskip("yaml")`, class loader attributes used through `self`, conditionals and assignments to loader attributes of `yaml`. A function called `yaml` only hides later uses of that name.

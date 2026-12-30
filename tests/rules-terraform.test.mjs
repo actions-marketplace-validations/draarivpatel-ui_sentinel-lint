@@ -600,6 +600,103 @@ test('caps ElastiCache at-rest encryption findings at 100 per file', async (t) =
   assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
 });
 
+test('reports redis ElastiCache replication groups that leave at-rest encryption out', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_elasticache_replication_group" "cache" {
+  replication_group_id = "cache"
+  description          = "cache"
+  engine               = "redis"
+}
+`,
+  });
+  const findings = byRule(result, ELASTICACHE_AT_REST_RULE_ID);
+  assert.equal(findings.length, 1);
+  assert.deepEqual([findings[0].line, findings[0].column], [1, 1]);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-311');
+  assert.match(findings[0].message, /engine "redis"/);
+  assert.match(findings[0].message, /at_rest_encryption_enabled/);
+
+  // A written false still stands at the setting, also when the engine is redis.
+  const explicit = byRule(await scanTree(t, {
+    'main.tf': `resource "aws_elasticache_replication_group" "cache" {
+  engine                     = "redis"
+  at_rest_encryption_enabled = false
+}
+`,
+  }), ELASTICACHE_AT_REST_RULE_ID);
+  assert.equal(explicit.length, 1);
+  assert.equal(explicit[0].line, 3);
+});
+
+test('keeps redis groups quiet when the engine, the setting or a global group is not sure', async (t) => {
+  const cases = [
+    ['no engine', '  replication_group_id = "cache"'],
+    ['variable engine', '  engine = var.cache_engine'],
+    ['valkey engine', '  engine = "valkey"'],
+    ['other case', '  engine = "Redis"'],
+    ['unquoted engine', '  engine = redis'],
+    ['variable setting', '  engine = "redis"\n  at_rest_encryption_enabled = var.encrypt'],
+    ['enabled', '  engine = "redis"\n  at_rest_encryption_enabled = true'],
+    ['global id', '  engine = "redis"\n  global_replication_group_id = "global"'],
+    ['global variable', '  engine = "redis"\n  global_replication_group_id = var.global'],
+  ];
+  for (const [name, body] of cases) {
+    const result = await scanTree(t, {
+      'main.tf': `resource "aws_elasticache_replication_group" "cache" {\n${body}\n}\n`,
+    });
+    assert.deepEqual(byRule(result, ELASTICACHE_AT_REST_RULE_ID), [], name);
+  }
+});
+
+test('reports only the redis replication group without the setting in a mixed file', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_elasticache_cluster" "memcached" {
+  cluster_id = "memcached"
+  engine     = "redis"
+}
+resource "aws_elasticache_replication_group" "safe" {
+  replication_group_id = "safe"
+  engine               = "valkey"
+}
+resource "aws_elasticache_replication_group" "cache" {
+  replication_group_id = "cache"
+  engine               = "redis"
+}
+`,
+  });
+  const findings = byRule(result, ELASTICACHE_AT_REST_RULE_ID);
+  assert.equal(findings.length, 1);
+  assert.deepEqual([findings[0].line, findings[0].column], [9, 1]);
+});
+
+test('ignores engine = "redis" in comments, strings and heredocs', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `# resource "aws_elasticache_replication_group" "comment" { engine = "redis" }
+resource "aws_elasticache_replication_group" "cache" {
+  replication_group_id = "cache"
+  # engine = "redis"
+  /* engine = "redis" */
+  description = "engine = \\"redis\\""
+  note = <<-EOT
+    engine = "redis"
+  EOT
+}
+`,
+  });
+  assert.deepEqual(byRule(result, ELASTICACHE_AT_REST_RULE_ID), []);
+});
+
+test('caps redis groups without at-rest encryption at 100 per file', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': Array.from({ length: 105 }, (_, i) =>
+      `resource "aws_elasticache_replication_group" "cache_${i}" { engine = "redis" }`).join('\n'),
+  });
+  const findings = byRule(result, ELASTICACHE_AT_REST_RULE_ID);
+  assert.equal(findings.length, 100);
+  assert.ok(result.diagnostics.some((d) => d.code === 'finding-limit'));
+});
+
 const MEMORYDB_TLS_RULE_ID = 'terraform/memorydb-tls-disabled';
 
 test('flags MemoryDB clusters that disable TLS with boolean or quoted false', async (t) => {
@@ -1837,4 +1934,136 @@ test('imds: finding cap at 100 per file', async (t) => {
   const result = await scanTree(t, { 'main.tf': blocks });
   const findings = byRule(result, IMDS_RULE);
   assert.equal(findings.length, 100);
+});
+
+const LB_HTTP_RULE = 'terraform/lb-listener-http';
+
+test('lb-listener-http: reports explicit HTTP protocol at assignment', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_lb_listener" "public" {
+  load_balancer_arn = aws_lb.example.arn
+  port              = 80
+  protocol          = "HTTP"
+}`,
+  });
+  const findings = byRule(result, LB_HTTP_RULE);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].line, 4);
+  assert.equal(findings[0].severity, 'warning');
+  assert.equal(findings[0].cwe, 'CWE-319');
+});
+
+test('lb-listener-http: reports HTTP listener whose redirect lacks protocol', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_lb_listener" "redirect_incomplete" {
+  port     = 80
+  protocol = "HTTP"
+  default_action {
+    type = "redirect"
+    redirect {
+      port        = "443"
+      status_code = "HTTP_301"
+    }
+  }
+}`,
+  });
+  assert.equal(byRule(result, LB_HTTP_RULE).length, 1);
+});
+
+test('lb-listener-http: quiet on HTTPS redirect while still reporting sibling HTTP listener', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_lb_listener" "redirect" {
+  port     = 80
+  protocol = "HTTP"
+  default_action {
+    type = "redirect"
+    redirect {
+      port        = "443"
+      protocol    = "HTTPS"
+      status_code = "HTTP_301"
+    }
+  }
+}
+
+resource "aws_lb_listener" "plain" {
+  port     = 8080
+  protocol = "HTTP"
+}`,
+  });
+  const findings = byRule(result, LB_HTTP_RULE);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].line, 16);
+});
+
+test('lb-listener-http: quiet on HTTPS, TLS, TCP, variable, comment, string, heredoc, other resource, non-.tf', async (t) => {
+  const result = await scanTree(t, {
+    'main.tf': `resource "aws_lb_listener" "secure" {
+  protocol = "HTTPS"
+}
+
+resource "aws_lb_listener" "tls" {
+  protocol = "TLS"
+}
+
+resource "aws_lb_listener" "passthrough" {
+  protocol = "TCP"
+}
+
+resource "aws_lb_listener" "variable" {
+  protocol = var.listener_protocol
+}
+
+resource "aws_lb_listener" "comment_and_string" {
+  # protocol = "HTTP"
+  description = "protocol = \\"HTTP\\""
+  notes = <<-EOT
+    protocol = "HTTP"
+  EOT
+}
+
+resource "aws_lb_target_group" "internal" {
+  protocol = "HTTP"
+}`,
+    'main.txt': `resource "aws_lb_listener" "public" {
+  protocol = "HTTP"
+}`,
+  });
+  assert.equal(byRule(result, LB_HTTP_RULE).length, 0);
+});
+
+test('lb-listener-http: reads redirects in dynamic blocks and to a variable', async (t) => {
+  const redirect = (inner) => `resource "aws_lb_listener" "it" {
+  protocol = "HTTP"
+  default_action {
+    type = "redirect"
+    ${inner}
+  }
+}`;
+  const cases = [
+    [redirect('redirect {\n protocol = var.redirect_protocol\n }'), 0],
+    [redirect('redirect {\n protocol = "#{protocol}"\n }'), 1],
+    [redirect('dynamic "redirect" {\n for_each = [1]\n content {\n protocol = "HTTPS"\n }\n }'), 0],
+    [`resource "aws_lb_listener" "it" {
+  protocol = "HTTP"
+  dynamic "default_action" {
+    for_each = [1]
+    content {
+      redirect {
+        protocol = "HTTPS"
+      }
+    }
+  }
+}`, 0],
+    [`resource "aws_lb_listener" "it" {
+  protocol = "HTTP"
+  default_action {
+    forward {
+      protocol = "HTTPS"
+    }
+  }
+}`, 1],
+  ];
+  for (const [text, count] of cases) {
+    assert.equal(byRule(await scanTree(t, { 'main.tf': text }), LB_HTTP_RULE).length, count, text);
+  }
 });

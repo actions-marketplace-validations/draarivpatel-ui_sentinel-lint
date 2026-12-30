@@ -3723,32 +3723,44 @@ file.
 
 Severity: `warning` | CWE: CWE-311 | Applies to: `**/*.tf`
 
-Flags an `aws_elasticache_replication_group` resource that explicitly sets
-`at_rest_encryption_enabled = false`. Cached data and backups are then stored
-unencrypted on disk, which can expose sensitive data if the storage or a backup
-is accessed without authorization.
+Flags an `aws_elasticache_replication_group` resource that sets
+`at_rest_encryption_enabled = false`, or that sets `engine = "redis"` and leaves
+`at_rest_encryption_enabled` out. For `redis` the AWS provider uses `false` when
+the setting is left out, so cached data and backups are stored unencrypted on
+disk. That can expose sensitive data if the storage or a backup is accessed
+without authorization. For `valkey` the default is `true`. A finding for a
+written `false` stands at the setting, and a finding for a left out setting
+stands at the resource line.
+
+File `main.tf`:
 
 ```hcl
 # finding
 resource "aws_elasticache_replication_group" "cache" {
-  replication_group_id       = "cache"
-  at_rest_encryption_enabled = false
+  replication_group_id = "cache"
+  description          = "cache"
+  engine               = "redis"
 }
 
-# clean
+# safe
 resource "aws_elasticache_replication_group" "cache" {
   replication_group_id       = "cache"
+  description                = "cache"
+  engine                     = "redis"
   at_rest_encryption_enabled = true
 }
 ```
 
-Set `at_rest_encryption_enabled = true`. The default of a left out setting
-depends on the engine: the AWS provider uses `false` for `redis` and `true` for
-`valkey`. This rule only reads a written `false`, and it does not report a left
-out setting. The string `"false"` counts too, because Terraform reads it as
-`false`. Comments, strings and heredoc text are skipped. Other resource types,
-`data` and `module` blocks do not match. Variables and expressions are not
-resolved. Findings are capped at 100 per file.
+Set `at_rest_encryption_enabled = true`. The string `"false"` counts as
+`false`, because Terraform reads it that way. The rule reports nothing when
+`engine` is left out, is a variable or another expression, or is not the plain
+written string `"redis"`. It also reports nothing when
+`at_rest_encryption_enabled` is there with a value it cannot read, such as a
+variable, or when `global_replication_group_id` is set, because the global
+replication group decides then. Comments, strings and heredoc text are skipped.
+Other resource types, such as `aws_elasticache_cluster`, `data` and `module`
+blocks do not match. Variables and expressions are not resolved. Findings are
+capped at 100 per file.
 
 ## terraform/memorydb-tls-disabled
 
@@ -3782,6 +3794,54 @@ applying the change.
 The rule checks only direct assignments on MemoryDB cluster resources. It
 skips variables, comments, string contents and heredocs. Findings are capped
 at 100 per file.
+
+## terraform/lb-listener-http
+
+Severity: `warning` | CWE: CWE-319 | Applies to: `**/*.tf`
+
+Flags an `aws_lb_listener` resource that sets `protocol = "HTTP"` unless its
+`default_action` contains a `redirect` block with `protocol = "HTTPS"`. An HTTP
+listener accepts cleartext traffic, exposing credentials and data in transit.
+
+File `main.tf`:
+
+```hcl
+# finding
+resource "aws_lb_listener" "public" {
+  load_balancer_arn = aws_lb.example.arn
+  port              = 80
+  protocol          = "HTTP"
+}
+
+# safe (redirect to HTTPS)
+resource "aws_lb_listener" "redirect" {
+  port     = 80
+  protocol = "HTTP"
+  default_action {
+    type = "redirect"
+    redirect {
+      port        = "443"
+      protocol    = "HTTPS"
+      status_code = "HTTP_301"
+    }
+  }
+}
+
+# safe
+resource "aws_lb_listener" "secure" {
+  protocol = "HTTPS"
+}
+```
+
+Set `protocol = "HTTPS"` on the listener, or configure a `default_action`
+`redirect` block with `protocol = "HTTPS"`.
+
+The rule checks only explicit `"HTTP"` assignments on `aws_lb_listener`
+resources. It skips missing settings, variables, comments, string contents,
+heredocs, and other resource types such as `aws_lb_target_group`. A redirect
+whose `protocol` is a variable stays quiet, because it can be `HTTPS`. One
+without `protocol`, or with `"#{protocol}"`, keeps HTTP and is reported.
+Redirects in `dynamic` blocks are read too. Findings are capped at 100 per file.
 
 ## Adding a rule
 

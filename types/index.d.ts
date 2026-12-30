@@ -354,6 +354,7 @@ export interface SarifLocation {
 
 export interface SarifResult {
   ruleId: string;
+  ruleIndex?: number;
   level: 'error' | 'warning' | 'note';
   message: { text: string };
   locations: SarifLocation[];
@@ -361,15 +362,6 @@ export interface SarifResult {
   baselineState?: 'unchanged' | 'new';
   properties?: Record<string, unknown>;
   relatedLocations?: SarifLocation[];
-}
-
-export interface SarifLog {
-  version: '2.1.0';
-  $schema: string;
-  runs: {
-    tool: { driver: Record<string, unknown> };
-    results: SarifResult[];
-  }[];
 }
 
 export interface TerminalOptions {
@@ -411,7 +403,7 @@ export interface SarifRun {
     };
   };
   invocations: Record<string, unknown>[];
-  results: Record<string, unknown>[];
+  results: SarifResult[];
   properties: Record<string, unknown>;
 }
 
@@ -555,10 +547,23 @@ export declare class ExplainError extends Error {
 export declare function explainRule(id: string): Promise<string>;
 export declare function closestRuleIds(id: string, known: string[], count?: number): string[];
 
+/** A Node.js readable stream, such as `process.stdin`. Written out here so that `@types/node` is not needed. */
+export interface InputStream extends AsyncIterable<string | Uint8Array> {
+  destroy?(): unknown;
+}
+
+/** A Node.js writable stream, such as `process.stdout`. */
+export interface OutputStream {
+  write(chunk: string): boolean;
+  on(event: string, listener: (...args: any[]) => void): unknown;
+  once(event: string, listener: (...args: any[]) => void): unknown;
+  removeListener(event: string, listener: (...args: any[]) => void): unknown;
+}
+
 export interface McpServeOptions {
   root: string;
-  input: NodeJS.ReadableStream;
-  output: NodeJS.WritableStream;
+  input: InputStream;
+  output: OutputStream;
 }
 
 export declare function serveMcp(options: McpServeOptions): Promise<void>;
@@ -570,14 +575,14 @@ export declare function supportsColor(
 ): boolean;
 
 export interface CliIo {
-  stdout?: NodeJS.WritableStream;
-  stderr?: NodeJS.WritableStream;
-  stdin?: NodeJS.ReadableStream;
+  stdout?: OutputStream;
+  stderr?: OutputStream;
+  stdin?: InputStream;
   cwd?: string;
   /** Only the pin command reads it: GITHUB_API_URL, GITHUB_TOKEN and GH_TOKEN. */
   env?: Record<string, string | undefined>;
-  /** Only the pin command calls it. */
-  fetch?: typeof fetch;
+  /** Only the pin command calls it, like the global `fetch`, with a `URL` object. */
+  fetch?: (url: any, init?: any) => Promise<any>;
 }
 
 export interface CliOptions {

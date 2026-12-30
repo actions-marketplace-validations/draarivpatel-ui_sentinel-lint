@@ -28,6 +28,15 @@ test('every runtime export is declared', async () => {
   assert.deepEqual(missing, []);
 });
 
+// A strict project without @types/node and without the DOM types must be able to compile the declarations.
+test('the declarations name every type once and need no other package', async () => {
+  const text = await readFile(TYPES_PATH, 'utf8');
+  const names = [...text.matchAll(/^export (?:interface|type|declare class) (\w+)/gm)].map((match) => match[1]);
+  assert.ok(names.length > 30);
+  assert.deepEqual(names.filter((name, index) => names.indexOf(name) !== index), []);
+  assert.doesNotMatch(text, /\bNodeJS\.|\bBuffer\b|\btypeof fetch\b|^import |<reference /m);
+});
+
 test('the declaration file is referenced by package.json', async () => {
   const manifest = JSON.parse(await readFile(PACKAGE_PATH, 'utf8'));
   assert.equal(manifest.types, './types/index.d.ts');

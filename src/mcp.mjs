@@ -129,7 +129,7 @@ export async function serveMcp({ root, input, output }) {
   let closed = false;
   output.on('error', () => {
     closed = true;
-    input.destroy();
+    input.destroy?.();
   });
 
   async function send(text) {

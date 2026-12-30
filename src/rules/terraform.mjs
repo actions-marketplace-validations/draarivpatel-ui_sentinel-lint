@@ -12,8 +12,13 @@ const S3_VERSIONING_NAMES = new Set(['enabled', 'status']);
 const DYNAMODB_PITR_NAMES = new Set(['enabled']);
 const CLOUDTRAIL_VALIDATION_NAMES = new Set(['enable_log_file_validation']);
 const RDS_ENCRYPTION_NAMES = new Set(['storage_encrypted']);
-const ELASTICACHE_AT_REST_NAMES = new Set(['at_rest_encryption_enabled']);
+const ELASTICACHE_AT_REST_NAMES = new Set([
+  'at_rest_encryption_enabled',
+  'engine',
+  'global_replication_group_id',
+]);
 const MEMORYDB_TLS_NAMES = new Set(['tls_enabled']);
+const LB_LISTENER_NAMES = new Set(['protocol']);
 const RDS_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster']);
 const RDS_PUBLICLY_ACCESSIBLE_NAMES = new Set(['publicly_accessible']);
 const RDS_PUBLIC_RESOURCE_TYPES = new Set(['aws_db_instance', 'aws_rds_cluster_instance']);
@@ -40,6 +45,7 @@ const SETTING_NAMES = new Set([
   ...RDS_ENCRYPTION_NAMES,
   ...ELASTICACHE_AT_REST_NAMES,
   ...MEMORYDB_TLS_NAMES,
+  ...LB_LISTENER_NAMES,
   ...RDS_PUBLICLY_ACCESSIBLE_NAMES,
   ...KMS_ROTATION_NAMES,
   ...IMDS_NAMES,
@@ -1040,24 +1046,57 @@ const elasticacheAtRestEncryptionDisabled = defineRule({
   cwe: 'CWE-311',
   docsUrl: DOCS + 'terraformelasticache-at-rest-encryption-disabled',
   rationale:
-    'An ElastiCache replication group with at-rest encryption explicitly disabled stores cached data and backups unencrypted on disk. This can expose sensitive data if the underlying storage or a backup is accessed without authorization.',
+    'An ElastiCache replication group with at-rest encryption disabled or left out for the redis engine stores cached data and backups unencrypted on disk. This can expose sensitive data if the underlying storage or a backup is accessed without authorization.',
   fix: 'Set at_rest_encryption_enabled = true on the aws_elasticache_replication_group resource.',
   appliesTo: ['**/*.tf'],
   check(ctx) {
+    // Group the settings by resource block, so an engine and the at-rest setting
+    // of one group are judged together.
+    const groups = new Map();
+    for (const assignment of settingsOf(ctx, ELASTICACHE_AT_REST_NAMES)) {
+      const { block } = assignment;
+      if (block?.type !== 'resource' || block.labels[0] !== 'aws_elasticache_replication_group') continue;
+      let group = groups.get(block);
+      if (group === undefined) {
+        group = { block, atRest: [], engine: [], global: [] };
+        groups.set(block, group);
+      }
+      if (assignment.name === 'at_rest_encryption_enabled') group.atRest.push(assignment);
+      else if (assignment.name === 'engine') group.engine.push(assignment);
+      else group.global.push(assignment);
+    }
+
     const findings = [];
-    for (const { text, word, block, offset } of settingsOf(ctx, ELASTICACHE_AT_REST_NAMES)) {
-      // Terraform reads the string "false" as the value false.
-      if ((word ?? text) !== 'false' || block?.type !== 'resource' || block.labels[0] !== 'aws_elasticache_replication_group') {
+    const ordered = [...groups.values()].sort((a, b) => a.block.offset - b.block.offset);
+    for (const { block, atRest, engine, global } of ordered) {
+      if (atRest.length > 0) {
+        for (const { text, word, offset } of atRest) {
+          // Terraform reads the string "false" as the value false.
+          if ((word ?? text) !== 'false') continue;
+          if (findings.length === MAX_FINDINGS_PER_FILE) {
+            reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+            return findings;
+          }
+          findings.push({
+            ...positionAt(ctx.text, offset),
+            message:
+              'ElastiCache replication group explicitly disables at-rest encryption. Set at_rest_encryption_enabled to true.',
+          });
+        }
         continue;
       }
+      // A group in a global replication group takes its settings from the global one.
+      if (global.length > 0) continue;
+      // Only the plain written text counts. Other engines, variables and expressions stay quiet.
+      if (engine.length === 0 || engine.some((assignment) => assignment.text !== 'redis')) continue;
       if (findings.length === MAX_FINDINGS_PER_FILE) {
         reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
         break;
       }
       findings.push({
-        ...positionAt(ctx.text, offset),
+        ...positionAt(ctx.text, block.offset),
         message:
-          'ElastiCache replication group explicitly disables at-rest encryption. Set at_rest_encryption_enabled to true.',
+          'ElastiCache replication group uses engine "redis" without at_rest_encryption_enabled, so at-rest encryption stays off by default. Set at_rest_encryption_enabled to true.',
       });
     }
     return findings;
@@ -1161,6 +1200,61 @@ const imdsV1Allowed = defineRule({
   },
 });
 
+/** The listener whose redirect this block is, also through `dynamic` blocks, or null. */
+function redirectedListener(block) {
+  let inRedirect = false;
+  for (let at = block; at; at = at.parent) {
+    if (at.type === 'resource') return inRedirect && at.labels[0] === 'aws_lb_listener' ? at : null;
+    if (at.type === 'redirect' || (at.type === 'dynamic' && at.labels[0] === 'redirect')) inRedirect = true;
+  }
+  return null;
+}
+
+const lbListenerHttp = defineRule({
+  id: 'terraform/lb-listener-http',
+  title: 'Load balancer listener uses cleartext HTTP',
+  category: 'terraform',
+  severity: 'warning',
+  cwe: 'CWE-319',
+  docsUrl: DOCS + 'terraformlb-listener-http',
+  rationale:
+    'An aws_lb_listener with protocol = "HTTP" accepts unencrypted traffic unless it redirects requests to HTTPS. Credentials and request data sent over HTTP can be read or modified on the network path.',
+  fix:
+    'Set protocol = "HTTPS" on the aws_lb_listener resource, or configure a default_action redirect block with protocol = "HTTPS".',
+  appliesTo: ['**/*.tf'],
+  check(ctx) {
+    // Group protocol assignments by owning aws_lb_listener resource so a redirect
+    // block with protocol = "HTTPS" only silences its own listener.
+    const protocols = [];
+    const redirected = new Set();
+    for (const assignment of settingsOf(ctx, LB_LISTENER_NAMES)) {
+      const { block, text, word } = assignment;
+      if (block?.type === 'resource' && block.labels[0] === 'aws_lb_listener') {
+        protocols.push(assignment);
+        continue;
+      }
+      const value = word ?? text;
+      // A redirect to a variable can be one to HTTPS, so it stays quiet too.
+      if (value === undefined || value === 'HTTPS' || value.includes('${')) redirected.add(redirectedListener(block));
+    }
+
+    const findings = [];
+    for (const { block, text, word, offset } of protocols) {
+      if ((word ?? text) !== 'HTTP' || redirected.has(block)) continue;
+      if (findings.length === MAX_FINDINGS_PER_FILE) {
+        reportFindingLimit(ctx, MAX_FINDINGS_PER_FILE);
+        break;
+      }
+      findings.push({
+        ...positionAt(ctx.text, offset),
+        message:
+          'aws_lb_listener uses protocol = "HTTP" without an HTTPS redirect. Use protocol = "HTTPS" or redirect traffic to HTTPS.',
+      });
+    }
+    return findings;
+  },
+});
+
 export const terraformRules = Object.freeze([
   publicBucketAcl,
   unencryptedEbsVolume,
@@ -1180,4 +1274,5 @@ export const terraformRules = Object.freeze([
   imdsV1Allowed,
   elasticacheAtRestEncryptionDisabled,
   memorydbTlsDisabled,
+  lbListenerHttp,
 ]);
